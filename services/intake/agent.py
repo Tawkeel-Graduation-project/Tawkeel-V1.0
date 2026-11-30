@@ -33,6 +33,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.intake.evidence import normalize_for_match
 from services.intake.fields import (
     ALL_FIELDS,
     OPTIONAL_FIELDS,
@@ -122,6 +123,79 @@ _CLIENT_DONE = re.compile(
     r")[\s.!،؟?]*$",
     re.IGNORECASE,
 )
+_DIGIT = re.compile(r"[0-9٠-٩]")
+# Short replies longer than this are treated as answers, not as "don't know".
+MAX_DECLINE_CHARS = 40
+
+# Everyday words per niche, used only when the model proposes no niche
+# (SCRUM-455). Matched on normalized text; the niche with most hits wins.
+_NICHE_KEYWORDS: dict[Niche, tuple[str, ...]] = {
+    Niche.PERSONAL_STATUS: (
+        "طلاق",
+        "خلع",
+        "حضانه",
+        "حضانة",
+        "نفقه",
+        "نفقة",
+        "زواج",
+        "جواز",
+        "متجوز",
+        "مراتي",
+        "جوزي",
+        "زوجي",
+        "زوجتي",
+        "رؤيه",
+        "ميراث",
+        "ورث",
+    ),
+    Niche.LABOR: (
+        "رفدني",
+        "رفدوني",
+        "اترفدت",
+        "فصلني",
+        "فصلوني",
+        "مرتب",
+        "راتب",
+        "صاحب الشغل",
+        "صاحب العمل",
+        "تامينات",
+        "مكافاه نهايه الخدمه",
+    ),
+    Niche.REAL_ESTATE: (
+        "ايجار",
+        "الشقه",
+        "شقتي",
+        "عقار",
+        "المالك",
+        "صاحب البيت",
+        "اخلاء",
+        "طردني من",
+        "عقد الايجار",
+    ),
+    Niche.ECONOMIC: ("شيك", "ابتزاز", "اختراق", "هاكر", "نصب علي النت"),
+    Niche.CRIMINAL: (
+        "بيتهموني",
+        "اتهموني",
+        "متهم",
+        "اتهام",
+        "محضر",
+        "بلاغ",
+        "نيابه",
+        "سرق",
+        "ضربني",
+        "اعتداء",
+        "قبض",
+        "حبس",
+        "تهديد",
+        "اهمال طبي",
+        "خطا طبي",
+        "بالاهمال",
+    ),
+    Niche.COMMERCIAL: ("شركه", "شريكي", "تجاري", "بضاعه", "توريد", "فاتوره"),
+    Niche.TAX_CUSTOMS: ("ضريبه", "ضرايب", "ضرائب", "جمارك", "جمرك"),
+    Niche.ADMINISTRATIVE: ("قرار اداري", "مجلس الدوله", "موظف حكومي", "ترخيص"),
+    Niche.INTELLECTUAL_PROPERTY: ("علامه تجاريه", "براءه اختراع", "حقوق نشر"),
+}
 _NONE_ANSWER = re.compile(r"^(لا ?يوجد|مفيش|معنديش|ليس لدي|لا شيء|لا)[\s.!،]*$")
 # Fields where "none" is itself an answer ("I have no documents").
 _NONE_IS_ANSWER = {IntakeField.DOCUMENTS, IntakeField.DEADLINES}
@@ -225,6 +299,28 @@ def _niche_from_text(text: str) -> Niche | None:
     return None
 
 
+def is_real_decline(text: str | None) -> bool:
+    """The client really said "don't know / won't say / skip".
+
+    A message with a number in it ("من ٣ ايام مش فاكر التاريخ") carries an
+    answer, so it is never a decline (SCRUM-453/454).
+    """
+    return bool(text) and bool(_DECLINE.search(text)) and not _DIGIT.search(text)
+
+
+def niche_from_keywords(texts: list[str]) -> Niche | None:
+    """Best-guess niche from everyday words, or None if nothing is clear."""
+    said = f" {normalize_for_match(' '.join(texts))} "
+    scores = {
+        niche: sum(f" {normalize_for_match(w)}" in said for w in words)
+        for niche, words in _NICHE_KEYWORDS.items()
+    }
+    best = max(scores.values(), default=0)
+    if best == 0:
+        return None
+    return next(n for n, score in scores.items() if score == best)
+
+
 def _validated_value(f: IntakeField, raw: object) -> str | None:
     """A value the code accepts for this field, or None to drop it."""
     if f is IntakeField.NICHE:
@@ -256,9 +352,16 @@ class TurnOutcome:
 
 
 def _apply_proposal(
-    fields: dict, proposal: AgentProposal, last_target: IntakeField | None
+    fields: dict,
+    proposal: AgentProposal,
+    last_target: IntakeField | None,
+    client_text: str | None,
 ) -> tuple[list[str], list[str]]:
     """Merge validated values and declines into ``fields``.
+
+    ``client_text``: the client's message this turn (None on the opening
+    turn). The model's declines are kept only if that message really says
+    "don't know"; otherwise a real answer could be wiped (SCRUM-453).
 
     Returns (changed field keys, dropped invalid keys).
     """
@@ -282,11 +385,15 @@ def _apply_proposal(
         _set(fields, f, FieldStatus.PROVIDED, value)
         changed.append(f.value)
 
+    declines_allowed = is_real_decline(client_text)
     for key in proposal.declined:
         try:
             f = IntakeField(key)
         except ValueError:
             dropped.append(str(key))
+            continue
+        if not declines_allowed:
+            dropped.append(f"decline:{f.value}")
             continue
         if f.value not in changed and _status(fields, f) is FieldStatus.MISSING:
             _set(fields, f, FieldStatus.NOT_PROVIDED, None)
@@ -406,6 +513,12 @@ def _close_missing(fields: dict) -> list[str]:
     return changed
 
 
+def _client_turns(state: dict[str, Any]) -> list[str]:
+    return [
+        str(t.get("content") or "") for t in state["turns"] if t["role"] == "client"
+    ]
+
+
 def _last_target(state: dict[str, Any]) -> IntakeField | None:
     for turn in reversed(state["turns"]):
         if turn["role"] == "agent":
@@ -464,10 +577,39 @@ async def run_turn(
         )
         if result.ok and result.value is not None:
             proposal = result.value
-            changed, dropped = _apply_proposal(fields, proposal, last_target)
+            changed, dropped = _apply_proposal(
+                fields, proposal, last_target, None if opening else client_message
+            )
             overrides += [f"dropped_invalid:{d}" for d in dropped]
+            # A short "don't know" to the question just asked is final, even
+            # when the model missed it, so it is not asked again (SCRUM-456).
+            if (
+                last_target is not None
+                and not opening
+                and _status(fields, last_target) is FieldStatus.MISSING
+                and len((client_message or "").strip()) <= MAX_DECLINE_CHARS
+                and (
+                    is_real_decline(client_message)
+                    or (
+                        last_target in _NONE_IS_ANSWER
+                        and _NONE_ANSWER.match((client_message or "").strip())
+                    )
+                )
+            ):
+                changed += _apply_raw_answer(fields, last_target, client_message or "")
+                overrides.append(f"decline_by_code:{last_target.value}")
         elif last_target is not None and not opening:
             changed = _apply_raw_answer(fields, last_target, client_message or "")
+
+    # No niche from the model: try clear everyday words before asking the
+    # client to pick from the list (SCRUM-455).
+    if _status(fields, IntakeField.NICHE) is FieldStatus.MISSING:
+        said = [*(opening_context or []), *_client_turns(new)]
+        guessed = niche_from_keywords(said)
+        if guessed is not None:
+            _set(fields, IntakeField.NICHE, FieldStatus.PROVIDED, guessed.value)
+            changed.append(IntakeField.NICHE.value)
+            overrides.append("niche_from_keywords")
     if client_done:
         overrides.append("client_finished")
 

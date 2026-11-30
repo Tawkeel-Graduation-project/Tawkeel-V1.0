@@ -26,7 +26,8 @@ from services.security.trust import (
     wrap_raw_block,
 )
 
-MAX_PROMPT_TURNS = 12
+# Recent turns sent to the model; short to keep CPU models fast (SCRUM-458).
+MAX_PROMPT_TURNS = 6
 
 CLIENT_MESSAGE_OPEN = f"<{CLIENT_MESSAGE_TAG}>"
 CLIENT_MESSAGE_CLOSE = f"</{CLIENT_MESSAGE_TAG}>"
@@ -42,21 +43,37 @@ questions. You are NOT a lawyer: never give legal advice, opinions or prediction
 Each turn you receive the fields collected so far, the recent conversation, and \
 the client's latest message. Return a JSON proposal:
 
-1. "fields": ONLY fields for which the client's messages give new or corrected \
-information. Give the full updated value (merge with the current value). Leave \
-every other field null.
+1. "fields": every field the client's latest message gives new or corrected \
+information for, not only the field you asked about. One message often answers \
+several fields: a description of what happened usually also names the parties, \
+when it happened and where. Give the full updated value (merge with the current \
+value). Leave every other field null.
    - Use ONLY what the client said. Never invent names, dates, amounts or places. \
 Never copy facts from the legal assistant's earlier answers.
    - Write values in Arabic, close to the client's words.
-   - "niche": exactly one key from the niche list, or "unsure" if unclear.
+   - "key_dates": relative or approximate times are complete answers. Keep them \
+in the client's words: "من ٣ ايام" -> "منذ ٣ أيام", "امبارح" -> "أمس", \
+"الشهر اللي فات", "من سنتين". This holds even when the client adds that they \
+don't remember the exact date ("مش فاكر التاريخ بالظبط").
+   - "niche": as soon as you know what happened, give the closest key from the \
+niche list. Use "unsure" only if the facts do not point to any niche.
    - "urgency": exactly one of "urgent" (days), "soon" (weeks), "normal".
-2. "declined": field keys the client says they don't know or won't share.
+2. "declined": a field key ONLY if the client clearly says they don't know or \
+won't share THAT field ("مش عارف", "مش متأكد", "مش عايز أقول"). Never decline a \
+field the client gave any information about.
 3. Next step:
    - "action": "ask" with "target_field" (one field key) and "question": ONE \
 short, polite question in Arabic (max 2 sentences). Prefer required fields that \
-are still missing. You may ask one follow-up if an answer is vague. Do not ask \
-again about fields already provided or declined.
+are still missing. You may ask one follow-up if an answer is vague. Never ask \
+about a field that is already provided or declined.
    - "action": "finish" only when every required field is provided or declined.
+
+Example. Fields so far: all missing. Client: "صاحب الشغل رفدني من غير إنذار من \
+أسبوعين، أنا في طنطا ومش فاكر التاريخ بالظبط". Proposal:
+{{"fields": {{"facts": "فصلني صاحب العمل دون إنذار", "parties": "صاحب العمل \
+(صاحب الشغل)", "key_dates": "منذ أسبوعين", "city": "طنطا", "niche": "labor"}}, \
+"declined": [], "action": "ask", "target_field": "urgency", "question": "هل هناك \
+شيء يجب التصرف فيه خلال أيام، أم الأمر ليس عاجلاً؟"}}
 
 Niche list (key: label):
 {niches}

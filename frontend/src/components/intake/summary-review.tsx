@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
-import { BookOpen, CheckCircle2, ClipboardCheck, Pencil, ShieldCheck } from "lucide-react";
+import { AlertTriangle, BookOpen, CheckCircle2, ClipboardCheck, Pencil, ShieldCheck } from "lucide-react";
 import {
   approveIntakeSummary,
   getIntake,
@@ -16,6 +16,7 @@ import {
   type CitedArticle,
   type Intake,
   type IntakeSummaryValues,
+  type SummaryFlag,
 } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
 import {
@@ -77,6 +78,10 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
   const changed = REVIEW_KEYS.filter((k) => normalizeSummaryValue(draft[k]) !== saved[k]);
   const tooLong = REVIEW_KEYS.filter((k) => (draft[k] ?? "").trim().length > reviewMaxLength(k));
   const articles = intake.caseSummary?.citedArticles ?? [];
+  // SCRUM-339: values we couldn't match to the client's words. Shown only
+  // before approval; they never block it and never reach the lawyer.
+  const flags = approved ? {} : intake.summaryFlags;
+  const flaggedCount = Object.keys(flags).length;
 
   async function handleFailure(err: unknown) {
     const code = err instanceof IntakeError ? err.code : "unknown";
@@ -167,6 +172,13 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
       />
 
       <CardBody className="space-y-4">
+        {flaggedCount > 0 && !editing ? (
+          <Alert tone="warning" title="راجع المعلومات المعلَّمة">
+            لم نتمكن من مطابقة {flaggedCount === 1 ? "معلومة واحدة" : `${flaggedCount} معلومات`} مع ما كتبته.
+            صحّحها بالتعديل إن كانت خاطئة، أو اتركها كما هي إن كانت صحيحة.
+          </Alert>
+        ) : null}
+
         {editing ? (
           <TextArea
             label="نبذة عن طلبك (يقرؤها المحامي أولاً)"
@@ -192,6 +204,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
             >
               {saved.overview ?? NOT_PROVIDED}
             </p>
+            <FlagNotes flags={flags.overview} />
           </div>
         )}
 
@@ -224,6 +237,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
                 >
                   {saved[f] === null ? NOT_PROVIDED : displayValue(f, saved[f])}
                 </dd>
+                <FlagNotes flags={flags[f]} />
               </div>
             ))}
           </dl>
@@ -285,6 +299,34 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
         )}
       </CardBody>
     </Card>
+  );
+}
+
+function flagText(flag: SummaryFlag): string {
+  switch (flag.issue) {
+    case "unsupported_number":
+      return `فيه رقم أو تاريخ لم نجده في كلامك${flag.detail ? ` (${flag.detail})` : ""}، راجعه.`;
+    case "unsupported_month":
+      return `فيه شهر لم نجده في كلامك${flag.detail ? ` (${flag.detail})` : ""}، راجعه.`;
+    case "mismatch":
+      return "قد لا يطابق ما قلته، راجعه.";
+    default:
+      return "لم نجد هذا في كلامك، راجعه.";
+  }
+}
+
+/** Per-field notes from checking the summary against the client's words. */
+function FlagNotes({ flags }: { flags: SummaryFlag[] | undefined }) {
+  if (!flags?.length) return null;
+  return (
+    <ul data-flagged className="mt-1 space-y-0.5">
+      {flags.map((flag, i) => (
+        <li key={i} className="flex items-start gap-1.5 text-xs text-warning">
+          <AlertTriangle aria-hidden className="mt-0.5 size-3 shrink-0" />
+          {flagText(flag)}
+        </li>
+      ))}
+    </ul>
   );
 }
 

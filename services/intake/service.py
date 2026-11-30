@@ -25,6 +25,7 @@ from services.intake.agent import (
     run_turn,
 )
 from services.intake.case_summary import fallback_summary, generate_case_summary
+from services.intake.validation import validation_audit, with_validation
 from services.llm.provider import BaseLLMProvider
 from services.workflows.intake import IntakePhase
 from services.workflows.service import apply_transition, get_run
@@ -71,6 +72,7 @@ def _summary_audit(intake: dict[str, Any]) -> dict[str, Any] | None:
         "evidence_fields": sorted(meta["evidence"]),
         "cited_articles": len(meta["cited_articles"]),
         "overrides": meta["overrides"],
+        "validation": validation_audit(intake.get("validation")),
     }
 
 
@@ -125,6 +127,8 @@ async def take_turn(
                 outcome.state, context_messages, reason="model_unavailable"
             )
         )
+        # SCRUM-339: check every value against what the client said.
+        outcome.state = with_validation(outcome.state, context_messages)
 
     run = get_run(session, run_id, lock=True)
     try:
@@ -232,8 +236,9 @@ def close_if_abandoned(
     new_intake, usable = close_abandoned(intake_state(run))
     if usable:
         # No model call here: a page load must stay fast (SCRUM-338 fallback).
-        new_intake = fallback_summary(
-            new_intake, _context_messages(run), reason="abandoned"
+        new_intake = with_validation(
+            fallback_summary(new_intake, _context_messages(run), reason="abandoned"),
+            _context_messages(run),
         )
     run.state = {**(run.state or {}), "intake": new_intake}
     log_event(

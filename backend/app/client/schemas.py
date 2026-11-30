@@ -188,6 +188,15 @@ class IntakeCaseSummary(BaseModel):
     client_edited: list[str]
 
 
+class IntakeSummaryFlag(BaseModel):
+    """A summary value that doesn't match what the client said (SCRUM-339)."""
+
+    # unsupported_number | unsupported_month | no_source | mismatch
+    issue: str
+    # The number, month or key that didn't match, if any.
+    detail: str | None
+
+
 class IntakeResponse(BaseModel):
     """An intake workflow as the client sees it."""
 
@@ -207,6 +216,9 @@ class IntakeResponse(BaseModel):
     exit_reason: str | None = None
     # SCRUM-338: set once intake ends; None while it is still running.
     case_summary: IntakeCaseSummary | None = None
+    # SCRUM-339: field (or "overview") -> why it should be reviewed. Shown to
+    # the client only; never part of what a lawyer receives.
+    summary_flags: dict[str, list[IntakeSummaryFlag]] = Field(default_factory=dict)
     # When the client approved the summary (SCRUM-342); None until then.
     approved_at: UTCDateTime | None
     created_at: UTCDateTime
@@ -247,6 +259,15 @@ class IntakeResponse(BaseModel):
             complete=bool(intake.get("complete")),
             exit_reason=intake.get("exit_reason"),
             case_summary=_case_summary(intake),
+            summary_flags={
+                key: [
+                    IntakeSummaryFlag(issue=f["issue"], detail=f.get("detail"))
+                    for f in flags
+                ]
+                for key, flags in (
+                    (intake.get("validation") or {}).get("flags") or {}
+                ).items()
+            },
             approved_at=(state.get("summary") or {}).get("approved_at"),
             created_at=wf.created_at,
             request=(

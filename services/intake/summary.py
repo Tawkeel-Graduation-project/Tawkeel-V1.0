@@ -40,6 +40,7 @@ from services.intake.fields import (
 )
 from services.intake.niches import Niche
 from services.intake.service import intake_state
+from services.intake.validation import with_validation
 from services.workflows.intake import IntakePhase, can_advance_phase
 from services.workflows.service import apply_transition, get_run
 from services.workflows.states import WorkflowStatus
@@ -174,10 +175,13 @@ def update_summary(
         for field in changed:
             meta["evidence"].pop(field, None)
         meta["client_edited"] = sorted({*meta["client_edited"], *changed})
-        run.state = {
-            **(run.state or {}),
-            "intake": {**intake, "fields": fields, "case_summary": meta},
-        }
+        # SCRUM-339: edited values are the client's own words, so their flags
+        # go away; everything else is re-checked.
+        context = ((run.state or {}).get("context") or {}).get("messages", [])
+        updated = with_validation(
+            {**intake, "fields": fields, "case_summary": meta}, context
+        )
+        run.state = {**(run.state or {}), "intake": updated}
         # Field names only, never values: the client controls what is shared,
         # and text they removed must not survive in an audit timeline.
         log_event(

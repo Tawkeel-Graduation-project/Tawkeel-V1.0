@@ -104,6 +104,13 @@ export interface CaseSummary {
   clientEdited: string[];
 }
 
+/** Why a summary value should be reviewed (SCRUM-339). Client-only. */
+export interface SummaryFlag {
+  issue: "unsupported_number" | "unsupported_month" | "no_source" | "mismatch";
+  /** The number, month or key that didn't match, if any. */
+  detail: string | null;
+}
+
 export interface IntakeFieldValue {
   status: IntakeFieldStatus;
   value: string | null;
@@ -129,6 +136,8 @@ export interface Intake {
   complete: boolean;
   exitReason: IntakeExitReason | null;
   caseSummary: CaseSummary | null;
+  /** Field (or "overview") -> flags from checking it against the client's words. */
+  summaryFlags: Partial<Record<IntakeFieldKey | "overview", SummaryFlag[]>>;
   /** When the client approved the summary (SCRUM-341/342); null until then. */
   approvedAt: string | null;
   /** The latest request sent to a lawyer (SCRUM-345); null until sent. */
@@ -355,6 +364,8 @@ interface IntakeResponse {
   exit_reason?: IntakeExitReason | null;
   /** Added by SCRUM-338; treated as null while the backend doesn't send it. */
   case_summary?: CaseSummaryResponse | null;
+  /** Added by SCRUM-339; treated as {} while the backend doesn't send it. */
+  summary_flags?: Intake["summaryFlags"] | null;
   /** Added by SCRUM-342; treated as null while the backend doesn't send it. */
   approved_at?: string | null;
   /** Added by SCRUM-344; treated as null while the backend doesn't send it. */
@@ -461,6 +472,7 @@ function fromResponse(data: IntakeResponse): Intake {
     complete: data.complete,
     exitReason: data.exit_reason ?? null,
     caseSummary: data.case_summary ? fromCaseSummary(data.case_summary) : null,
+    summaryFlags: data.summary_flags ?? {},
     approvedAt: data.approved_at ?? null,
     request: data.request ? fromRequest(data.request) : null,
     previousRequests: (data.previous_requests ?? []).map(fromRequest),
@@ -623,6 +635,7 @@ const mock = {
       complete: false,
       exitReason: null,
       caseSummary: null,
+      summaryFlags: {},
       approvedAt: null,
       request: null,
       previousRequests: [],
@@ -850,6 +863,7 @@ function withIntakeDefaults(intake: Intake): Intake {
     complete: Boolean(intake.complete),
     exitReason: intake.exitReason ?? null,
     caseSummary: intake.caseSummary ?? null,
+    summaryFlags: intake.summaryFlags ?? {},
     approvedAt: intake.approvedAt ?? null,
     // Requests saved by earlier mocks lack the newer fields.
     request: intake.request ? withRequestDefaults(intake.request) : null,

@@ -1,6 +1,11 @@
 """Client review, edit and approval of the intake summary (SCRUM-342 / SCRUM-251).
 
 The summary is the intake field set at ``workflow.state["intake"]["fields"]``.
+The generated overview and cited articles live at
+``workflow.state["intake"]["case_summary"]`` (SCRUM-338). The client may edit
+the overview like a field (key ``"overview"``); cited articles are copied from
+the chat and are not editable.
+
 Phases (``services.workflows.intake.IntakePhase``):
 
 - SUMMARY_REVIEW: the client may edit any field.
@@ -24,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Consent, Workflow
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
+from services.intake.case_summary import OVERVIEW_MAX_CHARS
 from services.intake.fields import (
     ALL_FIELDS,
     REQUIRED_FIELDS,
@@ -42,6 +48,8 @@ SHARE_SUMMARY_CONSENT_TYPE = "share_summary"
 # shortcut: placeholder version until the consent text is written and
 # lawyer-reviewed (PRD C13); bump it whenever that text changes.
 SHARE_SUMMARY_CONSENT_VERSION = "share-summary-v1"
+# The editable overview paragraph, sent alongside the 10 fields (SCRUM-338).
+OVERVIEW_KEY = "overview"
 
 
 class SummaryError(Exception):
@@ -66,6 +74,11 @@ def _phase(run: Workflow) -> str | None:
 
 def _normalize(field: str, raw: str | None) -> str | None:
     """The stored value for one edited field; None means "not provided"."""
+    if field == OVERVIEW_KEY:
+        value = (raw or "").strip()
+        if len(value) > OVERVIEW_MAX_CHARS or "\x00" in value:
+            raise SummaryValidationError("Invalid value for overview")
+        return value or None
     try:
         f = IntakeField(field)
     except ValueError:
@@ -99,6 +112,29 @@ def summary_values(fields: dict[str, Any]) -> dict[str, str | None]:
     }
 
 
+_META_KEYS = {"overview", "evidence", "cited_articles", "client_edited"}
+
+
+def case_summary(intake: dict[str, Any]) -> dict[str, Any]:
+    """The generated summary metadata; empty for intakes from before SCRUM-338."""
+    meta = intake.get("case_summary") or {}
+    return {
+        "overview": meta.get("overview"),
+        "evidence": dict(meta.get("evidence") or {}),
+        "cited_articles": list(meta.get("cited_articles") or []),
+        "client_edited": list(meta.get("client_edited") or []),
+        **{k: v for k, v in meta.items() if k not in _META_KEYS},
+    }
+
+
+def review_values(intake: dict[str, Any]) -> dict[str, str | None]:
+    """Everything the client reviews and approves: the 10 fields + overview."""
+    return {
+        **summary_values(intake["fields"]),
+        OVERVIEW_KEY: case_summary(intake)["overview"],
+    }
+
+
 def update_summary(
     db: Session,
     run_id: uuid.UUID,
@@ -119,15 +155,29 @@ def update_summary(
 
     intake = intake_state(run)
     fields = copy.deepcopy(intake["fields"])
+    meta = case_summary(intake)
     changed: list[str] = []
     for field, value in values.items():
+        if field == OVERVIEW_KEY:
+            if meta["overview"] != value:
+                meta["overview"] = value
+                changed.append(field)
+            continue
         entry = _field_entry(value)
         if fields[field] != entry:
             fields[field] = entry
             changed.append(field)
 
     if changed:
-        run.state = {**(run.state or {}), "intake": {**intake, "fields": fields}}
+        # Evidence quoted the client's earlier words; an edited value is the
+        # client's own statement now, so its old evidence no longer applies.
+        for field in changed:
+            meta["evidence"].pop(field, None)
+        meta["client_edited"] = sorted({*meta["client_edited"], *changed})
+        run.state = {
+            **(run.state or {}),
+            "intake": {**intake, "fields": fields, "case_summary": meta},
+        }
         # Field names only, never values: the client controls what is shared,
         # and text they removed must not survive in an audit timeline.
         log_event(
@@ -168,7 +218,8 @@ def approve_summary(
     # a mismatch (409), not a validation error.
     seen = {field: (raw or "").strip() or None for field, raw in submitted.items()}
 
-    fields = intake_state(run)["fields"]
+    intake = intake_state(run)
+    fields = intake["fields"]
     missing = [
         f.value
         for f in REQUIRED_FIELDS
@@ -178,7 +229,7 @@ def approve_summary(
         raise SummaryConflictError(
             f"Required fields are still missing: {', '.join(missing)}"
         )
-    stored = summary_values(fields)
+    stored = review_values(intake)
     if set(seen) - set(stored) or any(
         seen.get(field) != value for field, value in stored.items()
     ):
@@ -194,8 +245,13 @@ def approve_summary(
     db.add(consent)
     db.flush()
 
+    meta = case_summary(intake)
     snapshot = {
         "fields": copy.deepcopy(fields),
+        # SCRUM-338: what the lawyer reads first, and the articles the
+        # assistant cited in the chat (copied, not generated).
+        "overview": meta["overview"],
+        "cited_articles": copy.deepcopy(meta["cited_articles"]),
         "approved_at": approved_at.isoformat(),
         "approved_by": str(actor_id),
         "consent_id": str(consent.id),
@@ -228,7 +284,9 @@ def approve_summary(
 def get_approved_summary(workflow: Workflow) -> dict[str, Any]:
     """The frozen approved summary snapshot; the only thing a lawyer may receive.
 
-    Returns a copy of ``{"fields", "approved_at", "approved_by", "consent_id"}``.
+    Returns a copy of ``{"fields", "overview", "cited_articles", "approved_at",
+    "approved_by", "consent_id"}`` (snapshots from before SCRUM-338 lack
+    ``overview`` and ``cited_articles``).
 
     Raises:
         SummaryNotApprovedError: the intake has not been approved.

@@ -168,6 +168,26 @@ class IntakeTurn(BaseModel):
     field: str | None
 
 
+class IntakeCitedArticle(BaseModel):
+    source_name: str | None
+    article_number: str | None
+    title: str | None
+
+
+class IntakeCaseSummary(BaseModel):
+    """The generated summary around the fields (SCRUM-338)."""
+
+    # "generated" (model pass) or "fallback" (turn-by-turn values only).
+    source: str | None
+    overview: str | None
+    # Field -> the client's own words supporting its value.
+    evidence: dict[str, list[str]]
+    # Copied from the assistant's chat answers, never generated.
+    cited_articles: list[IntakeCitedArticle]
+    # Fields (and "overview") the client changed during review.
+    client_edited: list[str]
+
+
 class IntakeResponse(BaseModel):
     """An intake workflow as the client sees it."""
 
@@ -185,6 +205,8 @@ class IntakeResponse(BaseModel):
     # Why intake ended (SCRUM-336): "fields_complete" | "client_finished" |
     # "max_questions"; None while intake is still running.
     exit_reason: str | None = None
+    # SCRUM-338: set once intake ends; None while it is still running.
+    case_summary: IntakeCaseSummary | None = None
     # When the client approved the summary (SCRUM-342); None until then.
     approved_at: UTCDateTime | None
     created_at: UTCDateTime
@@ -224,6 +246,7 @@ class IntakeResponse(BaseModel):
             ],
             complete=bool(intake.get("complete")),
             exit_reason=intake.get("exit_reason"),
+            case_summary=_case_summary(intake),
             approved_at=(state.get("summary") or {}).get("approved_at"),
             created_at=wf.created_at,
             request=(
@@ -233,6 +256,26 @@ class IntakeResponse(BaseModel):
                 IntakeRequestResponse.model_validate(r) for r in requests[:-1]
             ],
         )
+
+
+def _case_summary(intake: dict[str, Any]) -> IntakeCaseSummary | None:
+    meta = intake.get("case_summary")
+    if not meta:
+        return None
+    return IntakeCaseSummary(
+        source=meta.get("source"),
+        overview=meta.get("overview"),
+        evidence=meta.get("evidence") or {},
+        cited_articles=[
+            IntakeCitedArticle(
+                source_name=a.get("source_name"),
+                article_number=a.get("article_number"),
+                title=a.get("title"),
+            )
+            for a in meta.get("cited_articles") or []
+        ],
+        client_edited=meta.get("client_edited") or [],
+    )
 
 
 class IntakeTurnRequest(BaseModel):
@@ -250,9 +293,9 @@ MAX_APPROVE_FIELDS = 100
 
 
 class UpdateSummaryRequest(BaseModel):
-    """Edit some summary fields while the intake is in SUMMARY_REVIEW."""
+    """Edit some summary fields (or ``overview``) while in SUMMARY_REVIEW."""
 
-    fields: SummaryFields = Field(max_length=len(ALL_FIELDS))
+    fields: SummaryFields = Field(max_length=len(ALL_FIELDS) + 1)
 
 
 class ApproveSummaryRequest(BaseModel):

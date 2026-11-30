@@ -1,15 +1,19 @@
 "use client";
 
 import { useId, useMemo, useState } from "react";
-import { CheckCircle2, ClipboardCheck, Pencil, ShieldCheck } from "lucide-react";
+import { BookOpen, CheckCircle2, ClipboardCheck, Pencil, ShieldCheck } from "lucide-react";
 import {
   approveIntakeSummary,
   getIntake,
   IntakeError,
   normalizeSummaryValue,
+  OVERVIEW_MAX_LENGTH,
+  REVIEW_KEYS,
+  reviewMaxLength,
   SUMMARY_MAX_LENGTH,
   summaryValues,
   updateIntakeSummary,
+  type CitedArticle,
   type Intake,
   type IntakeSummaryValues,
 } from "@/lib/intake/api";
@@ -48,6 +52,9 @@ const NOT_PROVIDED = "غير مذكور";
  * field, and explicitly approves it. Nothing reaches a lawyer before approval
  * (enforced on the server by SCRUM-342/343; this screen only asks for it).
  *
+ * SCRUM-338 adds an editable overview paragraph (generated for the lawyer)
+ * and the legal articles the assistant cited in the chat (read-only, copied).
+ *
  * Rules:
  * - Values the client did not give are shown as "غير مذكور", never guessed.
  * - Approval sends the exact values shown, so it is disabled while editing.
@@ -67,8 +74,9 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
   const [error, setError] = useState<string | null>(null);
   const confirmId = useId();
 
-  const changed = ALL_FIELDS.filter((f) => normalizeSummaryValue(draft[f]) !== saved[f]);
-  const tooLong = ALL_FIELDS.filter((f) => (draft[f] ?? "").trim().length > SUMMARY_MAX_LENGTH[f]);
+  const changed = REVIEW_KEYS.filter((k) => normalizeSummaryValue(draft[k]) !== saved[k]);
+  const tooLong = REVIEW_KEYS.filter((k) => (draft[k] ?? "").trim().length > reviewMaxLength(k));
+  const articles = intake.caseSummary?.citedArticles ?? [];
 
   async function handleFailure(err: unknown) {
     const code = err instanceof IntakeError ? err.code : "unknown";
@@ -160,6 +168,34 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
 
       <CardBody className="space-y-4">
         {editing ? (
+          <TextArea
+            label="نبذة عن طلبك (يقرؤها المحامي أولاً)"
+            value={draft.overview ?? ""}
+            onChange={(e) => setDraft((d) => ({ ...d, overview: e.target.value }))}
+            disabled={busy !== null}
+            error={
+              (draft.overview ?? "").trim().length > OVERVIEW_MAX_LENGTH
+                ? `الحد الأقصى ${OVERVIEW_MAX_LENGTH} حرفاً.`
+                : undefined
+            }
+            hint="اتركه فارغاً إن لم ترغب في إرسال نبذة."
+            placeholder={NOT_PROVIDED}
+          />
+        ) : (
+          <div data-field="overview" className="rounded-xl border border-border bg-surface-muted/40 p-3">
+            <p className="text-xs font-semibold text-muted">نبذة عن طلبك (يقرؤها المحامي أولاً)</p>
+            <p
+              className={cn(
+                "mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed",
+                saved.overview === null ? "italic text-muted" : "text-foreground",
+              )}
+            >
+              {saved.overview ?? NOT_PROVIDED}
+            </p>
+          </div>
+        )}
+
+        {editing ? (
           <div className="grid gap-4 sm:grid-cols-2">
             {ALL_FIELDS.map((f) => (
               <div key={f} className={cn(LONG_FIELDS.includes(f) && "sm:col-span-2")}>
@@ -192,6 +228,8 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
             ))}
           </dl>
         )}
+
+        {articles.length > 0 ? <CitedArticles articles={articles} /> : null}
 
         {error ? (
           <Alert tone="danger" title="لم تكتمل العملية">
@@ -247,6 +285,35 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
         )}
       </CardBody>
     </Card>
+  );
+}
+
+function articleLabel(a: CitedArticle): string | null {
+  if (!a.articleNumber) return a.title;
+  return /^ال?مادة/.test(a.articleNumber) ? a.articleNumber : `المادة ${a.articleNumber}`;
+}
+
+/** Copied from the assistant's answers in the chat; not editable, not advice. */
+function CitedArticles({ articles }: { articles: CitedArticle[] }) {
+  return (
+    <section aria-labelledby="cited-articles" className="space-y-2 border-t border-border pt-4">
+      <h3 id="cited-articles" className="inline-flex items-center gap-2 text-xs font-semibold text-muted">
+        <BookOpen aria-hidden className="size-3.5" />
+        مواد قانونية أشار إليها المساعد في محادثتك
+      </h3>
+      <ul className="flex flex-wrap gap-1.5">
+        {articles.map((a, i) => (
+          <li key={i}>
+            <Badge tone="neutral">
+              {[a.sourceName, articleLabel(a)].filter(Boolean).join(" – ")}
+            </Badge>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-muted">
+        تُرسل للمحامي للاطلاع فقط كما وردت في المحادثة، وليست رأياً قانونياً؛ المحامي هو من يحدد ما ينطبق على حالتك.
+      </p>
+    </section>
   );
 }
 

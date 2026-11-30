@@ -24,6 +24,7 @@ from services.intake.agent import (
     new_intake_state,
     run_turn,
 )
+from services.intake.case_summary import fallback_summary, generate_case_summary
 from services.llm.provider import BaseLLMProvider
 from services.workflows.intake import IntakePhase
 from services.workflows.service import apply_transition, get_run
@@ -51,6 +52,26 @@ def _client_chat_messages(run: Workflow) -> list[str]:
         for m in context.get("messages", [])
         if m.get("role") == "user"
     ]
+
+
+def _context_messages(run: Workflow) -> list[dict[str, Any]]:
+    """The carried-over legal chat (client questions and cited answers)."""
+    return list(((run.state or {}).get("context") or {}).get("messages", []))
+
+
+def _summary_audit(intake: dict[str, Any]) -> dict[str, Any] | None:
+    """How the summary was made, for the audit trail (no client text)."""
+    meta = intake.get("case_summary")
+    if not meta:
+        return None
+    return {
+        "version": meta["version"],
+        "source": meta["source"],
+        "has_overview": meta["overview"] is not None,
+        "evidence_fields": sorted(meta["evidence"]),
+        "cited_articles": len(meta["cited_articles"]),
+        "overrides": meta["overrides"],
+    }
 
 
 def _ensure_open(run: Workflow) -> None:
@@ -84,6 +105,7 @@ async def take_turn(
     if client_message is not None and not seen_turns:
         raise IntakeTurnError("Intake has not started yet")
     opening_context = _client_chat_messages(run)
+    context_messages = _context_messages(run)
     session.rollback()  # end the read transaction before the slow model call
 
     outcome = await run_turn(
@@ -93,6 +115,16 @@ async def take_turn(
         opening_context=opening_context,
         max_questions=max_questions,
     )
+    if outcome.complete:
+        # SCRUM-338: one more pass over the whole conversation writes the
+        # summary. If the agent's model just failed, don't wait on it again.
+        outcome.state = (
+            await generate_case_summary(provider, outcome.state, context_messages)
+            if outcome.model_ok
+            else fallback_summary(
+                outcome.state, context_messages, reason="model_unavailable"
+            )
+        )
 
     run = get_run(session, run_id, lock=True)
     try:
@@ -119,6 +151,7 @@ async def take_turn(
             "overrides": outcome.overrides,
             "complete": outcome.complete,
             "exit_reason": outcome.exit_reason,
+            "summary": _summary_audit(outcome.state),
         },
     )
     if outcome.complete:
@@ -197,6 +230,11 @@ def close_if_abandoned(
 
     idle_since = _last_activity(run)
     new_intake, usable = close_abandoned(intake_state(run))
+    if usable:
+        # No model call here: a page load must stay fast (SCRUM-338 fallback).
+        new_intake = fallback_summary(
+            new_intake, _context_messages(run), reason="abandoned"
+        )
     run.state = {**(run.state or {}), "intake": new_intake}
     log_event(
         session,

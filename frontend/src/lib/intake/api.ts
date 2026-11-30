@@ -85,6 +85,25 @@ export interface IntakeContextMessage {
   citations: Citation[];
 }
 
+/** A legal source the assistant cited in the client's chat (copied, never generated). */
+export interface CitedArticle {
+  sourceName: string | null;
+  articleNumber: string | null;
+  title: string | null;
+}
+
+/** The generated summary around the fields (SCRUM-338); null while intake runs. */
+export interface CaseSummary {
+  /** "generated" (model pass) or "fallback" (turn-by-turn values only). */
+  source: "generated" | "fallback" | null;
+  overview: string | null;
+  /** Field -> the client's own words supporting its value. */
+  evidence: Partial<Record<IntakeFieldKey, string[]>>;
+  citedArticles: CitedArticle[];
+  /** Fields (and "overview") the client changed during review. */
+  clientEdited: string[];
+}
+
 export interface IntakeFieldValue {
   status: IntakeFieldStatus;
   value: string | null;
@@ -109,6 +128,7 @@ export interface Intake {
   turns: IntakeTurn[];
   complete: boolean;
   exitReason: IntakeExitReason | null;
+  caseSummary: CaseSummary | null;
   /** When the client approved the summary (SCRUM-341/342); null until then. */
   approvedAt: string | null;
   /** The latest request sent to a lawyer (SCRUM-345); null until sent. */
@@ -157,8 +177,17 @@ export interface ClientRequest {
   declineReason: string | null;
 }
 
-/** The summary as the client edits and approves it: one value per field, null = not provided. */
-export type IntakeSummaryValues = Record<IntakeFieldKey, string | null>;
+/**
+ * The summary as the client edits and approves it: one value per field plus
+ * the overview paragraph (SCRUM-338); null = not provided.
+ */
+export type IntakeSummaryValues = Record<IntakeFieldKey, string | null> & { overview: string | null };
+
+/** Every key the client reviews and approves, overview first. */
+export const REVIEW_KEYS: (keyof IntakeSummaryValues)[] = ["overview", ...ALL_FIELDS];
+
+/** Longest overview paragraph (services/intake/case_summary.py OVERVIEW_MAX_CHARS). */
+export const OVERVIEW_MAX_LENGTH = 1200;
 
 /** Longest value the client may type for one field (the backend enforces it too). */
 export const SUMMARY_MAX_LENGTH: Record<IntakeFieldKey, number> = {
@@ -292,8 +321,16 @@ export function mockRespondToRequest(
 /** The current summary values of an intake (null for missing / not provided). */
 export function summaryValues(intake: Intake): IntakeSummaryValues {
   return Object.fromEntries(
-    ALL_FIELDS.map((f) => [f, intake.fields[f]?.status === "provided" ? intake.fields[f].value : null]),
+    [
+      ...ALL_FIELDS.map((f) => [f, intake.fields[f]?.status === "provided" ? intake.fields[f].value : null]),
+      ["overview", intake.caseSummary?.overview ?? null],
+    ],
   ) as IntakeSummaryValues;
+}
+
+/** Longest value for any reviewed key. */
+export function reviewMaxLength(key: keyof IntakeSummaryValues): number {
+  return key === "overview" ? OVERVIEW_MAX_LENGTH : SUMMARY_MAX_LENGTH[key];
 }
 
 /** Trim, and turn empty text into null ("not provided"). */
@@ -316,6 +353,8 @@ interface IntakeResponse {
   complete: boolean;
   /** Added by SCRUM-336; treated as null while the backend doesn't send it. */
   exit_reason?: IntakeExitReason | null;
+  /** Added by SCRUM-338; treated as null while the backend doesn't send it. */
+  case_summary?: CaseSummaryResponse | null;
   /** Added by SCRUM-342; treated as null while the backend doesn't send it. */
   approved_at?: string | null;
   /** Added by SCRUM-344; treated as null while the backend doesn't send it. */
@@ -323,6 +362,28 @@ interface IntakeResponse {
   /** Added with "choose another lawyer"; treated as [] while the backend doesn't send it. */
   previous_requests?: SentRequestResponse[] | null;
   created_at: string;
+}
+
+interface CaseSummaryResponse {
+  source: CaseSummary["source"];
+  overview: string | null;
+  evidence: CaseSummary["evidence"];
+  cited_articles: { source_name: string | null; article_number: string | null; title: string | null }[];
+  client_edited: string[];
+}
+
+function fromCaseSummary(data: CaseSummaryResponse): CaseSummary {
+  return {
+    source: data.source,
+    overview: data.overview,
+    evidence: data.evidence ?? {},
+    citedArticles: (data.cited_articles ?? []).map((a) => ({
+      sourceName: a.source_name,
+      articleNumber: a.article_number,
+      title: a.title,
+    })),
+    clientEdited: data.client_edited ?? [],
+  };
 }
 
 interface SentRequestResponse {
@@ -399,6 +460,7 @@ function fromResponse(data: IntakeResponse): Intake {
     turns: data.turns,
     complete: data.complete,
     exitReason: data.exit_reason ?? null,
+    caseSummary: data.case_summary ? fromCaseSummary(data.case_summary) : null,
     approvedAt: data.approved_at ?? null,
     request: data.request ? fromRequest(data.request) : null,
     previousRequests: (data.previous_requests ?? []).map(fromRequest),
@@ -560,6 +622,7 @@ const mock = {
       turns: [],
       complete: false,
       exitReason: null,
+      caseSummary: null,
       approvedAt: null,
       request: null,
       previousRequests: [],
@@ -604,6 +667,8 @@ const mock = {
       }
       intake.complete = true;
       intake.exitReason = next ? "client_finished" : "fields_complete";
+      // No model in the browser: the turn-by-turn values, plus the chat's citations.
+      intake.caseSummary = mockCaseSummary(intake);
       intake.turns.push({ role: "agent", content: MOCK_CLOSING, field: null });
     } else {
       const question = MOCK_QUESTIONS[next];
@@ -628,6 +693,13 @@ const mock = {
     if (!intake.complete || intake.approvedAt) throw new IntakeError("conflict");
 
     for (const [key, raw] of Object.entries(fields)) {
+      if (key === "overview") {
+        const value = normalizeSummaryValue(raw);
+        if (value && value.length > OVERVIEW_MAX_LENGTH) throw new IntakeError("invalid_summary");
+        const summary = intake.caseSummary ?? mockCaseSummary(intake);
+        intake.caseSummary = { ...summary, overview: value, clientEdited: [...new Set([...summary.clientEdited, key])] };
+        continue;
+      }
       if (!ALL_FIELDS.includes(key as IntakeFieldKey)) throw new IntakeError("invalid_summary");
       const field = key as IntakeFieldKey;
       const value = normalizeSummaryValue(raw);
@@ -649,7 +721,7 @@ const mock = {
     const intake = withIntakeDefaults(all[index]);
     if (!intake.complete || intake.approvedAt) throw new IntakeError("conflict");
     const stored = summaryValues(intake);
-    if (ALL_FIELDS.some((f) => normalizeSummaryValue(fields[f]) !== stored[f])) {
+    if (REVIEW_KEYS.some((f) => normalizeSummaryValue(fields[f]) !== stored[f])) {
       throw new IntakeError("conflict");
     }
     intake.status = "completed";
@@ -777,6 +849,7 @@ function withIntakeDefaults(intake: Intake): Intake {
     turns: [...(intake.turns ?? [])],
     complete: Boolean(intake.complete),
     exitReason: intake.exitReason ?? null,
+    caseSummary: intake.caseSummary ?? null,
     approvedAt: intake.approvedAt ?? null,
     // Requests saved by earlier mocks lack the newer fields.
     request: intake.request ? withRequestDefaults(intake.request) : null,
@@ -791,6 +864,21 @@ function withRequestDefaults(request: SentRequest): SentRequest {
     respondedAt: request.respondedAt ?? null,
     declineReason: request.declineReason ?? null,
   };
+}
+
+function mockCaseSummary(intake: Intake): CaseSummary {
+  const seen = new Set<string>();
+  const citedArticles: CitedArticle[] = [];
+  for (const m of intake.contextMessages) {
+    if (m.role !== "assistant") continue;
+    for (const c of m.citations ?? []) {
+      const key = `${c.sourceName}|${c.articleNumber ?? c.title ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      citedArticles.push({ sourceName: c.sourceName ?? null, articleNumber: c.articleNumber ?? null, title: c.title ?? null });
+    }
+  }
+  return { source: "fallback", overview: null, evidence: {}, citedArticles: citedArticles.slice(0, 10), clientEdited: [] };
 }
 
 const MOCK_OPENING = "أهلاً بك. سأطرح عليك بعض الأسئلة القصيرة لتجهيز طلبك للمحامي.";

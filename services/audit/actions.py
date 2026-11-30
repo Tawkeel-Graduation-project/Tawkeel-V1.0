@@ -42,6 +42,9 @@ class AuditAction(StrEnum):
     WORKFLOW_COMPLETED = "workflow.completed"
     WORKFLOW_INVALID_TRANSITION = "workflow.invalid_transition"
 
+    # Client stopped answering the intake agent (SCRUM-337)
+    INTAKE_ABANDONED = "intake.abandoned"
+
 
 # Actions that may be logged by the system actor (UUID zero)
 SYSTEM_ACTIONS = frozenset(

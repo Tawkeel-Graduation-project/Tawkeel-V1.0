@@ -2,9 +2,10 @@
 
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from services.intake.service import IntakeTurnError, take_turn
+from services.intake.service import IntakeTurnError, close_if_abandoned, take_turn
 from services.intake.summary import (
     SummaryConflictError,
     SummaryValidationError,
@@ -25,6 +26,7 @@ from services.workflows.intake import (
     IntakeContextError,
     IntakePhase,
     SubmittedMessage,
+    find_active_intake,
     start_intake,
 )
 from services.workflows.states import WorkflowKind
@@ -179,6 +181,7 @@ def start_client_intake(
     response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
 ) -> IntakeResponse:
     """'Request a Lawyer': start the intake workflow from a chat (SCRUM-331).
 
@@ -196,6 +199,16 @@ def start_client_intake(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Only a legal Q&A conversation can start a lawyer request",
+            )
+        # An abandoned intake is closed first (SCRUM-337): with facts it is
+        # returned in summary review, otherwise a fresh intake is started.
+        existing = find_active_intake(db, conversation.id)
+        if existing is not None:
+            close_if_abandoned(
+                db,
+                existing,
+                actor_id=current_user.id,
+                after=_abandon_after(settings),
             )
     else:
         submitted = [
@@ -234,6 +247,10 @@ def _intake_response(db: Session, wf: Workflow) -> IntakeResponse:
     )
 
 
+def _abandon_after(settings: Settings) -> timedelta:
+    return timedelta(hours=settings.intake_abandon_after_hours)
+
+
 def _owned_intake(db: Session, intake_id: uuid.UUID, current_user: User) -> Workflow:
     """Load an intake run the client owns (404 if missing, 403 if not theirs)."""
     wf = db.scalar(
@@ -256,9 +273,18 @@ def get_client_intake(
     intake_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
 ) -> IntakeResponse:
-    """Retrieve an intake workflow started by the authenticated client."""
-    return _intake_response(db, _owned_intake(db, intake_id, current_user))
+    """Retrieve an intake workflow started by the authenticated client.
+
+    An intake left unanswered for ``intake_abandon_after_hours`` is closed
+    here first (SCRUM-337), so the client sees its current state.
+    """
+    wf = _owned_intake(db, intake_id, current_user)
+    wf = close_if_abandoned(
+        db, wf, actor_id=current_user.id, after=_abandon_after(settings)
+    )
+    return _intake_response(db, wf)
 
 
 def get_intake_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProvider:
@@ -273,6 +299,7 @@ async def take_client_intake_turn(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
     provider: BaseLLMProvider = Depends(get_intake_provider),
+    settings: Settings = Depends(get_settings),
 ) -> IntakeResponse:
     """Talk to the intake agent (SCRUM-248).
 
@@ -282,8 +309,18 @@ async def take_client_intake_turn(
     ``complete: true`` once intake ends: everything is collected or declined,
     the client says they have nothing more to add (e.g. "ليس لدي ما أضيفه"),
     or the question cap is reached. ``exit_reason`` says which (SCRUM-336).
+    An answer to an intake idle past ``intake_abandon_after_hours`` is refused
+    with 409 after the intake is closed as abandoned (SCRUM-337).
     """
-    _owned_intake(db, intake_id, current_user)
+    wf = _owned_intake(db, intake_id, current_user)
+    wf = close_if_abandoned(
+        db, wf, actor_id=current_user.id, after=_abandon_after(settings)
+    )
+    if (wf.state or {}).get("intake", {}).get("exit_reason") == "abandoned":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Intake was closed after inactivity",
+        )
     try:
         run, _ = await take_turn(
             db,
@@ -291,6 +328,7 @@ async def take_client_intake_turn(
             intake_id,
             actor_id=current_user.id,
             client_message=payload.content,
+            max_questions=settings.intake_max_questions,
         )
     except IntakeTurnError as exc:  # includes IntakeConflictError
         raise HTTPException(

@@ -8,6 +8,8 @@ import json
 
 import pytest
 from services.intake.agent import (
+    ABANDONED_EMPTY_TEXT,
+    ABANDONED_TEXT,
     ASK_LIMIT_REQUIRED,
     CLIENT_FINISH_TEXT,
     CLOSING_TEXT,
@@ -16,7 +18,9 @@ from services.intake.agent import (
     MAX_AGENT_QUESTIONS,
     OPENING_TEXT,
     ExitReason,
+    close_abandoned,
     is_client_done,
+    last_activity_at,
     new_intake_state,
     next_missing,
     run_turn,
@@ -638,3 +642,68 @@ class TestExitConditions:
         out = await opened()
         assert out.exit_reason is None
         assert out.state["exit_reason"] is None
+
+
+# --- max questions and abandonment (SCRUM-337) -------------------------------
+
+
+@pytest.mark.anyio
+class TestMaxQuestionsAndAbandonment:
+    async def test_question_cap_is_configurable(self) -> None:
+        provider = MockLLMProvider(default_response=GARBAGE)
+        out = await opened(provider)
+        asked = 1
+        while not out.complete:
+            out = await run_turn(provider, out.state, "...", max_questions=3)
+            asked += 1
+            assert asked <= 4
+        assert out.exit_reason == ExitReason.MAX_QUESTIONS
+        assert out.state["agent_questions"] == 3
+
+    def test_abandoned_with_facts_goes_to_review_shape(self) -> None:
+        state = with_fields(facts="فصلني صاحب العمل", city="القاهرة")
+        state["turns"] = [
+            {"role": "agent", "content": "؟", "field": "parties", "at": "t"}
+        ]
+        before = json.dumps(state, ensure_ascii=False)
+
+        new, usable = close_abandoned(state)
+
+        assert usable is True
+        assert json.dumps(state, ensure_ascii=False) == before  # not mutated
+        assert new["complete"] is True
+        assert new["exit_reason"] == "abandoned"
+        assert new["turns"][-1]["content"] == ABANDONED_TEXT
+        assert value(new, F.FACTS) == "فصلني صاحب العمل"
+        assert value(new, F.CITY) == "القاهرة"
+        for f in ALL_FIELDS:
+            if f not in (F.FACTS, F.CITY):
+                assert new["fields"][f.value] == {
+                    "status": "not_provided",
+                    "value": None,
+                }
+
+    @pytest.mark.parametrize("facts_status", ["missing", "not_provided"])
+    def test_abandoned_without_facts_is_not_usable(self, facts_status) -> None:
+        state = with_fields(city="القاهرة")
+        state["fields"]["facts"] = {"status": facts_status, "value": None}
+
+        new, usable = close_abandoned(state)
+
+        assert usable is False
+        assert new["complete"] is False
+        assert new["exit_reason"] == "abandoned"
+        assert new["turns"][-1]["content"] == ABANDONED_EMPTY_TEXT
+        # Nothing is filled in: the intake will be discarded.
+        assert status(new, F.PARTIES) == "missing"
+
+    def test_last_activity_is_the_latest_timestamped_turn(self) -> None:
+        state = new_intake_state()
+        assert last_activity_at(state) is None
+        state["turns"] = [
+            {"role": "agent", "content": "a", "at": "2026-11-01T10:00:00+00:00"},
+            {"role": "client", "content": "b", "at": "2026-11-01T10:05:00"},
+            {"role": "agent", "content": "c"},  # older data without a time
+        ]
+        at = last_activity_at(state)
+        assert at is not None and at.isoformat() == "2026-11-01T10:05:00+00:00"

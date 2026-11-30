@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     rag_max_distance: float | None = Field(default=None, ge=0.0, le=2.0)
     retrieval_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
 
+    # Intake agent (SCRUM-336/337). The cap must leave room for the 10 fields.
+    intake_max_questions: int = Field(default=15, ge=10, le=50)
+    # An open intake with no activity this long is closed as abandoned.
+    intake_abandon_after_hours: float = Field(default=24.0, gt=0, le=720)
+
     model_config = SettingsConfigDict(
         env_file=REPOSITORY_ROOT / ".env",
         env_file_encoding="utf-8",

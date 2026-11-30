@@ -13,8 +13,10 @@ fields + next question). Code then:
 
 Intake ends for one of three reasons (``ExitReason``, SCRUM-336): every field
 is provided or declined; the client says they have nothing more to add; or the
-question cap is reached. Fields still missing at the end become
-``not_provided``, so the summary never contains invented values.
+question cap is reached. A fourth, ``abandoned``, is applied from outside a
+turn when the client stops answering (``close_abandoned``, SCRUM-337). Fields
+still missing at the end become ``not_provided``, so the summary never
+contains invented values.
 
 If the model fails entirely, the client's answer is still stored for the field
 that was asked about, so no answer is lost.
@@ -25,7 +27,7 @@ This module has no database code; ``services.intake.service`` persists state.
 import copy
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -45,7 +47,11 @@ from services.intake.prompts import build_messages
 from services.llm.provider import BaseLLMProvider
 from services.llm.structured import generate_structured
 
+# Default question cap; the API passes Settings.intake_max_questions.
 MAX_AGENT_QUESTIONS = 15
+# Default inactivity before an open intake counts as abandoned (SCRUM-337);
+# the API passes Settings.intake_abandon_after_hours.
+ABANDON_AFTER = timedelta(hours=24)
 MAX_VALUE_CHARS = 2000
 MAX_QUESTION_CHARS = 400
 # How many times a still-missing field may be asked before it becomes not_provided.
@@ -66,6 +72,16 @@ CLOSING_TEXT_INCOMPLETE = (
 )
 # Sent by the "nothing more to add" button; also typed by clients.
 CLIENT_FINISH_TEXT = "ليس لدي ما أضيفه."
+# Intake closed for inactivity (SCRUM-337), with or without usable facts.
+ABANDONED_TEXT = (
+    "انتهت جلسة الأسئلة لعدم وجود نشاط لفترة طويلة. "
+    "المعلومات التي لم تُذكر ستظهر في الملخص على أنها «غير مذكور»، "
+    "ويمكنك إضافتها عند مراجعة ملخص طلبك قبل إرساله لأي محامٍ."
+)
+ABANDONED_EMPTY_TEXT = (
+    "انتهت جلسة الأسئلة لعدم وجود نشاط لفترة طويلة قبل أن نعرف ما حدث معك. "
+    "يمكنك بدء طلب جديد من المحادثة في أي وقت."
+)
 # The client wants to stop but hasn't said what happened yet.
 FACTS_BEFORE_FINISH_TEXT = (
     "قبل أن ننهي، يحتاج المحامي على الأقل إلى وصف مختصر لمشكلتك. "
@@ -79,6 +95,7 @@ class ExitReason(StrEnum):
     FIELDS_COMPLETE = "fields_complete"  # every field provided or declined
     CLIENT_FINISHED = "client_finished"  # client has nothing more to add
     MAX_QUESTIONS = "max_questions"  # question cap reached (safety net)
+    ABANDONED = "abandoned"  # no activity for too long (SCRUM-337)
 
 
 _ARABIC = re.compile(r"[؀-ۿ]")
@@ -362,7 +379,7 @@ def _accept_question(
 
 
 def _exit_reason(
-    fields: dict, questions_asked: int, client_done: bool
+    fields: dict, questions_asked: int, client_done: bool, max_questions: int
 ) -> ExitReason | None:
     """Why intake should end now, or None to keep asking.
 
@@ -374,7 +391,7 @@ def _exit_reason(
         return ExitReason.FIELDS_COMPLETE
     if client_done and _status(fields, IntakeField.FACTS) is not FieldStatus.MISSING:
         return ExitReason.CLIENT_FINISHED
-    if questions_asked >= MAX_AGENT_QUESTIONS:
+    if questions_asked >= max_questions:
         return ExitReason.MAX_QUESTIONS
     return None
 
@@ -405,12 +422,14 @@ async def run_turn(
     client_message: str | None,
     *,
     opening_context: list[str] | None = None,
+    max_questions: int = MAX_AGENT_QUESTIONS,
 ) -> TurnOutcome:
     """Process one client message (or the opening turn) and return the next step.
 
     ``state`` is not mutated; the returned ``TurnOutcome.state`` replaces it.
     ``opening_context``: the client's own messages from the legal chat, used
     to pre-fill fields on the opening turn (assistant answers are never used).
+    ``max_questions``: the question cap; reaching it ends intake.
     """
     new = copy.deepcopy(state)
     fields: dict = new["fields"]
@@ -456,7 +475,9 @@ async def run_turn(
     changed += _give_up_exhausted(fields, asked)
     model_ok = proposal is not None
 
-    exit_reason = _exit_reason(fields, new["agent_questions"], client_done)
+    exit_reason = _exit_reason(
+        fields, new["agent_questions"], client_done, max_questions
+    )
     if exit_reason is not None:
         changed += _close_missing(fields)
         if exit_reason is ExitReason.MAX_QUESTIONS:
@@ -521,3 +542,48 @@ async def run_turn(
         changed_fields=sorted(set(changed)),
         overrides=overrides,
     )
+
+
+# --- abandonment (SCRUM-337) -------------------------------------------------
+
+
+def last_activity_at(state: dict[str, Any]) -> datetime | None:
+    """When the client or agent last spoke in this intake, if recorded."""
+    for turn in reversed(state.get("turns", [])):
+        at = turn.get("at")
+        if isinstance(at, str):
+            try:
+                parsed = datetime.fromisoformat(at)
+            except ValueError:
+                continue
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
+def close_abandoned(state: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Close an intake the client stopped answering (SCRUM-337).
+
+    Same rule as the client finishing (SCRUM-336): what was said is kept and
+    everything else becomes ``not_provided``. Without the facts there is
+    nothing for a lawyer to read, so the intake is not usable.
+
+    Returns ``(new_state, usable)``. ``usable`` intakes go to summary review;
+    the others should be marked failed so the client can start again.
+    ``state`` is not mutated.
+    """
+    new = copy.deepcopy(state)
+    fields = new["fields"]
+    usable = _status(fields, IntakeField.FACTS) is FieldStatus.PROVIDED
+    if usable:
+        _close_missing(fields)
+        new["complete"] = True
+    new["exit_reason"] = ExitReason.ABANDONED.value
+    new["turns"].append(
+        {
+            "role": "agent",
+            "content": ABANDONED_TEXT if usable else ABANDONED_EMPTY_TEXT,
+            "field": None,
+            "at": _now(),
+        }
+    )
+    return new, usable

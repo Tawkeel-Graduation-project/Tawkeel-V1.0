@@ -69,8 +69,8 @@ import {
 
 export type IntakePhase = "INTAKE" | "SUMMARY_REVIEW" | "APPROVED";
 
-/** Why intake ended (SCRUM-336); null while it is still running. */
-export type IntakeExitReason = "fields_complete" | "client_finished" | "max_questions";
+/** Why intake ended (SCRUM-336/337); null while it is still running. */
+export type IntakeExitReason = "fields_complete" | "client_finished" | "max_questions" | "abandoned";
 
 /**
  * Sent by the "nothing more to add" button. The backend ends intake on this

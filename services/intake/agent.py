@@ -1,14 +1,17 @@
-"""The intake agent loop (SCRUM-334): the agent proposes, the code decides.
+"""The intake agent loop (SCRUM-334): the model reads, the code asks.
 
-One LLM call per client message returns an ``AgentProposal`` (extracted
-fields + next question). Code then:
+One LLM call per client message returns an ``AgentProposal``: the fields the
+client's message gives information for. The model does not choose or word
+questions; a small local model did that badly (jargon, re-asking known
+fields). Code then:
 
 - validates every extracted value (niche from the controlled list, urgency
   from its enum, bounded text) and drops anything invalid;
-- records declined fields as ``not_provided`` (never invented);
-- accepts the agent's question only if it targets a sensible field, else falls
-  back to a template question for the next missing field;
-- decides when intake is complete (the agent's "finish" is only a hint);
+- records a field as ``not_provided`` only when the client really said they
+  don't know (never invented, never wiped by a model mistake);
+- works out the case type from the story (model, else keywords) and never
+  asks the client for it; the client can change it in the summary review;
+- asks the next missing field with a fixed, plain-Arabic question;
 - caps the number of questions so intake can never loop forever.
 
 Intake ends for one of three reasons (``ExitReason``, SCRUM-336): every field
@@ -54,12 +57,11 @@ MAX_AGENT_QUESTIONS = 15
 # the API passes Settings.intake_abandon_after_hours.
 ABANDON_AFTER = timedelta(hours=24)
 MAX_VALUE_CHARS = 2000
-MAX_QUESTION_CHARS = 400
 # How many times a still-missing field may be asked before it becomes not_provided.
 ASK_LIMIT_REQUIRED = 2
 ASK_LIMIT_OPTIONAL = 1
 
-OPENING_TEXT = "أهلاً بك. سأطرح عليك بعض الأسئلة القصيرة لتجهيز طلبك للمحامي."
+OPENING_TEXT = "أهلاً بيك. هسألك كام سؤال قصير عشان أجهّز طلبك للمحامي."
 CLOSING_TEXT = (
     "شكراً لك، اكتملت المعلومات المطلوبة. "
     "الخطوة التالية: مراجعة ملخص طلبك قبل إرساله لأي محامٍ."
@@ -85,8 +87,7 @@ ABANDONED_EMPTY_TEXT = (
 )
 # The client wants to stop but hasn't said what happened yet.
 FACTS_BEFORE_FINISH_TEXT = (
-    "قبل أن ننهي، يحتاج المحامي على الأقل إلى وصف مختصر لمشكلتك. "
-    "احكِ لي باختصار ماذا حدث؟"
+    "قبل ما نخلّص، المحامي محتاج على الأقل يعرف المشكلة باختصار. احكيلي إيه اللي حصل؟"
 )
 
 
@@ -99,7 +100,6 @@ class ExitReason(StrEnum):
     ABANDONED = "abandoned"  # no activity for too long (SCRUM-337)
 
 
-_ARABIC = re.compile(r"[؀-ۿ]")
 _DECLINE = re.compile(
     r"(مش عارف|معرفش|ما اعرفش|لا ?أعرف|لا ?اعرف|مش متأكد|غير متأكد|مش فاكر|"
     r"لا ?أتذكر|لا ?اتذكر|مش عايز|لا ?أريد|لا ?اريد|تخطي|تخطى|skip|لا ?يوجد|مفيش|"
@@ -225,13 +225,16 @@ class ProposedFields(BaseModel):
 
 
 class AgentProposal(BaseModel):
+    """What the model reads from one client message: fields and declines.
+
+    Older proposals also had action/target_field/question; extra keys are
+    ignored so recorded outputs still parse.
+    """
+
     fields: ProposedFields = Field(default_factory=ProposedFields)
     declined: list[str] = Field(default_factory=list, max_length=len(ALL_FIELDS))
-    action: Literal["ask", "finish"]
-    target_field: str | None = None
-    question: str | None = None
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
 
 # --- state ------------------------------------------------------------------
@@ -341,9 +344,9 @@ class TurnOutcome:
     agent_message: str
     target_field: str | None
     complete: bool
-    # "agent": the model's question was used; "template": code fallback;
+    # "template": the code's question for the next field;
     # "closing": intake finished.
-    source: Literal["agent", "template", "closing"]
+    source: Literal["template", "closing"]
     model_ok: bool
     changed_fields: list[str] = field(default_factory=list)
     overrides: list[str] = field(default_factory=list)
@@ -440,49 +443,22 @@ def _give_up_exhausted(fields: dict, asked: dict[str, int]) -> list[str]:
     return changed
 
 
+# Fields the client is asked about, in order. The case type is never asked.
+ASKED_FIELDS: tuple[IntakeField, ...] = tuple(
+    f for f in REQUIRED_FIELDS + OPTIONAL_FIELDS if f is not IntakeField.NICHE
+)
+
+
 def next_missing(fields: dict) -> IntakeField | None:
-    """The field the code would ask about next (required first, in order)."""
-    for f in REQUIRED_FIELDS + OPTIONAL_FIELDS:
+    """The field the code asks about next (required first, in order).
+
+    The case type is not in this list: it is inferred, and if still unknown
+    when intake ends it becomes "not provided" for the client to set.
+    """
+    for f in ASKED_FIELDS:
         if _status(fields, f) is FieldStatus.MISSING:
             return f
     return None
-
-
-def _accept_question(
-    proposal: AgentProposal | None, fields: dict, asked: dict[str, int]
-) -> tuple[IntakeField, str] | str:
-    """The agent's (field, question) if acceptable, else the reason it was rejected."""
-    if proposal is None:
-        return "model_failed"
-    if proposal.action != "ask":
-        return "finish_rejected"
-    try:
-        target = IntakeField(proposal.target_field or "")
-    except ValueError:
-        return "unknown_field"
-    question = " ".join((proposal.question or "").split())
-    if (
-        not question
-        or len(question) > MAX_QUESTION_CHARS
-        or not _ARABIC.search(question)
-    ):
-        return "bad_question"
-    status = _status(fields, target)
-    times = asked.get(target.value, 0)
-    if status is FieldStatus.MISSING:
-        required_missing = any(
-            _status(fields, f) is FieldStatus.MISSING for f in REQUIRED_FIELDS
-        )
-        if required_missing and target in OPTIONAL_FIELDS:
-            return "optional_before_required"
-        if times >= _limit(target):
-            return "asked_too_often"
-    elif status is FieldStatus.PROVIDED:
-        if times >= 1:  # one clarifying follow-up per field at most
-            return "already_clarified"
-    else:
-        return "field_declined"
-    return target, question
 
 
 def _exit_reason(
@@ -628,7 +604,9 @@ async def run_turn(
             CLOSING_TEXT
             if exit_reason is ExitReason.FIELDS_COMPLETE
             or not any(
-                _status(fields, f) is FieldStatus.NOT_PROVIDED for f in REQUIRED_FIELDS
+                _status(fields, f) is FieldStatus.NOT_PROVIDED
+                for f in REQUIRED_FIELDS
+                if f is not IntakeField.NICHE  # inferred, never asked
             )
             else CLOSING_TEXT_INCOMPLETE
         )
@@ -649,24 +627,14 @@ async def run_turn(
             exit_reason=exit_reason.value,
         )
 
-    source: Literal["agent", "template"]
     if client_done:
         # Only reached while FACTS is still missing: ask for it before stopping.
         overrides.append("finish_deferred:facts_missing")
         target, question = IntakeField.FACTS, FACTS_BEFORE_FINISH_TEXT
-        source = "template"
     else:
-        accepted = _accept_question(proposal, fields, asked)
-        if isinstance(accepted, tuple):
-            target, question = accepted
-            source = "agent"
-        else:
-            if proposal is not None:
-                overrides.append(f"question_rejected:{accepted}")
-            target = next_missing(fields)  # not None: intake has not ended
-            assert target is not None
-            question = TEMPLATE_QUESTIONS[target]
-            source = "template"
+        target = next_missing(fields)  # not None: intake has not ended
+        assert target is not None
+        question = TEMPLATE_QUESTIONS[target]
 
     message = f"{OPENING_TEXT}\n{question}" if opening else question
     asked[target.value] = asked.get(target.value, 0) + 1
@@ -679,7 +647,7 @@ async def run_turn(
         agent_message=message,
         target_field=target.value,
         complete=False,
-        source=source,
+        source="template",
         model_ok=model_ok,
         changed_fields=sorted(set(changed)),
         overrides=overrides,

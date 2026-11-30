@@ -259,7 +259,15 @@ function FieldRow({
           {optional ? <span className="ms-1 font-normal text-muted">(اختياري)</span> : null}
         </span>
         <p className="line-clamp-2 text-muted">
-          {status === "provided" ? value : status === "not_provided" ? "غير مذكور" : current ? "نسأل عنه الآن…" : "—"}
+          {status === "provided"
+            ? value
+            : status === "not_provided"
+              ? "غير مذكور"
+              : current
+                ? "نسأل عنه الآن…"
+                : field === "niche"
+                  ? "نحدده من كلامك"
+                  : "—"}
         </p>
       </div>
     </div>

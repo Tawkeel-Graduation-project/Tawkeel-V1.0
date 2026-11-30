@@ -671,7 +671,10 @@ const mock = {
       }
     }
 
-    const next = ALL_FIELDS.find((f) => intake.fields[f].status === "missing");
+    // The case type is never asked: it is inferred from what the client says.
+    const next = ALL_FIELDS.find(
+      (f): f is Exclude<IntakeFieldKey, "niche"> => f !== "niche" && intake.fields[f].status === "missing",
+    );
     // Simplified SCRUM-336 rule: finishing is honored once facts are not missing.
     const clientFinished = finishing && intake.fields.facts.status !== "missing";
     if (!next || clientFinished) {
@@ -895,23 +898,21 @@ function mockCaseSummary(intake: Intake): CaseSummary {
   return { source: "fallback", overview: null, evidence: {}, citedArticles: citedArticles.slice(0, 10), clientEdited: [] };
 }
 
-const MOCK_OPENING = "أهلاً بك. سأطرح عليك بعض الأسئلة القصيرة لتجهيز طلبك للمحامي.";
+// Mirrors services/intake/agent.py and fields.py (SCRUM-457 redesign): the code
+// asks fixed, plain questions; the case type is never asked. Keep in sync.
+const MOCK_OPENING = "أهلاً بيك. هسألك كام سؤال قصير عشان أجهّز طلبك للمحامي.";
 const MOCK_CLOSING =
   "شكراً لك، اكتملت المعلومات المطلوبة. الخطوة التالية: مراجعة ملخص طلبك قبل إرساله لأي محامٍ.";
-const MOCK_QUESTIONS: Record<IntakeFieldKey, string> = {
-  facts: "احكِ لي باختصار ماذا حدث معك؟",
-  niche: `أيّ من هذه الأنواع أقرب لمشكلتك؟ ${Object.entries(NICHE_LABELS)
-    .filter(([k]) => k !== "unsure")
-    .map(([, v]) => v)
-    .join("، ")}. ولو لست متأكداً قل «غير متأكد».`,
-  parties: "من هم الأطراف في هذه المشكلة، وما علاقتك بكل طرف؟",
-  key_dates: "متى حدثت الوقائع المهمة تقريباً؟",
-  urgency: "ما مدى استعجال الأمر؟ هل هناك شيء يجب التصرف فيه خلال أيام، أم خلال أسابيع، أم ليس عاجلاً؟",
-  city: "في أي مدينة أو محافظة تقع المشكلة؟",
-  budget: "ما الميزانية التقريبية التي تناسبك لأتعاب المحامي؟",
-  documents: "ما المستندات المتوفرة لديك؟ (مثل العقد، المحاضر، الإيصالات) ويمكنك قول «لا يوجد».",
-  deadlines: "هل هناك جلسة قريبة أو موعد قانوني يجب ألا يفوت (استئناف، معارضة...)؟",
-  preferred_times: "ما الأيام والأوقات المناسبة لك للقاء المحامي؟",
+const MOCK_QUESTIONS: Record<Exclude<IntakeFieldKey, "niche">, string> = {
+  facts: "احكيلي باختصار إيه اللي حصل؟",
+  parties: "مين الطرف التاني في المشكلة، وإيه علاقتك بيه؟ (مثلاً: صاحب الشغل، صاحب البيت، الزوج أو الزوجة)",
+  key_dates: "إمتى حصل ده تقريباً؟ مش لازم تاريخ بالظبط، «من أسبوع» مثلاً تكفي.",
+  urgency: "الموضوع مستعجل؟ يعني في حاجة لازم تتعمل خلال أيام، ولا خلال أسابيع، ولا مش مستعجل؟",
+  city: "المشكلة دي في أنهي مدينة أو محافظة؟",
+  budget: "تقدر تدفع للمحامي في حدود كام تقريباً؟ ولو مش متأكد قول «مش عارف».",
+  documents: "معاك أي ورق يخص المشكلة؟ (عقد، إيصالات، محضر…) ولو مفيش قول «مفيش».",
+  deadlines: "في جلسة أو ميعاد قانوني قريب لازم نلحقه؟ ولو مفيش قول «مفيش».",
+  preferred_times: "إيه الأيام والأوقات اللي تناسبك تقابل فيها المحامي؟",
 };
 
 const MOCK_DECLINE = /(مش عارف|معرفش|لا ?أعرف|لا ?اعرف|مش متأكد|غير متأكد|مش فاكر|تخطي|skip)/i;

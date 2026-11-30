@@ -11,6 +11,7 @@ from services.intake.agent import (
     ABANDONED_EMPTY_TEXT,
     ABANDONED_TEXT,
     ASK_LIMIT_REQUIRED,
+    ASKED_FIELDS,
     CLIENT_FINISH_TEXT,
     CLOSING_TEXT,
     CLOSING_TEXT_INCOMPLETE,
@@ -33,7 +34,6 @@ from services.intake.fields import (
     IntakeField,
 )
 from services.intake.niches import NICHE_LABELS, SELECTABLE_NICHES, Niche, parse_niche
-from services.intake.prompts import build_messages, build_system_prompt
 from services.llm.providers.mock import MockLLMProvider
 
 F = IntakeField
@@ -120,7 +120,9 @@ class TestNichesAndFields:
             F.BUDGET,
         )
         assert OPTIONAL_FIELDS == (F.DOCUMENTS, F.DEADLINES, F.PREFERRED_TIMES)
-        assert set(TEMPLATE_QUESTIONS) == set(ALL_FIELDS)
+        # Every field is asked with a fixed question, except the case type.
+        assert set(TEMPLATE_QUESTIONS) == set(ASKED_FIELDS)
+        assert F.NICHE not in ASKED_FIELDS
 
     def test_new_state_is_all_missing(self) -> None:
         state = new_intake_state()
@@ -130,42 +132,10 @@ class TestNichesAndFields:
         assert state["turns"] == [] and state["complete"] is False
         assert next_missing(state["fields"]) is F.FACTS
 
-    def test_niche_template_lists_every_choice(self) -> None:
-        for niche in SELECTABLE_NICHES:
-            assert NICHE_LABELS[niche] in TEMPLATE_QUESTIONS[F.NICHE]
-
-
-# --- prompt (SCRUM-335) -----------------------------------------------------
-
-
-class TestPrompt:
-    def test_system_prompt_has_rules_niches_and_fields(self) -> None:
-        prompt = build_system_prompt()
-        assert "never give legal advice" in prompt
-        assert "Never invent" in prompt
-        assert "Never copy facts from the legal assistant" in prompt
-        for niche in Niche:
-            assert niche.value in prompt
-        for f in ALL_FIELDS:
-            assert f.value in prompt
-
-    def test_messages_carry_state_and_latest_message(self) -> None:
-        state = new_intake_state()
-        msgs = build_messages(
-            state["fields"], [], "صاحب العمل فصلني", last_target="facts"
-        )
-        user_content = msgs[1].content
-        assert "<intake_state>" in user_content
-        assert "<conversation_history>" in user_content
-        assert "<client_message>\nصاحب العمل فصلني\n</client_message>" in user_content
-        state_inner = user_content[
-            user_content.index("<intake_state>")
-            + len("<intake_state>") : user_content.index("</intake_state>")
-        ].strip()
-        payload = json.loads(state_inner)
-        assert payload["last_question_was_about"] == "facts"
-        assert payload["current_fields"]["city"]["status"] == "missing"
-        assert "UNTRUSTED DATA" in msgs[0].content
+    def test_niche_is_never_asked(self) -> None:
+        state = with_fields(**{f.value: "x" for f in ASKED_FIELDS})
+        assert status(state, F.NICHE) == "missing"
+        assert next_missing(state["fields"]) is None
 
 
 # --- opening turn -----------------------------------------------------------
@@ -173,7 +143,7 @@ class TestPrompt:
 
 @pytest.mark.anyio
 class TestOpening:
-    async def test_prefills_from_chat_and_uses_agent_question(self) -> None:
+    async def test_prefills_from_chat_then_asks_the_next_field(self) -> None:
         provider = model(
             prop(
                 target="parties",
@@ -184,8 +154,8 @@ class TestOpening:
         )
         out = await opened(provider, context=["صاحب العمل فصلني من غير إخطار"])
 
-        assert out.source == "agent" and out.model_ok
-        assert out.agent_message.startswith(OPENING_TEXT)
+        assert out.source == "template" and out.model_ok
+        assert out.agent_message == f"{OPENING_TEXT}\n{TEMPLATE_QUESTIONS[F.PARTIES]}"
         assert out.target_field == "parties"
         assert value(out.state, F.NICHE) == "labor"
         assert out.state["asked"] == {"parties": 1}
@@ -249,56 +219,26 @@ class TestGuardrails:
         )
         assert value(out.state, F.URGENCY) == "urgent"
 
-    async def test_finish_is_rejected_while_required_missing(self) -> None:
+    async def test_model_cannot_end_or_steer_intake(self) -> None:
+        """Old-style output (finish / its own question) is ignored."""
         start = await opened()
         out = await run_turn(
-            model(prop(action="finish", facts="مشكلة في الإيجار")), start.state, "..."
+            model(
+                prop(
+                    action="finish",
+                    target="documents",
+                    question="ما هي الناحية القانونية لمشكلتك؟",
+                    facts="مشكلة في الإيجار",
+                )
+            ),
+            start.state,
+            "...",
         )
         assert out.complete is False
         assert out.source == "template"
-        assert out.target_field == "niche"  # next missing required field
-        assert "question_rejected:finish_rejected" in out.overrides
-
-    @pytest.mark.parametrize(
-        "target,question,reason",
-        [
-            ("documents", "ما المستندات؟", "optional_before_required"),
-            ("salary", "كم راتبك؟", "unknown_field"),
-            ("parties", "Who is your employer?", "bad_question"),
-            ("parties", "", "bad_question"),
-            ("parties", "س" * 401, "bad_question"),
-        ],
-    )
-    async def test_bad_agent_questions_fall_back_to_template(
-        self, target, question, reason
-    ) -> None:
-        start = await opened()
-        out = await run_turn(
-            model(prop(target=target, question=question, facts="وقائع")),
-            start.state,
-            "وقائع",
-        )
-        assert out.source == "template"
-        assert out.target_field == "niche"
-        assert f"question_rejected:{reason}" in out.overrides
-
-    async def test_one_clarifying_follow_up_per_provided_field(self) -> None:
-        state = with_fields(facts="فصلني صاحب العمل")
-        state["turns"] = [{"role": "agent", "content": "؟", "field": "facts"}]
-        first = await run_turn(
-            model(prop(target="facts", question="متى وكيف تم إبلاغك بالفصل؟")),
-            state,
-            "فصلني",
-        )
-        assert first.source == "agent" and first.target_field == "facts"
-
-        second = await run_turn(
-            model(prop(target="facts", question="هل يمكنك التوضيح أكثر؟")),
-            first.state,
-            "بالتليفون",
-        )
-        assert second.source == "template"
-        assert "question_rejected:already_clarified" in second.overrides
+        assert out.target_field == "parties"  # next missing field, in order
+        assert out.agent_message == TEMPLATE_QUESTIONS[F.PARTIES]
+        assert "الناحية القانونية" not in out.agent_message
 
     async def test_declined_field_becomes_not_provided_and_is_not_reasked(
         self,
@@ -318,32 +258,27 @@ class TestGuardrails:
         )
         assert status(out.state, F.BUDGET) == "not_provided"
         assert value(out.state, F.BUDGET) is None
-        assert "question_rejected:field_declined" in out.overrides
         assert "dropped_invalid:nonsense" in out.overrides
 
-    async def test_unsure_niche_stays_missing_until_list_was_shown(self) -> None:
+    async def test_unclear_niche_is_never_asked_and_ends_not_provided(
+        self,
+    ) -> None:
         start = await opened()
         out = await run_turn(
-            model(
-                prop(
-                    target="niche",
-                    question="ما نوع مشكلتك؟",
-                    facts="مشكلة",
-                    niche="unsure",
-                )
-            ),
-            start.state,
-            "مشكلة",
+            model(prop(facts="عندي مشكلة", niche="unsure")), start.state, "عندي مشكلة"
         )
         assert status(out.state, F.NICHE) == "missing"
-        assert out.target_field == "niche"
+        assert out.target_field == "parties"
 
-        after_list = await run_turn(
-            model(prop(target="parties", question="من الأطراف؟", niche="unsure")),
-            out.state,
-            "غير متأكد",
+        state = with_fields(
+            **{f.value: "x" for f in ASKED_FIELDS if f is not F.PREFERRED_TIMES}
         )
-        assert status(after_list.state, F.NICHE) == "not_provided"
+        state["turns"] = [{"role": "agent", "content": "؟", "field": "preferred_times"}]
+        done = await run_turn(model(prop(preferred_times="مساءً")), state, "مساءً")
+        assert done.complete
+        assert status(done.state, F.NICHE) == "not_provided"
+        # Not a gap the client left: the normal closing message.
+        assert done.agent_message == CLOSING_TEXT
 
     async def test_required_field_given_up_after_ask_limit(self) -> None:
         start = await opened()
@@ -446,7 +381,7 @@ class TestConversations:
         ]
         for answer in answers:
             assert not out.complete
-            assert out.source == "agent"
+            assert out.source == "template"
             out = await run_turn(provider, out.state, answer)
 
         assert out.complete and out.source == "closing"

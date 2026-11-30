@@ -210,9 +210,11 @@ class TestPromptExtractsEveryField:
 
     def test_prompt_asks_for_all_fields_in_the_message(self) -> None:
         prompt = build_system_prompt()
-        assert "not only the field you asked about" in prompt
+        assert "not only the field the app asked about" in prompt
         assert "names the parties" in prompt
-        assert "Never ask about a field that is already provided" in prompt
+        # The model reads; it never writes questions or picks what to ask.
+        assert "you do NOT write questions" in prompt
+        assert '"question"' not in prompt and '"target_field"' not in prompt
         # The worked example fills several fields from one message.
         example = prompt[prompt.index("Example.") : prompt.index("Niche list")]
         for key in ("facts", "parties", "key_dates", "city", "niche"):
@@ -224,3 +226,15 @@ class TestPromptExtractsEveryField:
         turns = [{"role": "client", "content": f"رسالة {i}"} for i in range(20)]
         user = build_messages(state["fields"], turns, "x", last_target=None)[1].content
         assert "رسالة 19" in user and "رسالة 13" not in user
+
+
+def test_questions_use_everyday_words_not_legal_jargon() -> None:
+    """A normal client must understand every question the code asks."""
+    from services.intake.agent import FACTS_BEFORE_FINISH_TEXT, OPENING_TEXT
+    from services.intake.fields import TEMPLATE_QUESTIONS
+
+    jargon = ("الناحية القانونية", "الأطراف", "الوقائع", "التكييف", "نوع القضية")
+    for text in [OPENING_TEXT, FACTS_BEFORE_FINISH_TEXT, *TEMPLATE_QUESTIONS.values()]:
+        for word in jargon:
+            assert word not in text, (word, text)
+    assert F.NICHE not in TEMPLATE_QUESTIONS

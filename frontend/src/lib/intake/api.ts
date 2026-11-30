@@ -935,3 +935,20 @@ function mockAnswer(field: IntakeFieldKey, text: string): IntakeFieldValue {
   return { status: "provided", value: text.trim() };
 }
 
+
+/**
+ * Practice mode only (SCRUM-357): every request sent from this browser with
+ * the intake it came from, so the demo lawyer's inbox can show them. Empty
+ * when a backend is configured.
+ */
+export function mockSentRequests(): { intake: Intake; request: SentRequest }[] {
+  if (API_URL) return [];
+  return readAll()
+    .map(withIntakeDefaults)
+    .flatMap((intake) =>
+      [...intake.previousRequests, ...(intake.request ? [intake.request] : [])].map((request) => ({
+        intake,
+        request,
+      })),
+    );
+}

@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     rag_max_distance: float | None = Field(default=None, ge=0.0, le=2.0)
     retrieval_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
 
+    # Browser origins allowed to call the API (the Next.js frontend). Set as a
+    # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
+    cors_origins: list[str] = Field(
+        default=["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
     # Intake agent (SCRUM-336/337). The cap must leave room for the 10 fields.
     intake_max_questions: int = Field(default=15, ge=10, le=50)
     # An open intake with no activity this long is closed as abandoned.

@@ -1,0 +1,30 @@
+"""The frontend (another origin) may call the API from the browser."""
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def preflight(origin: str):
+    with TestClient(app) as client:
+        return client.options(
+            "/auth/login",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,authorization",
+            },
+        )
+
+
+def test_frontend_origin_is_allowed() -> None:
+    resp = preflight("http://localhost:3000")
+    assert resp.status_code == 200
+    assert resp.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert "authorization" in resp.headers["access-control-allow-headers"].lower()
+    assert "access-control-allow-credentials" not in resp.headers
+
+
+def test_other_origins_are_not() -> None:
+    resp = preflight("https://evil.example")
+    assert "access-control-allow-origin" not in resp.headers

@@ -3,6 +3,7 @@
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.audit.router import router as audit_router
@@ -16,6 +17,16 @@ from app.tools.router import router as tools_router
 
 settings = get_settings()
 app = FastAPI(title="Tawkeel Backend")
+
+# The frontend runs on another origin (localhost:3000), so the browser needs
+# CORS to call the API. Auth is a Bearer header, never cookies.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 
 
 @app.exception_handler(RequestValidationError)

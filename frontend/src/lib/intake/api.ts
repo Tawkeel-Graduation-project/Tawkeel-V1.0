@@ -68,6 +68,15 @@ import {
 } from "@/lib/requests/status";
 
 export type IntakePhase = "INTAKE" | "SUMMARY_REVIEW" | "APPROVED";
+
+/** Why intake ended (SCRUM-336); null while it is still running. */
+export type IntakeExitReason = "fields_complete" | "client_finished" | "max_questions";
+
+/**
+ * Sent by the "nothing more to add" button. The backend ends intake on this
+ * message (services/intake/agent.py CLIENT_FINISH_TEXT). Keep in sync.
+ */
+export const CLIENT_FINISH_TEXT = "ليس لدي ما أضيفه.";
 export type IntakeContextSource = "server" | "client_submitted";
 
 export interface IntakeContextMessage {
@@ -99,6 +108,7 @@ export interface Intake {
   fields: Record<IntakeFieldKey, IntakeFieldValue>;
   turns: IntakeTurn[];
   complete: boolean;
+  exitReason: IntakeExitReason | null;
   /** When the client approved the summary (SCRUM-341/342); null until then. */
   approvedAt: string | null;
   /** The latest request sent to a lawyer (SCRUM-345); null until sent. */
@@ -304,6 +314,8 @@ interface IntakeResponse {
   fields: Record<IntakeFieldKey, IntakeFieldValue>;
   turns: IntakeTurn[];
   complete: boolean;
+  /** Added by SCRUM-336; treated as null while the backend doesn't send it. */
+  exit_reason?: IntakeExitReason | null;
   /** Added by SCRUM-342; treated as null while the backend doesn't send it. */
   approved_at?: string | null;
   /** Added by SCRUM-344; treated as null while the backend doesn't send it. */
@@ -386,6 +398,7 @@ function fromResponse(data: IntakeResponse): Intake {
     fields: data.fields,
     turns: data.turns,
     complete: data.complete,
+    exitReason: data.exit_reason ?? null,
     approvedAt: data.approved_at ?? null,
     request: data.request ? fromRequest(data.request) : null,
     previousRequests: (data.previous_requests ?? []).map(fromRequest),
@@ -546,6 +559,7 @@ const mock = {
       fields: emptyFields(),
       turns: [],
       complete: false,
+      exitReason: null,
       approvedAt: null,
       request: null,
       previousRequests: [],
@@ -572,17 +586,24 @@ const mock = {
     if (intake.complete) throw new IntakeError("conflict");
     if ((content === null) !== (intake.turns.length === 0)) throw new IntakeError("conflict");
 
+    const finishing = content !== null && content.trim() === CLIENT_FINISH_TEXT;
     if (content !== null) {
       intake.turns.push({ role: "client", content, field: null });
       const target = [...intake.turns].reverse().find((t) => t.role === "agent")?.field;
-      if (target && intake.fields[target].status === "missing") {
+      if (!finishing && target && intake.fields[target].status === "missing") {
         intake.fields[target] = mockAnswer(target, content);
       }
     }
 
     const next = ALL_FIELDS.find((f) => intake.fields[f].status === "missing");
-    if (!next) {
+    // Simplified SCRUM-336 rule: finishing is honored once facts are not missing.
+    const clientFinished = finishing && intake.fields.facts.status !== "missing";
+    if (!next || clientFinished) {
+      for (const f of ALL_FIELDS) {
+        if (intake.fields[f].status === "missing") intake.fields[f] = { status: "not_provided", value: null };
+      }
       intake.complete = true;
+      intake.exitReason = next ? "client_finished" : "fields_complete";
       intake.turns.push({ role: "agent", content: MOCK_CLOSING, field: null });
     } else {
       const question = MOCK_QUESTIONS[next];
@@ -755,6 +776,7 @@ function withIntakeDefaults(intake: Intake): Intake {
     fields: { ...emptyFields(), ...(intake.fields ?? {}) },
     turns: [...(intake.turns ?? [])],
     complete: Boolean(intake.complete),
+    exitReason: intake.exitReason ?? null,
     approvedAt: intake.approvedAt ?? null,
     // Requests saved by earlier mocks lack the newer fields.
     request: intake.request ? withRequestDefaults(intake.request) : null,

@@ -279,7 +279,9 @@ async def take_client_intake_turn(
     ``content: null`` opens the intake: the agent pre-fills fields from the
     client's chat messages and asks its first question. Afterwards each call
     sends the client's answer and returns the agent's next question, or
-    ``complete: true`` once everything needed is collected or declined.
+    ``complete: true`` once intake ends: everything is collected or declined,
+    the client says they have nothing more to add (e.g. "ليس لدي ما أضيفه"),
+    or the question cap is reached. ``exit_reason`` says which (SCRUM-336).
     """
     _owned_intake(db, intake_id, current_user)
     try:

@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Bot, CheckCircle2, Circle, CircleSlash, User } from "lucide-react";
 import type { ChatStatus } from "@/lib/chat/types";
-import { getIntake, IntakeError, takeIntakeTurn, type Intake } from "@/lib/intake/api";
+import { CLIENT_FINISH_TEXT, getIntake, IntakeError, takeIntakeTurn, type Intake } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
 import {
   ALL_FIELDS,
   FIELD_LABELS,
   OPTIONAL_FIELDS,
+  REQUIRED_FIELDS,
   displayValue,
   type IntakeFieldKey,
 } from "@/lib/intake/fields";
@@ -73,6 +74,9 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
     ? null
     : ([...intake.turns].reverse().find((t) => t.role === "agent")?.field ?? null);
   const status: ChatStatus = sending ? "loading" : "idle";
+  // Intake ended before every required field was answered (SCRUM-336).
+  const endedWithGaps =
+    intake.complete && REQUIRED_FIELDS.some((f) => intake.fields[f]?.status === "not_provided");
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_17rem]">
@@ -150,23 +154,39 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
             >
               <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
               <span>
-                اكتملت المعلومات. الخطوة التالية هي{" "}
+                {endedWithGaps
+                  ? "انتهت الأسئلة. ما لم تذكره يظهر «غير مذكور»، ويمكنك إضافته عند "
+                  : "اكتملت المعلومات. الخطوة التالية هي "}
                 <a href="#summary-review" className="font-semibold text-primary underline underline-offset-2">
                   مراجعة ملخص طلبك
                 </a>{" "}
-                بالأسفل وتعديله قبل الموافقة عليه.
+                بالأسفل{endedWithGaps ? " قبل الموافقة عليه." : " وتعديله قبل الموافقة عليه."}
               </span>
             </div>
           ) : (
-            <ChatInput
-              value={input}
-              onChange={setInput}
-              onSubmit={() => void send(input.trim())}
-              onStop={() => {}}
-              status={status}
-              disabled={sending || intake.turns.length === 0}
-              placeholder="اكتب إجابتك هنا… (Enter للإرسال)"
-            />
+            <div className="space-y-2">
+              <ChatInput
+                value={input}
+                onChange={setInput}
+                onSubmit={() => void send(input.trim())}
+                onStop={() => {}}
+                status={status}
+                disabled={sending || intake.turns.length === 0}
+                placeholder="اكتب إجابتك هنا… (Enter للإرسال)"
+              />
+              {/* SCRUM-336: the client may end intake at any time. */}
+              <div className="flex items-center justify-between gap-3 text-xs text-muted">
+                <span>ليس لديك المزيد؟ يمكنك إنهاء الأسئلة ومراجعة الملخص.</span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={sending || intake.turns.length === 0}
+                  onClick={() => void send(CLIENT_FINISH_TEXT)}
+                >
+                  ليس لدي ما أضيفه
+                </Button>
+              </div>
+            </div>
           )}
         </CardBody>
       </Card>

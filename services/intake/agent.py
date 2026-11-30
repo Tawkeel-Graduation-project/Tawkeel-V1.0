@@ -11,6 +11,11 @@ fields + next question). Code then:
 - decides when intake is complete (the agent's "finish" is only a hint);
 - caps the number of questions so intake can never loop forever.
 
+Intake ends for one of three reasons (``ExitReason``, SCRUM-336): every field
+is provided or declined; the client says they have nothing more to add; or the
+question cap is reached. Fields still missing at the end become
+``not_provided``, so the summary never contains invented values.
+
 If the model fails entirely, the client's answer is still stored for the field
 that was asked about, so no answer is lost.
 
@@ -21,6 +26,7 @@ import copy
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -51,12 +57,52 @@ CLOSING_TEXT = (
     "شكراً لك، اكتملت المعلومات المطلوبة. "
     "الخطوة التالية: مراجعة ملخص طلبك قبل إرساله لأي محامٍ."
 )
+# Intake ended before every required field was answered (client finished early
+# or the question cap was hit): say what happens to the gaps.
+CLOSING_TEXT_INCOMPLETE = (
+    "شكراً لك، سنكتفي بهذا القدر من الأسئلة. "
+    "المعلومات التي لم تُذكر ستظهر في الملخص على أنها «غير مذكور»، "
+    "ويمكنك إضافتها عند مراجعة ملخص طلبك قبل إرساله لأي محامٍ."
+)
+# Sent by the "nothing more to add" button; also typed by clients.
+CLIENT_FINISH_TEXT = "ليس لدي ما أضيفه."
+# The client wants to stop but hasn't said what happened yet.
+FACTS_BEFORE_FINISH_TEXT = (
+    "قبل أن ننهي، يحتاج المحامي على الأقل إلى وصف مختصر لمشكلتك. "
+    "احكِ لي باختصار ماذا حدث؟"
+)
+
+
+class ExitReason(StrEnum):
+    """Why intake ended, stored at ``state["exit_reason"]`` (SCRUM-336)."""
+
+    FIELDS_COMPLETE = "fields_complete"  # every field provided or declined
+    CLIENT_FINISHED = "client_finished"  # client has nothing more to add
+    MAX_QUESTIONS = "max_questions"  # question cap reached (safety net)
+
 
 _ARABIC = re.compile(r"[؀-ۿ]")
 _DECLINE = re.compile(
     r"(مش عارف|معرفش|ما اعرفش|لا ?أعرف|لا ?اعرف|مش متأكد|غير متأكد|مش فاكر|"
     r"لا ?أتذكر|لا ?اتذكر|مش عايز|لا ?أريد|لا ?اريد|تخطي|تخطى|skip|لا ?يوجد|مفيش|"
     r"ماليش|ليس لدي|معنديش)",
+    re.IGNORECASE,
+)
+# A whole message meaning "that's all / I have nothing more to add". Matched only
+# against the entire message, so "بس كده" inside an answer is still an answer.
+_CLIENT_DONE = re.compile(
+    r"^[\s.!،؟?]*(?:"
+    r"خلاص|كفاية|كفايه|بس|انتهيت|خلصت|"
+    r"(?:خلاص )?(?:بس )?(?:كده|كدا|كدة)(?: بس)?(?: خلاص)?|"
+    r"(?:كده|كدا|كدة) كفاي[ةه]|كفاي[ةه] (?:كده|كدا|كدة)|"
+    r"(?:هذا|ده|دا|دي|هو ده|هي دي) كل "
+    r"(?:شيء|شئ|حاجة|حاجه|حاجة عندي|ما لدي|ما عندي)|"
+    r"(?:مفيش|معنديش|ماعنديش|ما عنديش) (?:حاجة|حاجه|حاجات|شيء) "
+    r"(?:تاني[ةه]?|زيادة|زياده|أخرى|اخرى)|"
+    r"(?:لا|لا يوجد) (?:شيء|شئ) (?:آخر|اخر)|"
+    r"ليس لدي (?:ما أضيفه|ما اضيفه|شيء آخر|شيء اخر|المزيد)|"
+    r"(?:that'?s|that is) (?:all|it)|nothing (?:else|more)|i'?m done|done"
+    r")[\s.!،؟?]*$",
     re.IGNORECASE,
 )
 _NONE_ANSWER = re.compile(r"^(لا ?يوجد|مفيش|معنديش|ليس لدي|لا شيء|لا)[\s.!،]*$")
@@ -111,7 +157,13 @@ def new_intake_state() -> dict[str, Any]:
         "asked": {},
         "agent_questions": 0,
         "complete": False,
+        "exit_reason": None,
     }
+
+
+def is_client_done(text: str | None) -> bool:
+    """True if the whole message says the client has nothing more to add."""
+    return bool(text) and bool(_CLIENT_DONE.match(" ".join(text.split())))
 
 
 def _now() -> str:
@@ -182,6 +234,8 @@ class TurnOutcome:
     model_ok: bool
     changed_fields: list[str] = field(default_factory=list)
     overrides: list[str] = field(default_factory=list)
+    # Set when complete: why intake ended (an ``ExitReason`` value).
+    exit_reason: str | None = None
 
 
 def _apply_proposal(
@@ -307,6 +361,34 @@ def _accept_question(
     return target, question
 
 
+def _exit_reason(
+    fields: dict, questions_asked: int, client_done: bool
+) -> ExitReason | None:
+    """Why intake should end now, or None to keep asking.
+
+    The client may stop at any time, except before saying what happened:
+    FACTS must be provided or already given up on (asked ``ASK_LIMIT_REQUIRED``
+    times), so a lawyer never receives an empty request.
+    """
+    if next_missing(fields) is None:
+        return ExitReason.FIELDS_COMPLETE
+    if client_done and _status(fields, IntakeField.FACTS) is not FieldStatus.MISSING:
+        return ExitReason.CLIENT_FINISHED
+    if questions_asked >= MAX_AGENT_QUESTIONS:
+        return ExitReason.MAX_QUESTIONS
+    return None
+
+
+def _close_missing(fields: dict) -> list[str]:
+    """Mark every field still missing as not_provided (never invented)."""
+    changed = []
+    for f in ALL_FIELDS:
+        if _status(fields, f) is FieldStatus.MISSING:
+            _set(fields, f, FieldStatus.NOT_PROVIDED, None)
+            changed.append(f.value)
+    return changed
+
+
 def _last_target(state: dict[str, Any]) -> IntakeField | None:
     for turn in reversed(state["turns"]):
         if turn["role"] == "agent":
@@ -336,6 +418,7 @@ async def run_turn(
     last_target = _last_target(new)
 
     opening = client_message is None
+    client_done = not opening and is_client_done(client_message)
     if opening:
         source_text = "\n".join(t for t in (opening_context or []) if t.strip())
     else:
@@ -347,7 +430,9 @@ async def run_turn(
     proposal: AgentProposal | None = None
     changed: list[str] = []
     overrides: list[str] = []
-    if source_text.strip():
+    # A bare "that's all" carries no field value, so the model is not asked
+    # (it could otherwise store "بس كده" as the answer to the last question).
+    if source_text.strip() and not client_done:
         result = await generate_structured(
             provider,
             build_messages(
@@ -364,47 +449,61 @@ async def run_turn(
             overrides += [f"dropped_invalid:{d}" for d in dropped]
         elif last_target is not None and not opening:
             changed = _apply_raw_answer(fields, last_target, client_message or "")
+    if client_done:
+        overrides.append("client_finished")
 
     # A field asked about that is still missing counts against its limit.
     changed += _give_up_exhausted(fields, asked)
     model_ok = proposal is not None
 
-    done = next_missing(fields) is None
-    if not done and new["agent_questions"] >= MAX_AGENT_QUESTIONS:
-        for f in ALL_FIELDS:
-            if _status(fields, f) is FieldStatus.MISSING:
-                _set(fields, f, FieldStatus.NOT_PROVIDED, None)
-                changed.append(f.value)
-        overrides.append("max_questions_reached")
-        done = True
-
-    if done:
+    exit_reason = _exit_reason(fields, new["agent_questions"], client_done)
+    if exit_reason is not None:
+        changed += _close_missing(fields)
+        if exit_reason is ExitReason.MAX_QUESTIONS:
+            overrides.append("max_questions_reached")
+        closing = (
+            CLOSING_TEXT
+            if exit_reason is ExitReason.FIELDS_COMPLETE
+            or not any(
+                _status(fields, f) is FieldStatus.NOT_PROVIDED for f in REQUIRED_FIELDS
+            )
+            else CLOSING_TEXT_INCOMPLETE
+        )
         new["complete"] = True
+        new["exit_reason"] = exit_reason.value
         new["turns"].append(
-            {"role": "agent", "content": CLOSING_TEXT, "field": None, "at": _now()}
+            {"role": "agent", "content": closing, "field": None, "at": _now()}
         )
         return TurnOutcome(
             state=new,
-            agent_message=CLOSING_TEXT,
+            agent_message=closing,
             target_field=None,
             complete=True,
             source="closing",
             model_ok=model_ok,
             changed_fields=sorted(set(changed)),
             overrides=overrides,
+            exit_reason=exit_reason.value,
         )
 
-    accepted = _accept_question(proposal, fields, asked)
-    if isinstance(accepted, tuple):
-        target, question = accepted
-        source: Literal["agent", "template"] = "agent"
-    else:
-        if proposal is not None:
-            overrides.append(f"question_rejected:{accepted}")
-        target = next_missing(fields)  # not None: done is False
-        assert target is not None
-        question = TEMPLATE_QUESTIONS[target]
+    source: Literal["agent", "template"]
+    if client_done:
+        # Only reached while FACTS is still missing: ask for it before stopping.
+        overrides.append("finish_deferred:facts_missing")
+        target, question = IntakeField.FACTS, FACTS_BEFORE_FINISH_TEXT
         source = "template"
+    else:
+        accepted = _accept_question(proposal, fields, asked)
+        if isinstance(accepted, tuple):
+            target, question = accepted
+            source = "agent"
+        else:
+            if proposal is not None:
+                overrides.append(f"question_rejected:{accepted}")
+            target = next_missing(fields)  # not None: intake has not ended
+            assert target is not None
+            question = TEMPLATE_QUESTIONS[target]
+            source = "template"
 
     message = f"{OPENING_TEXT}\n{question}" if opening else question
     asked[target.value] = asked.get(target.value, 0) + 1

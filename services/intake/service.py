@@ -104,11 +104,12 @@ async def take_turn(
             "changed_fields": outcome.changed_fields,
             "overrides": outcome.overrides,
             "complete": outcome.complete,
+            "exit_reason": outcome.exit_reason,
         },
     )
     if outcome.complete:
-        # The agent's completion (no field left missing) opens summary review
-        # (SCRUM-342), in the same commit as the final turn.
+        # Intake ended (all fields answered, client finished, or question cap;
+        # SCRUM-336): open summary review (SCRUM-342) in the same commit.
         apply_transition(
             session,
             run,

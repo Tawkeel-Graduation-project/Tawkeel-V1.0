@@ -9,9 +9,14 @@ import json
 import pytest
 from services.intake.agent import (
     ASK_LIMIT_REQUIRED,
+    CLIENT_FINISH_TEXT,
     CLOSING_TEXT,
+    CLOSING_TEXT_INCOMPLETE,
+    FACTS_BEFORE_FINISH_TEXT,
     MAX_AGENT_QUESTIONS,
     OPENING_TEXT,
+    ExitReason,
+    is_client_done,
     new_intake_state,
     next_missing,
     run_turn,
@@ -499,3 +504,137 @@ class TestConversations:
             out = await run_turn(provider, out.state, "مش عارف")
         for v in out.state["fields"].values():
             assert v == {"status": "not_provided", "value": None}
+
+
+# --- completion and exit conditions (SCRUM-336) -----------------------------
+
+
+@pytest.mark.anyio
+class TestExitConditions:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            CLIENT_FINISH_TEXT,
+            "خلاص",
+            "بس كده",
+            "بس كدا.",
+            "كده كفاية",
+            "ده كل حاجة",
+            "هذا كل شيء!",
+            "مفيش حاجة تانية",
+            "معنديش حاجة تاني",
+            "لا شيء آخر",
+            "ليس لدي ما أضيفه",
+            "  انتهيت ،  ",
+            "That's all",
+            "nothing else",
+        ],
+    )
+    def test_finish_phrases_are_detected(self, text) -> None:
+        assert is_client_done(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            None,
+            "",
+            "لا",
+            "مفيش",
+            "لا يوجد",
+            "مش عارف",
+            # A real answer that happens to end with "that's it".
+            "صاحب الشغل رفدني من غير إنذار بس كده",
+            "المرتب مش كفاية",
+            "خلاص طردني من الشقة",
+        ],
+    )
+    def test_answers_are_not_mistaken_for_finishing(self, text) -> None:
+        assert not is_client_done(text)
+
+    async def test_all_fields_answered_ends_with_fields_complete(self) -> None:
+        state = with_fields(
+            **{f.value: "x" for f in ALL_FIELDS if f is not F.PREFERRED_TIMES}
+        )
+        out = await run_turn(model(prop(preferred_times="مساءً")), state, "مساءً")
+        assert out.complete
+        assert out.exit_reason == ExitReason.FIELDS_COMPLETE
+        assert out.state["exit_reason"] == "fields_complete"
+        assert out.agent_message == CLOSING_TEXT
+
+    async def test_client_can_finish_once_facts_are_known(self) -> None:
+        state = with_fields(facts="المالك يرفض رد التأمين", niche="real_estate")
+        state["turns"].append(
+            {"role": "agent", "content": "؟", "field": "parties", "at": "t"}
+        )
+        state["asked"] = {"parties": 1}
+        out = await run_turn(model(GARBAGE), state, "بس كده")
+
+        assert out.complete
+        assert out.exit_reason == ExitReason.CLIENT_FINISHED
+        assert out.agent_message == CLOSING_TEXT_INCOMPLETE
+        assert "client_finished" in out.overrides
+        # What was said is kept; everything else is not_provided, never invented.
+        assert value(out.state, F.FACTS) == "المالك يرفض رد التأمين"
+        assert value(out.state, F.NICHE) == "real_estate"
+        for f in ALL_FIELDS:
+            if f not in (F.FACTS, F.NICHE):
+                assert out.state["fields"][f.value] == {
+                    "status": "not_provided",
+                    "value": None,
+                }
+        assert out.state["turns"][-2]["content"] == "بس كده"
+        assert out.state["turns"][-1]["content"] == CLOSING_TEXT_INCOMPLETE
+
+    async def test_finish_phrase_is_not_stored_as_an_answer(self) -> None:
+        """The model is skipped, so "بس كده" can't become the budget."""
+        state = with_fields(facts="مشكلة عمل")
+        state["turns"].append(
+            {"role": "agent", "content": "؟", "field": "budget", "at": "t"}
+        )
+        provider = model(prop(budget="بس كده"))
+        out = await run_turn(provider, state, "بس كده")
+        assert out.complete
+        assert status(out.state, F.BUDGET) == "not_provided"
+        assert value(out.state, F.BUDGET) is None
+
+    async def test_finishing_with_only_optionals_left_uses_normal_closing(
+        self,
+    ) -> None:
+        state = with_fields(**{f.value: "x" for f in REQUIRED_FIELDS})
+        out = await run_turn(model(GARBAGE), state, CLIENT_FINISH_TEXT)
+        assert out.exit_reason == ExitReason.CLIENT_FINISHED
+        assert out.agent_message == CLOSING_TEXT
+        for f in OPTIONAL_FIELDS:
+            assert status(out.state, f) == "not_provided"
+
+    async def test_finish_before_facts_asks_for_facts_first(self) -> None:
+        start = await opened()  # asked FACTS once
+        out = await run_turn(model(GARBAGE), start.state, "خلاص")
+        assert not out.complete
+        assert out.exit_reason is None
+        assert out.target_field == "facts"
+        assert out.agent_message == FACTS_BEFORE_FINISH_TEXT
+        assert "finish_deferred:facts_missing" in out.overrides
+
+    async def test_insisting_on_finish_without_facts_still_ends(self) -> None:
+        """No loop: after the facts ask limit, finishing is honored."""
+        out = await opened()
+        for _ in range(ASK_LIMIT_REQUIRED):
+            out = await run_turn(model(GARBAGE), out.state, "خلاص")
+        assert out.complete
+        assert out.exit_reason == ExitReason.CLIENT_FINISHED
+        assert status(out.state, F.FACTS) == "not_provided"
+
+    async def test_question_cap_records_max_questions(self) -> None:
+        provider = MockLLMProvider(default_response=GARBAGE)
+        out = await opened(provider)
+        state = out.state
+        state["agent_questions"] = MAX_AGENT_QUESTIONS
+        out = await run_turn(provider, state, "...")
+        assert out.exit_reason == ExitReason.MAX_QUESTIONS
+        assert out.agent_message == CLOSING_TEXT_INCOMPLETE
+
+    async def test_running_intake_has_no_exit_reason(self) -> None:
+        out = await opened()
+        assert out.exit_reason is None
+        assert out.state["exit_reason"] is None

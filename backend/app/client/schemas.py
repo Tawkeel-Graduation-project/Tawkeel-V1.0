@@ -182,6 +182,9 @@ class IntakeResponse(BaseModel):
     fields: dict[str, IntakeFieldValue]
     turns: list[IntakeTurn]
     complete: bool
+    # Why intake ended (SCRUM-336): "fields_complete" | "client_finished" |
+    # "max_questions"; None while intake is still running.
+    exit_reason: str | None = None
     # When the client approved the summary (SCRUM-342); None until then.
     approved_at: UTCDateTime | None
     created_at: UTCDateTime
@@ -220,6 +223,7 @@ class IntakeResponse(BaseModel):
                 for t in intake["turns"]
             ],
             complete=bool(intake.get("complete")),
+            exit_reason=intake.get("exit_reason"),
             approved_at=(state.get("summary") or {}).get("approved_at"),
             created_at=wf.created_at,
             request=(

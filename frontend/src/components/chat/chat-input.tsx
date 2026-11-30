@@ -29,6 +29,36 @@ export function ChatInput({
 }: ChatInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  const isBlocked = disabled || status === "loading";
+
+  // Ready to type: focus the box on mount and whenever it is enabled again
+  // (e.g. after the reply arrives), so the client never has to click it.
+  useEffect(() => {
+    if (!isBlocked) textareaRef.current?.focus({ preventScroll: true });
+  }, [isBlocked]);
+
+  // Typing anywhere on the page goes into the box, unless another field,
+  // a dialog or a shortcut (Ctrl/Cmd/Alt) has the keystroke.
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const el = textareaRef.current;
+      if (!el || el.disabled || e.defaultPrevented) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.key.length !== 1) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        active !== document.body &&
+        (active.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName))
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return;
+      el.focus({ preventScroll: true });
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   // Auto-resize textarea as text grows
   useEffect(() => {
     const el = textareaRef.current;

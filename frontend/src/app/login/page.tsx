@@ -53,6 +53,9 @@ export default function LoginPage() {
     try {
       const session = await login({ identifier: isEmail(id) ? id : normalizeDigits(id), password });
       startSession(session); // AuthLayout redirects to the role's home
+      // Next keeps this page's state when the user comes back after signing
+      // out, so clear "submitting" or the button stays stuck on "جارٍ…".
+      setSubmitting(false);
     } catch (err) {
       const code = err instanceof AuthError ? err.code : "unknown";
       setFormError(

@@ -313,20 +313,6 @@ export function listClientRequests(token: string | null): Promise<ClientRequest[
 /** True when there is no backend: the browser-only practice mode. */
 export const isMockMode = !API_URL;
 
-/**
- * DEV ONLY (practice mode): play the lawyer and accept or decline a sent
- * request, until the lawyer screen (SCRUM-348) exists. Not available with a
- * backend; follows the same rule as SCRUM-347: only a waiting request moves.
- */
-export function mockRespondToRequest(
-  requestId: string,
-  decision: "accepted" | "declined",
-  declineReason?: string,
-): Promise<ClientRequest> {
-  if (API_URL) return Promise.reject(new IntakeError("unknown"));
-  return mock.respond(requestId, decision, declineReason);
-}
-
 /** The current summary values of an intake (null for missing / not provided). */
 export function summaryValues(intake: Intake): IntakeSummaryValues {
   return Object.fromEntries(
@@ -663,6 +649,20 @@ const mock = {
     if ((content === null) !== (intake.turns.length === 0)) throw new IntakeError("conflict");
 
     const finishing = content !== null && content.trim() === CLIENT_FINISH_TEXT;
+    if (content === null) {
+      // Like the real agent's opening turn: pre-fill from the client's own
+      // chat messages (never the assistant's answers).
+      const said = intake.contextMessages
+        .filter((m) => m.role === "user")
+        .map((m) => m.content.trim())
+        .filter(Boolean)
+        .join("\n");
+      if (said) {
+        intake.fields.facts = { status: "provided", value: said.slice(0, SUMMARY_MAX_LENGTH.facts) };
+        const niche = mockNiche(said);
+        if (niche) intake.fields.niche = { status: "provided", value: niche };
+      }
+    }
     if (content !== null) {
       intake.turns.push({ role: "client", content, field: null });
       const target = [...intake.turns].reverse().find((t) => t.role === "agent")?.field;
@@ -916,21 +916,48 @@ const MOCK_QUESTIONS: Record<IntakeFieldKey, string> = {
 
 const MOCK_DECLINE = /(مش عارف|معرفش|لا ?أعرف|لا ?اعرف|مش متأكد|غير متأكد|مش فاكر|تخطي|skip)/i;
 
+/**
+ * Practice-mode stand-in for the agent's niche classification: a label the
+ * client typed, or a few everyday words per niche. The real agent (backend,
+ * with a model) understands free text; this only keeps the demo sensible.
+ */
+const MOCK_NICHE_WORDS: [string, RegExp][] = [
+  ["personal_status", /(طلاق|خلع|حضان|نفقة|نفقه|زواج|جواز|متجوز|مراتي|مرات|جوزي|رؤية|العيال|الأولاد|الاولاد|ميراث|ورث)/],
+  ["labor", /(رفد|فصل|اترفدت|مرتب|راتب|صاحب الشغل|صاحب العمل|شغلي|تأمينات|مكافأة نهاية)/],
+  ["real_estate", /(إيجار|ايجار|شقة|شقه|عقار|المالك|صاحب البيت|طرد|إخلاء|اخلاء|أرض|ارض)/],
+  ["economic", /(شيك|شيكات|نصب على النت|ابتزاز|هاكر|اختراق)/],
+  ["criminal", /(سرق|ضرب|اعتداء|قسم|محضر|بلاغ|قبض|حبس|نيابة|تهديد)/],
+  ["commercial", /(شركة|شركه|شريك|تجاري|بضاعة|بضاعه|فاتورة|توريد)/],
+  ["tax_customs", /(ضريبة|ضرايب|ضرائب|جمارك|جمرك)/],
+  ["administrative", /(حكومة|حكومي|موظف حكومي|مجلس الدولة|قرار إداري|ترخيص)/],
+  ["intellectual_property", /(علامة تجارية|براءة|حقوق نشر|تقليد منتج)/],
+];
+
+function mockNiche(text: string): string | null {
+  const label = Object.entries(NICHE_LABELS).find(
+    ([k, l]) => k !== "unsure" && text.includes(l.split(" (")[0]),
+  );
+  if (label) return label[0];
+  return MOCK_NICHE_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
+}
+
 function mockAnswer(field: IntakeFieldKey, text: string): IntakeFieldValue {
   if (text.length <= 40 && MOCK_DECLINE.test(text)) return { status: "not_provided", value: null };
   if (field === "niche") {
-    const hit = Object.entries(NICHE_LABELS).find(
-      ([k, label]) => k !== "unsure" && text.includes(label.split(" (")[0]),
-    );
-    return hit ? { status: "provided", value: hit[0] } : { status: "not_provided", value: null };
+    const niche = mockNiche(text);
+    return niche ? { status: "provided", value: niche } : { status: "not_provided", value: null };
   }
   if (field === "urgency") {
-    const value = /(مش عاجل|غير عاجل)/.test(text)
+    // Same order as the backend: "not urgent" wins over "urgent"; unclear
+    // answers are not guessed.
+    const value = /(مش عاجل|غير عاجل|مش مستعجل|غير مستعجل|براحت)/.test(text)
       ? "normal"
-      : /(أسبوع|أسابيع|شهر)/.test(text)
-        ? "soon"
-        : "urgent";
-    return { status: "provided", value };
+      : /(عاجل|مستعجل|أيام|ايام|بكرة|بكره|غدا|غداً|النهارده|حالا|حالاً)/.test(text)
+        ? "urgent"
+        : /(أسبوع|اسبوع|أسابيع|اسابيع|شهر)/.test(text)
+          ? "soon"
+          : null;
+    return value ? { status: "provided", value } : { status: "not_provided", value: null };
   }
   return { status: "provided", value: text.trim() };
 }

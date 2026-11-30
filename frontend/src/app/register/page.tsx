@@ -70,6 +70,8 @@ export default function RegisterPage() {
         password,
       });
       startSession(session); // AuthLayout redirects to the role's home
+      // Next keeps this page's state after sign-out; don't leave it "submitting".
+      setSubmitting(false);
     } catch (err) {
       const code = err instanceof AuthError ? err.code : "unknown";
       if (code === "email_taken") {

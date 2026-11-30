@@ -29,10 +29,8 @@ import {
   REQUEST_STATUS_LABELS,
   REQUEST_STATUS_MESSAGES,
   canChooseAnotherLawyer,
-  isAwaitingLawyer,
   type RequestStatus,
 } from "@/lib/requests/status";
-import { MockLawyerResponse } from "@/components/requests/mock-lawyer-response";
 import { RequestStatusBadge, formatRequestDate } from "@/components/requests/request-status-badge";
 
 const STATUS_ALERT_TONES: Record<RequestStatus, "info" | "success" | "danger" | "warning"> = {
@@ -154,7 +152,6 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
   if (intake.request && !choosingAgain) {
     const request = intake.request;
     const lawyerName = nameOf(request.lawyerId) ?? "المحامي الذي اخترته";
-    const awaiting = isAwaitingLawyer(request.status);
     const canChooseAnother = canChooseAnotherLawyer(request.status);
 
     const refresh = async () => {
@@ -185,15 +182,7 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
             أُرسل في {formatRequestDate(request.createdAt)}
             {request.respondedAt ? <> · الرد في {formatRequestDate(request.respondedAt)}</> : null}
           </p>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {awaiting ? (
-              <MockLawyerResponse
-                requestId={request.id}
-                onDone={() => void refresh()}
-              />
-            ) : (
-              <span />
-            )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <div className="flex flex-wrap gap-2">
               <ButtonLink href="/client/requests" variant="ghost" size="sm">
                 كل طلباتي

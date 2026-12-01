@@ -67,7 +67,12 @@ def test_items_carry_who_what_when_only(api) -> None:
         resp = api.get(f"/audit/timeline?request_id={uuid.uuid4()}&limit=500")
 
     assert resp.status_code == 200
-    assert timeline.call_args.kwargs == {"limit": 500, "offset": 0}
+    # An admin sees every action (only clients have actions hidden).
+    assert timeline.call_args.kwargs == {
+        "limit": 500,
+        "offset": 0,
+        "exclude_actions": (),
+    }
     first, second = resp.json()
     assert first == {
         "id": str(notes.id),
@@ -94,3 +99,45 @@ def test_system_and_missing_actors_are_null() -> None:
 
     assert [actor for _, actor in rows] == [person, None, None]
     assert [event for event, _ in rows] == events
+
+
+# --- names and hidden actions (SCRUM-418) ------------------------------------
+
+
+def _user(role: str, name: str) -> User:
+    return User(id=uuid.uuid4(), email=f"{role}@x.com", role=role, full_name=name)
+
+
+@pytest.mark.parametrize(
+    ("status", "client_name_shown"),
+    [("sent", False), ("declined", False), ("accepted", True)],
+)
+def test_lawyer_sees_client_name_only_after_accepting(status, client_name_shown):
+    from app.audit.router import _name_visible
+
+    client, lawyer = _user("client", "مريم"), _user("lawyer", "أ. منال")
+    req = Mock(status=status)
+    assert _name_visible(client, lawyer, req) is client_name_shown
+    assert _name_visible(lawyer, lawyer, req)  # their own name
+    assert _name_visible(lawyer, client, req)  # the lawyer the client picked
+    assert _name_visible(client, client, req)
+    assert _name_visible(client, _user("admin", "م"), req)
+
+
+def test_client_timeline_hides_the_lawyers_note_edits() -> None:
+    client = _user("client", "مريم")
+    req = Mock(status="accepted", client_id=client.id)
+    db = Mock(spec=Session)
+    db.scalar.return_value = req
+    app.dependency_overrides[get_current_user] = lambda: client
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        with (
+            patch("app.audit.router.verify_request_ownership", return_value=req),
+            patch("app.audit.router.request_timeline", return_value=[]) as timeline,
+            TestClient(app) as http,
+        ):
+            assert http.get(f"/audit/timeline?request_id={uuid.uuid4()}").json() == []
+    finally:
+        app.dependency_overrides.clear()
+    assert "case.notes_updated" in timeline.call_args.kwargs["exclude_actions"]

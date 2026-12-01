@@ -24,6 +24,7 @@ import {
 } from "@/components/ui";
 import { formatRequestDate } from "@/components/requests/request-status-badge";
 import { ApprovedSummaryView } from "./approved-summary";
+import { ActivityTimeline } from "@/components/audit/activity-timeline";
 
 /**
  * Notes are saved after this long without typing (SCRUM-360). Each save is
@@ -128,6 +129,10 @@ export function LawyerCaseDetail({ id }: { id: string }) {
           item={item}
           onSaved={(saved) => setState({ status: "success", item: saved })}
         />
+      </div>
+
+      <div className="mt-4">
+        <ActivityTimeline target={{ caseId: item.id }} refreshKey={item.updatedAt} />
       </div>
     </div>
   );

@@ -11,6 +11,7 @@ import { RequestStatusBadge, formatRequestDate } from "@/components/requests/req
 import { ApprovedSummaryView } from "./approved-summary";
 import { LAWYER_STATUS_HINT, UrgentBadge } from "./request-meta";
 import { AcceptedPanel, RequestResponsePanel } from "./request-response";
+import { ActivityTimeline } from "@/components/audit/activity-timeline";
 
 type LoadState =
   | { status: "loading" }
@@ -104,6 +105,10 @@ export function LawyerRequestDetail({ id }: { id: string }) {
           onAnswered={(updated) => setState({ status: "success", request: updated })}
           onStale={() => void load()}
         />
+      </div>
+
+      <div className="mt-4">
+        <ActivityTimeline target={{ requestId: request.id }} refreshKey={request.status} />
       </div>
     </div>
   );

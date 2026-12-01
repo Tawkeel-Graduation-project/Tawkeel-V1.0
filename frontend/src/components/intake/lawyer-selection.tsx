@@ -12,6 +12,7 @@ import {
   type Lawyer,
 } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
+import { ActivityTimeline } from "@/components/audit/activity-timeline";
 import { NICHE_LABELS } from "@/lib/intake/fields";
 import {
   Alert,
@@ -182,6 +183,7 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
             أُرسل في {formatRequestDate(request.createdAt)}
             {request.respondedAt ? <> · الرد في {formatRequestDate(request.respondedAt)}</> : null}
           </p>
+          <ActivityTimeline target={{ requestId: request.id }} refreshKey={request.status} />
           <div className="flex flex-wrap items-center justify-end gap-2">
             <div className="flex flex-wrap gap-2">
               <ButtonLink href="/client/requests" variant="ghost" size="sm">

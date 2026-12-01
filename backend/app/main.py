@@ -13,6 +13,7 @@ from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.client.router import router as client_router
 from app.core.config import get_settings
+from app.core.logging import configure_logging
 from app.core.warmup import start_warmup
 from app.lawyer.router import router as lawyer_router
 from app.llm.router import router as llm_router
@@ -20,6 +21,7 @@ from app.retrieval.router import router as retrieval_router
 from app.tools.router import router as tools_router
 
 settings = get_settings()
+configure_logging(settings.log_level)
 
 
 @asynccontextmanager

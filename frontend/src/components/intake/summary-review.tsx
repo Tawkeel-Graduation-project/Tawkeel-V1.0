@@ -193,7 +193,8 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
             hint="اتركه فارغاً إن لم ترغب في إرسال نبذة."
             placeholder={NOT_PROVIDED}
           />
-        ) : (
+        ) : saved.overview === null && !flags.overview?.length ? null : (
+          // Hidden when empty; the client can still write one with «تعديل».
           <div data-field="overview" className="rounded-xl border border-border bg-surface-muted/40 p-3">
             <p className="text-xs font-semibold text-muted">نبذة عن طلبك (يقرؤها المحامي أولاً)</p>
             <p

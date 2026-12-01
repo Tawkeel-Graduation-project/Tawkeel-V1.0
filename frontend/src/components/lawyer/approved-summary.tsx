@@ -42,18 +42,16 @@ export function ApprovedSummaryView({ summary }: { summary: ApprovedSummary | nu
           }
         />
         <CardBody className="space-y-4">
-          <div data-field="overview" className="rounded-xl border border-border bg-surface-muted/40 p-3">
-            <p className="text-xs font-semibold text-muted">نبذة</p>
-            <p
-              className={cn(
-                "mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed",
-                summary.overview ? "text-foreground" : "italic text-muted",
-              )}
-              dir="auto"
-            >
-              {summary.overview ?? NOT_PROVIDED}
-            </p>
-          </div>
+          {/* No overview (e.g. the model could not write one): show nothing
+              rather than an empty "not provided" box at the top. */}
+          {summary.overview ? (
+            <div data-field="overview" className="rounded-xl border border-border bg-surface-muted/40 p-3">
+              <p className="text-xs font-semibold text-muted">نبذة</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground" dir="auto">
+                {summary.overview}
+              </p>
+            </div>
+          ) : null}
 
           <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
             {ALL_FIELDS.map((f) => {

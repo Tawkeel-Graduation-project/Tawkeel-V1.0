@@ -191,7 +191,7 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
                 onStop={() => {}}
                 status={status}
                 disabled={sending || intake.turns.length === 0}
-                placeholder="اكتب إجابتك هنا… (Enter للإرسال)"
+                placeholder="اكتب إجابتك هنا…"
               />
               {/* SCRUM-336: the client may end intake at any time. */}
               <div className="flex items-center justify-between gap-3 text-xs text-muted">

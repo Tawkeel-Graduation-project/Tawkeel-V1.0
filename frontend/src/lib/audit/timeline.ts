@@ -30,7 +30,37 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
 
 export async function getTimeline(target: TimelineTarget, token: string | null): Promise<TimelineEvent[]> {
   const raw = API_URL ? await real(target, token) : mock(target);
-  return groupRepeats(raw);
+  return groupRepeats(inLogicalOrder(raw));
+}
+
+// Events written in one transaction share a timestamp (accepting a request
+// also opens its case), and the server breaks such ties randomly. Within the
+// same time, show them in the order they logically happen.
+const ACTION_ORDER = [
+  "request.created",
+  "request.accepted",
+  "request.declined",
+  "request.cancelled",
+  "request.expired",
+  "case.created",
+  "case.notes_updated",
+  "case.closed",
+];
+
+export function inLogicalOrder<T extends { action: string; createdAt: string }>(events: T[]): T[] {
+  const rank = (a: string) => {
+    const i = ACTION_ORDER.indexOf(a);
+    return i < 0 ? ACTION_ORDER.length : i;
+  };
+  return events
+    .map((e, i) => ({ e, i }))
+    .sort(
+      (x, y) =>
+        new Date(x.e.createdAt).getTime() - new Date(y.e.createdAt).getTime() ||
+        rank(x.e.action) - rank(y.e.action) ||
+        x.i - y.i,
+    )
+    .map(({ e }) => e);
 }
 
 /** Merge runs of the same action by the same actor into one line (latest time). */

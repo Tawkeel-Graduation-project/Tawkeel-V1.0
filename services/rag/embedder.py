@@ -25,6 +25,8 @@ from app.db.vector_store import EMBEDDING_DIMENSIONS, validate_embedding
 DEFAULT_EMBEDDING_MODEL = "snowflake-arctic-embed2"
 DEFAULT_API_BASE = "http://localhost:11434"
 QUERY_PREFIX = "query: "
+# How long Ollama keeps the model loaded after a request (no reload per question).
+KEEP_ALIVE = "1h"
 # Passages per request when loading the corpus.
 BATCH_SIZE = 16
 
@@ -62,7 +64,9 @@ class OllamaEmbedder:
         self.timeout = timeout
 
     def _post(self, inputs: list[str]) -> list[list[float]]:
-        body = json.dumps({"model": self.model, "input": inputs}).encode()
+        body = json.dumps(
+            {"model": self.model, "input": inputs, "keep_alive": KEEP_ALIVE}
+        ).encode()
         req = urllib.request.Request(
             f"{self.api_base}/api/embed",
             data=body,

@@ -6,13 +6,19 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi.testclient import TestClient
 from services.rag import chat as chat_svc
-from services.rag.chat import RagSettings, ask, reply_text, stored_citations
+from services.rag.chat import (
+    RagSettings,
+    ask,
+    ask_stream,
+    reply_text,
+    stored_citations,
+)
 from services.rag.presenter import AssistantReply, ReplyClaim, ReplyKind
 from services.rag.schemas import Citation
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
-from app.client.router import get_chat_embedder, get_chat_provider
+from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
 from app.db.models import Conversation, Message, User
 from app.db.session import get_db
 from app.main import app
@@ -60,7 +66,7 @@ class TestAsk:
             patch.object(chat_svc, "answer_question", AsyncMock()),
             patch.object(chat_svc, "present_outcome", return_value=answered()),
         ):
-            conversation, reply = await ask(
+            conversation_id, reply = await ask(
                 db,
                 user_id=user_id,
                 conversation=None,
@@ -69,6 +75,8 @@ class TestAsk:
                 provider=Mock(),
                 rag=RAG,
             )
+        (conversation,) = added(db, Conversation)
+        assert conversation.id == conversation_id
         assert conversation.user_id == user_id and conversation.type == "qa"
         question, answer = added(db, Message)
         assert (question.sender, question.content) == ("user", "ما مهلة الإخطار؟")
@@ -85,7 +93,7 @@ class TestAsk:
             patch.object(chat_svc, "answer_question", AsyncMock()),
             patch.object(chat_svc, "present_outcome", return_value=answered()),
         ):
-            conversation, _ = await ask(
+            conversation_id, _ = await ask(
                 db,
                 user_id=existing.user_id,
                 conversation=existing,
@@ -94,7 +102,7 @@ class TestAsk:
                 provider=Mock(),
                 rag=RAG,
             )
-        assert conversation is existing
+        assert conversation_id == existing.id
         assert added(db, Conversation) == []
         assert {m.conversation_id for m in added(db, Message)} == {existing.id}
 
@@ -147,6 +155,7 @@ def api():
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_chat_provider] = lambda: Mock()
     app.dependency_overrides[get_chat_embedder] = lambda: Mock()
+    app.dependency_overrides[get_answer_cache] = lambda: None
     try:
         with TestClient(app, raise_server_exceptions=False) as client:
             yield client, user, db
@@ -196,3 +205,151 @@ class TestChatEndpoint:
             "/client/chat", json={"question": "س", "conversation_id": str(uuid.uuid4())}
         )
         assert resp.status_code == 422
+
+
+# --- streaming with progress (SCRUM-462) -------------------------------------
+
+
+def grounded(text: str, supported: bool = True):
+    from services.rag.schemas import GroundedClaim, UnsupportedReason
+
+    return GroundedClaim(
+        text=text,
+        source_ids=["S1"] if supported else [],
+        supported=supported,
+        unsupported_reason=None if supported else UnsupportedReason.NO_SOURCE_CITED,
+    )
+
+
+def test_chat_settings_come_from_the_chat_fields() -> None:
+    settings = Mock(
+        rag_chat_top_k=3,
+        rag_max_distance=None,
+        retrieval_min_score=0.5,
+        rag_repair_answers=False,
+        rag_chat_max_claims=4,
+        rag_chat_source_chars=1000,
+    )
+    rag = RagSettings.for_chat(settings)
+    assert (rag.top_k, rag.max_claims, rag.source_chars, rag.repair) == (
+        3,
+        4,
+        1000,
+        False,
+    )
+
+
+@pytest.mark.anyio
+class TestAskStream:
+    async def _events(self, fake_answer) -> tuple[list[dict], Mock]:
+        db = Mock(spec=Session)
+        with (
+            patch.object(chat_svc, "answer_question", fake_answer),
+            patch.object(chat_svc, "present_outcome", return_value=answered()),
+        ):
+            events = [
+                e
+                async for e in ask_stream(
+                    db,
+                    user_id=uuid.uuid4(),
+                    conversation=None,
+                    question="ما مهلة الإخطار؟",
+                    embedder=Mock(),
+                    provider=Mock(),
+                    rag=RAG,
+                )
+            ]
+        return events, db
+
+    async def test_sentences_arrive_before_the_reply(self) -> None:
+        import asyncio
+
+        async def fake_answer(question, *, on_claim, **kwargs):
+            on_claim(grounded("مهلة الإخطار شهران."))
+            await asyncio.sleep(0.05)  # the model is still writing
+            on_claim(grounded("كلام بدون سند.", supported=False))
+            return Mock()
+
+        events, db = await self._events(fake_answer)
+        assert [e["type"] for e in events] == ["started", "claim", "claim", "reply"]
+        assert events[1]["claim"] == {
+            "text": "مهلة الإخطار شهران.",
+            "source_ids": ["S1"],
+            "supported": True,
+        }
+        assert events[2]["claim"]["supported"] is False
+        assert events[3]["reply"]["kind"] == "answered"
+        assert events[0]["conversation_id"] == str(added(db, Conversation)[0].id)
+        assert [m.sender for m in added(db, Message)] == ["user", "assistant"]
+
+    async def test_no_sources_are_sent_before_the_answer(self) -> None:
+        async def fake_answer(question, *, on_claim, **kwargs):
+            assert "on_sources" not in kwargs
+            return Mock()  # e.g. a refusal: no sentences
+
+        events, _ = await self._events(fake_answer)
+        assert [e["type"] for e in events] == ["started", "reply"]
+
+    async def test_chat_speed_settings_and_cache_are_passed(self) -> None:
+        seen = {}
+
+        async def fake_answer(question, **kwargs):
+            seen.update(kwargs)
+            return Mock()
+
+        db = Mock(spec=Session)
+        cache = Mock()
+        rag = RagSettings(
+            top_k=3, max_distance=None, min_score=0.5, max_claims=4, source_chars=900
+        )
+        with (
+            patch.object(chat_svc, "answer_question", fake_answer),
+            patch.object(chat_svc, "present_outcome", return_value=answered()),
+        ):
+            _ = [
+                e
+                async for e in ask_stream(
+                    db,
+                    user_id=uuid.uuid4(),
+                    conversation=None,
+                    question="س",
+                    embedder=Mock(),
+                    provider=Mock(),
+                    rag=rag,
+                    cache=cache,
+                )
+            ]
+        assert (seen["top_k"], seen["max_claims"], seen["source_chars"]) == (3, 4, 900)
+        assert seen["cache"] is cache
+
+
+class TestChatStreamEndpoint:
+    def test_streams_ndjson_events(self, api) -> None:
+        client, _, _ = api
+
+        async def fake_answer(question, *, on_claim, **kwargs):
+            on_claim(grounded("مهلة الإخطار شهران."))
+            return Mock()
+
+        with (
+            patch.object(chat_svc, "answer_question", fake_answer),
+            patch.object(chat_svc, "present_outcome", return_value=answered()),
+        ):
+            resp = client.post("/client/chat/stream", json={"question": "س"})
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("application/x-ndjson")
+        import json as _json
+
+        kinds = [_json.loads(line)["type"] for line in resp.text.splitlines()]
+        assert kinds == ["started", "claim", "reply"]
+
+    def test_checks_happen_before_streaming(self, api) -> None:
+        client, _, db = api
+        db.scalar.return_value = Conversation(
+            id=uuid.uuid4(), user_id=uuid.uuid4(), type="qa"
+        )
+        resp = client.post(
+            "/client/chat/stream",
+            json={"question": "س", "conversation_id": str(uuid.uuid4())},
+        )
+        assert resp.status_code == 403

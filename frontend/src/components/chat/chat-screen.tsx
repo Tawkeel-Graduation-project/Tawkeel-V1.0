@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowDown, Briefcase, RotateCcw, Scale, WifiOff } from "lucide-react";
 import type { ChatMessage, ChatStatus, Citation } from "@/lib/chat/types";
 import { streamLegalResponse } from "@/lib/chat/mock-stream";
-import { ChatApiError, askLegalAssistant, chatUsesBackend } from "@/lib/chat/api";
+import { ChatApiError, askLegalAssistantStream, chatUsesBackend } from "@/lib/chat/api";
 import { useAuth } from "@/lib/auth/auth-context";
 import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
@@ -181,18 +181,40 @@ export function ChatScreen() {
       // client's conversation, which "Request a Lawyer" then reuses.
       if (chatUsesBackend) {
         try {
-          const { conversationId, fields } = await askLegalAssistant(
+          const { conversationId, fields } = await askLegalAssistantStream(
             query,
             intakeConversationId,
             token,
+            {
+              onStarted: setIntakeConversationId,
+              // Show each sentence as soon as it is written and checked; the
+              // citations come with the final answer below.
+              onClaim: (claim) => {
+                setStatus("streaming");
+                setMessages((prev) => {
+                  const current = prev.find((m) => m.id === assistantId) ?? assistantMessage;
+                  const claims = [...(current.claims ?? []), claim];
+                  const updated = { ...current, claims, content: claims.map((c) => c.text).join("\n") };
+                  return prev.some((m) => m.id === assistantId)
+                    ? prev.map((m) => (m.id === assistantId ? updated : m))
+                    : [...prev, updated];
+                });
+              },
+            },
             controller.signal,
           );
           setIntakeConversationId(conversationId);
-          setMessages((prev) => [...prev, { ...assistantMessage, ...fields, createdAt: Date.now() }]);
+          const answer = { ...assistantMessage, ...fields, createdAt: Date.now() };
+          setMessages((prev) =>
+            prev.some((m) => m.id === assistantId)
+              ? prev.map((m) => (m.id === assistantId ? answer : m))
+              : [...prev, answer],
+          );
           setStatus("idle");
         } catch (err) {
           if ((err as Error)?.name === "AbortError") {
             setStatus("idle");
+            setMessages((prev) => prev.filter((m) => m.id !== assistantId));
           } else {
             const kind = err instanceof ChatApiError ? err.message : "general";
             const msg =
@@ -203,15 +225,17 @@ export function ChatScreen() {
                   : "حدث خطأ غير متوقع أثناء معالجة السؤال القانوني.";
             setStatus("error");
             setErrorText(msg);
-            setMessages((prev) => [
-              ...prev,
-              {
-                ...assistantMessage,
-                status: "error",
-                errorType: kind === "network" ? "network" : "general",
-                errorMessage: msg,
-              },
-            ]);
+            const failed: ChatMessage = {
+              ...assistantMessage,
+              status: "error",
+              errorType: kind === "network" ? "network" : "general",
+              errorMessage: msg,
+            };
+            setMessages((prev) =>
+              prev.some((m) => m.id === assistantId)
+                ? prev.map((m) => (m.id === assistantId ? failed : m))
+                : [...prev, failed],
+            );
           }
         } finally {
           abortControllerRef.current = null;

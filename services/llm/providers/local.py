@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator, Iterator
@@ -242,17 +243,27 @@ class LocalLLMProvider(BaseLLMProvider):
         parameters: LLMParameters | None = None,
     ) -> AsyncIterator[LLMStreamChunk]:
         queue: asyncio.Queue[LLMStreamChunk | Exception | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        # Set when the caller stops reading: the worker then closes the HTTP
+        # response, which makes the model server stop generating.
+        stop = threading.Event()
+
+        def _put(item: LLMStreamChunk | Exception | None) -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
 
         def _worker() -> None:
+            chunks = self.stream(messages, parameters)
             try:
-                for chunk in self.stream(messages, parameters):
-                    queue.put_nowait(chunk)
+                for chunk in chunks:
+                    if stop.is_set():
+                        break
+                    _put(chunk)
             except Exception as exc:
-                queue.put_nowait(exc)
+                _put(exc)
             finally:
-                queue.put_nowait(None)
+                chunks.close()
+                _put(None)
 
-        loop = asyncio.get_running_loop()
         worker_task = loop.run_in_executor(None, _worker)
 
         try:
@@ -264,6 +275,7 @@ class LocalLLMProvider(BaseLLMProvider):
                     raise item
                 yield item
         finally:
+            stop.set()
             await worker_task
 
     async def health_check(self) -> bool:

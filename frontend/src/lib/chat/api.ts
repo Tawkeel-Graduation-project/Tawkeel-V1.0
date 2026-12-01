@@ -3,8 +3,12 @@
  *
  * With NEXT_PUBLIC_API_URL set, questions go to the FastAPI backend:
  *
- *   POST {API}/client/chat  { question, conversation_id? }
+ *   POST {API}/client/chat         { question, conversation_id? }
  *     200 -> { conversation_id, reply }   reply = services/rag/presenter.py AssistantReply
+ *   POST {API}/client/chat/stream  same body; newline-delimited JSON events:
+ *     {"type":"started","conversation_id"} -> {"type":"claim","claim":{...}} per
+ *     sentence as soon as it is written and checked -> {"type":"reply","reply":{...}}
+ *     (the final answer with its citations, replacing the sentences)
  *
  * The backend saves the question and the reply in the client's conversation,
  * so "Request a Lawyer" can start from that saved chat. Without a backend the
@@ -125,4 +129,79 @@ export async function askLegalAssistant(
   if (!res.ok) throw new ChatApiError(res.status === 401 ? "unauthorized" : "general");
   const data = (await res.json()) as ChatResponse;
   return { conversationId: data.conversation_id, fields: toAssistantFields(data.reply) };
+}
+
+export interface StreamHandlers {
+  /** The conversation the question was saved in (sent first). */
+  onStarted?: (conversationId: string) => void;
+  /** One more sentence of the answer, already checked against the sources. */
+  onClaim?: (claim: ChatClaim) => void;
+}
+
+/**
+ * Ask with progress (SCRUM-462): the answer arrives sentence by sentence while
+ * the model writes it; the citations come with the final reply.
+ */
+export async function askLegalAssistantStream(
+  question: string,
+  conversationId: string | null,
+  token: string | null,
+  handlers: StreamHandlers,
+  signal?: AbortSignal,
+): Promise<{ conversationId: string; fields: AssistantFields }> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}/client/chat/stream`, {
+      method: "POST",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ question, ...(conversationId ? { conversation_id: conversationId } : {}) }),
+    });
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") throw err;
+    throw new ChatApiError("network");
+  }
+  if (!res.ok || !res.body) throw new ChatApiError(res.status === 401 ? "unauthorized" : "general");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let started = conversationId ?? "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line) continue;
+        const event = JSON.parse(line) as
+          | { type: "started"; conversation_id: string }
+          | { type: "claim"; claim: { text: string; source_ids: string[]; supported: boolean } }
+          | { type: "reply"; reply: ReplyResponse };
+        if (event.type === "started") {
+          started = event.conversation_id;
+          handlers.onStarted?.(started);
+        } else if (event.type === "claim") {
+          handlers.onClaim?.({
+            text: event.claim.text,
+            sourceIds: event.claim.source_ids,
+            supported: event.claim.supported,
+          });
+        } else if (event.type === "reply") {
+          return { conversationId: started, fields: toAssistantFields(event.reply) };
+        }
+      }
+      if (done) break;
+    }
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") throw err;
+    throw new ChatApiError("network");
+  }
+  // The stream ended without a reply (server stopped mid-answer).
+  throw new ChatApiError("general");
 }

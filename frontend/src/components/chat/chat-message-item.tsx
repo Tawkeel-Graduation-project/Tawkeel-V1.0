@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, BookOpen, Briefcase, Check, Copy, Scale, User } from "lucide-react";
+import { AlertTriangle, BookOpen, Briefcase, Check, Copy, Loader2, Scale, User } from "lucide-react";
 import type { ChatMessage, Citation } from "@/lib/chat/types";
 import { cn } from "@/lib/cn";
 import { chatNoticeCopy } from "@/lib/errors";
@@ -190,6 +190,18 @@ export function ChatMessageItem({
                 />
               ) : null}
             </div>
+
+            {/* The real assistant is still writing: say so, so the first
+                sentences are not taken for the whole answer (SCRUM-462). */}
+            {message.status === "streaming" && claims.length > 0 ? (
+              <p
+                role="status"
+                className="mt-3 flex items-center gap-2 border-t border-border/60 pt-2.5 text-xs text-muted"
+              >
+                <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-primary" />
+                لسه بنكمل الإجابة، والمواد القانونية هتظهر في الآخر…
+              </p>
+            ) : null}
 
             {/* Legal Citations Section with Interactive Chips */}
             {hasCitations && message.status !== "streaming" ? (

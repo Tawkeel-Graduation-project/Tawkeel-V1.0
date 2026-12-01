@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -24,10 +24,21 @@ from app.db.vector_store import MAX_SEARCH_LIMIT, validate_embedding
 from services.llm.models import LLMParameters
 from services.llm.provider import BaseLLMProvider
 from services.llm.structured import FailureKind, generate_structured
-from services.rag.citations import ground_answer, make_source_validator
+from services.rag.answer_cache import AnswerCache
+from services.rag.citations import (
+    ground_answer,
+    language_problem,
+    make_source_validator,
+)
+from services.rag.fast import stream_answer
 from services.rag.prompts import build_messages
 from services.rag.retrieval import QueryEmbedder, Retriever
-from services.rag.schemas import AnswerStatus, GroundedAnswer, LegalAnswer
+from services.rag.schemas import (
+    AnswerStatus,
+    GroundedAnswer,
+    GroundedClaim,
+    LegalAnswer,
+)
 from services.rag.sources import MAX_SOURCES, LegalChunkLike, SourceChunk, SourceContext
 
 logger = logging.getLogger(__name__)
@@ -119,10 +130,17 @@ async def answer_from_sources(
     *,
     provider: BaseLLMProvider,
     params: LLMParameters | None = None,
+    repair: bool = True,
 ) -> AnswerOutcome:
     """Answer ``question`` from already-retrieved sources (rank order).
 
     Returns ``no_source`` without calling the LLM when no valid source remains.
+
+    ``repair`` (default, as evaluated in SCRUM-325): an answer citing unknown
+    labels or written in another language is sent back to the model once to
+    be fixed. ``repair=False`` makes one attempt only and grounds whatever
+    comes back: unknown labels make a claim "unsupported" and non-Arabic
+    claims are dropped. On a CPU this saves a whole second generation.
     """
     text = normalize_question(question)
     if text is None:
@@ -141,7 +159,8 @@ async def answer_from_sources(
         build_messages(text, context),
         LegalAnswer,
         params=params,
-        semantic_validator=make_source_validator(context),
+        max_attempts=2 if repair else 1,
+        semantic_validator=make_source_validator(context) if repair else None,
     )
     llm_ms = _ms(started)
     if not result.ok:
@@ -156,8 +175,16 @@ async def answer_from_sources(
             AnswerFailure(result.failure.value), result.attempts, len(context)
         )
 
+    answer = result.value
+    if not repair:
+        # Without the repair round, keep only Arabic claims (validator rule).
+        answer = answer.model_copy(
+            update={
+                "claims": [c for c in answer.claims if not language_problem(c.text)]
+            }
+        )
     try:
-        grounded = ground_answer(result.value, context)
+        grounded = ground_answer(answer, context)
     except Exception as exc:  # never raise to the caller
         logger.warning("RAG grounding crashed: %s", type(exc).__name__)
         logger.debug("Grounding crash details", exc_info=True)
@@ -189,8 +216,27 @@ async def answer_question(
     max_distance: float | None = None,
     min_score: float | None = None,
     params: LLMParameters | None = None,
+    repair: bool = True,
+    on_sources: Callable[[Sequence[tuple[LegalChunkLike, float]]], None] | None = None,
+    max_claims: int | None = None,
+    source_chars: int | None = None,
+    on_claim: Callable[[GroundedClaim], None] | None = None,
+    cache: AnswerCache | None = None,
 ) -> AnswerOutcome:
     """Answer a legal question from the corpus, with citations.
+
+    ``on_sources`` is called with the sources that will be sent to the model,
+    right before the (slow) model call, so a caller can show them early
+    (SCRUM-462). It is not called when the chain refuses before the model.
+    ``repair``: see ``answer_from_sources``.
+
+    Chat speed-ups (SCRUM-462, all off by default so the evaluated chain is
+    unchanged): ``max_claims`` and ``source_chars`` make the answer shorter and
+    the prompt smaller, and ``on_claim`` receives each checked claim while the
+    model is still writing; any of them switches to the single streamed call in
+    ``services.rag.fast.stream_answer`` (``repair`` is then ignored).
+    ``cache`` reuses a saved answer for the same question and the same
+    sources, and saves new fully supported answers.
 
     ``top_k`` chunks are retrieved; at most ``MAX_SOURCES`` reach the model.
     Results with a cosine distance above ``max_distance`` are dropped when it is
@@ -285,4 +331,51 @@ async def answer_question(
         embed_ms,
         retrieve_ms,
     )
-    return await answer_from_sources(text, kept, provider=provider, params=params)
+    if on_sources is not None and kept:
+        try:
+            on_sources(kept[:MAX_SOURCES])
+        except Exception:  # a display hook must never break answering
+            logger.warning("RAG on_sources callback failed", exc_info=True)
+    # Only built for the cache, so a bad row is not reported twice.
+    source_ids = (
+        [str(s.chunk.chunk_id) for s in SourceContext.from_chunks(kept).sources]
+        if cache is not None
+        else []
+    )
+    model = getattr(provider, "model_name", "")
+    if cache is not None and source_ids:
+        try:
+            cached = cache.lookup(text, embedding, source_ids, model)
+        except Exception:  # the cache must never break answering
+            logger.warning("RAG answer cache lookup failed", exc_info=True)
+            cached = None
+        if cached is not None:
+            logger.info("RAG answer: cache hit (sources=%d)", len(source_ids))
+            if on_claim is not None:
+                for claim in cached.claims:
+                    try:
+                        on_claim(claim)
+                    except Exception:
+                        logger.warning("RAG on_claim callback failed", exc_info=True)
+            return AnswerOutcome.success(cached, 0, len(source_ids))
+
+    if on_claim is not None or max_claims is not None or source_chars is not None:
+        outcome = await stream_answer(
+            text,
+            kept,
+            provider=provider,
+            max_claims=max_claims,
+            source_chars=source_chars,
+            on_claim=on_claim,
+            params=params,
+        )
+    else:
+        outcome = await answer_from_sources(
+            text, kept, provider=provider, params=params, repair=repair
+        )
+    if cache is not None and outcome.ok and outcome.answer is not None and source_ids:
+        try:
+            cache.store(text, embedding, source_ids, model, outcome.answer)
+        except Exception:
+            logger.warning("RAG answer cache store failed", exc_info=True)
+    return outcome

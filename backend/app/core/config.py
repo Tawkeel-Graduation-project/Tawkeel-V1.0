@@ -50,6 +50,29 @@ class Settings(BaseSettings):
     rag_max_distance: float | None = Field(default=None, ge=0.0, le=2.0)
     retrieval_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
 
+    # Legal chat: re-ask the model once when an answer cites unknown sources
+    # (as in the SCRUM-325 evaluation). Off by default: on a CPU it doubles the
+    # wait; wrong citations are shown as "unsupported" instead.
+    rag_repair_answers: bool = Field(default=False)
+    # Load the Ollama models when the backend starts, so the first question
+    # doesn't also wait for loading. Only used with LLM_PROVIDER=ollama/local.
+    model_warmup: bool = Field(default=True)
+
+    # Legal chat speed on a CPU (SCRUM-462). The chat reads fewer articles,
+    # each cut to the sentences closest to the question (characters per
+    # article), and writes at most rag_chat_max_claims short sentences; the
+    # model is stopped once they are written. rag_top_k stays for evaluation.
+    rag_chat_top_k: int = Field(default=3, ge=1, le=8)
+    rag_chat_max_claims: int = Field(default=4, ge=1, le=10)
+    rag_chat_source_chars: int = Field(default=1000, ge=200, le=10000)
+    # Reuse saved answers for repeated questions (services/rag/answer_cache.py).
+    # The file path is relative to where the backend is started; empty keeps
+    # answers in memory only. rag_answer_cache_similarity: how close a reworded
+    # question must be (cosine similarity of the question embeddings).
+    rag_answer_cache: bool = Field(default=True)
+    rag_answer_cache_path: str = Field(default=".cache/rag_answers.json")
+    rag_answer_cache_similarity: float = Field(default=0.95, gt=0.0, le=1.0)
+
     # Embedding model for the legal RAG chain (SCRUM-459), served by Ollama.
     # None for the base URL means LLM_API_BASE, else http://localhost:11434.
     embedding_model: str = Field(default="snowflake-arctic-embed2")

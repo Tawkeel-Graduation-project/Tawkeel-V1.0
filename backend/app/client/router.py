@@ -1,10 +1,13 @@
 """FastAPI router for client endpoints with strict RBAC and ownership isolation."""
 
+import json
 import uuid
 from collections.abc import Sequence
 from datetime import timedelta
+from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi.responses import StreamingResponse
 from services.intake.service import IntakeTurnError, close_if_abandoned, take_turn
 from services.intake.summary import (
     SummaryConflictError,
@@ -14,7 +17,8 @@ from services.intake.summary import (
 )
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
-from services.rag.chat import QA_CONVERSATION, RagSettings, ask
+from services.rag.answer_cache import AnswerCache
+from services.rag.chat import QA_CONVERSATION, RagSettings, ask, ask_stream
 from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
@@ -308,6 +312,82 @@ def get_chat_embedder(settings: Settings = Depends(get_settings)) -> QueryEmbedd
     )
 
 
+def _chat_conversation(
+    db: Session, payload: ChatRequest, current_user: User
+) -> Conversation | None:
+    """The client's qa conversation to continue, or None to start one."""
+    if payload.conversation_id is None:
+        return None
+    conversation = verify_conversation_ownership(
+        db, payload.conversation_id, current_user
+    )
+    if conversation.type != QA_CONVERSATION:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Only a legal Q&A conversation can be continued here",
+        )
+    return conversation
+
+
+def _rag_settings(settings: Settings) -> RagSettings:
+    return RagSettings.for_chat(settings)
+
+
+@lru_cache(maxsize=4)
+def _answer_cache(path: str, similarity: float) -> AnswerCache:
+    return AnswerCache(path or None, similarity=similarity)
+
+
+def get_answer_cache(settings: Settings = Depends(get_settings)) -> AnswerCache | None:
+    """Saved answers for repeated questions; one per process (overridable in tests)."""
+    if not settings.rag_answer_cache:
+        return None
+    return _answer_cache(
+        settings.rag_answer_cache_path, settings.rag_answer_cache_similarity
+    )
+
+
+@router.post("/chat/stream")
+async def ask_legal_assistant_stream(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
+    provider: BaseLLMProvider = Depends(get_chat_provider),
+    embedder: QueryEmbedder = Depends(get_chat_embedder),
+    cache: AnswerCache | None = Depends(get_answer_cache),
+) -> StreamingResponse:
+    """Ask the legal assistant, with progress (SCRUM-462).
+
+    Newline-delimited JSON, one event per line: ``started`` (with the
+    conversation id), one ``claim`` per sentence as soon as it is written
+    and checked, then ``reply`` (same reply as ``POST /client/chat``, with the
+    citations). Same
+    checks and errors as ``POST /client/chat``, raised before streaming.
+    """
+    conversation = _chat_conversation(db, payload, current_user)
+    events = ask_stream(
+        db,
+        user_id=current_user.id,
+        conversation=conversation,
+        question=payload.question.strip(),
+        embedder=embedder,
+        provider=provider,
+        rag=_rag_settings(settings),
+        cache=cache,
+    )
+
+    async def lines():
+        async for event in events:
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        lines(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def ask_legal_assistant(
     payload: ChatRequest,
@@ -316,6 +396,7 @@ async def ask_legal_assistant(
     settings: Settings = Depends(get_settings),
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
+    cache: AnswerCache | None = Depends(get_answer_cache),
 ) -> ChatResponse:
     """Ask the legal assistant a question (SCRUM-461).
 
@@ -326,30 +407,17 @@ async def ask_legal_assistant(
     403/404 for a conversation that isn't the client's; 422 if it is not a
     legal Q&A conversation.
     """
-    conversation = None
-    if payload.conversation_id is not None:
-        conversation = verify_conversation_ownership(
-            db, payload.conversation_id, current_user
-        )
-        if conversation.type != QA_CONVERSATION:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Only a legal Q&A conversation can be continued here",
-            )
-    conversation, reply = await ask(
+    conversation_id, reply = await ask(
         db,
         user_id=current_user.id,
-        conversation=conversation,
+        conversation=_chat_conversation(db, payload, current_user),
         question=payload.question.strip(),
         embedder=embedder,
         provider=provider,
-        rag=RagSettings(
-            top_k=settings.rag_top_k,
-            max_distance=settings.rag_max_distance,
-            min_score=settings.retrieval_min_score,
-        ),
+        rag=_rag_settings(settings),
+        cache=cache,
     )
-    return ChatResponse(conversation_id=conversation.id, reply=reply)
+    return ChatResponse(conversation_id=conversation_id, reply=reply)
 
 
 def get_intake_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProvider:

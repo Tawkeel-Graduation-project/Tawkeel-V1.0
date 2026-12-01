@@ -59,6 +59,7 @@ async def test_query_gets_prefix_and_normalization() -> None:
     assert body == {
         "model": "snowflake-arctic-embed2",
         "input": [QUERY_PREFIX + "انهاء العقد"],
+        "keep_alive": "1h",  # no reload per question
     }
     assert len(vector) == EMBEDDING_DIMENSIONS
 

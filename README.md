@@ -1,6 +1,6 @@
 # Tawkeel (توكيل)
 
-Tawkeel is an agentic AI workflow platform for Egyptian lawyers, legal consultants, and small firms. This monorepo contains the backend foundation, PostgreSQL schema and migrations, demo seed data, register/login/current-user authentication, and an Arabic-first RTL Next.js frontend application.
+Tawkeel is an agentic AI workflow platform for Egyptian lawyers, legal consultants, and small firms. This monorepo contains the FastAPI backend, PostgreSQL schema and migrations, demo seed data, authentication, a legal assistant that answers from Egyptian labour-law articles with citations, an intake agent that prepares a case summary for a lawyer, the client-to-lawyer request flow (send, accept/decline, case, activity log), and an Arabic-first RTL Next.js frontend. The AI runs on a local model through Ollama.
 
 ## Repository layout
 
@@ -11,13 +11,20 @@ backend/
     core/       # Environment-backed settings
     db/         # SQLAlchemy models, engine, and session dependency
   alembic/      # Database migration scripts
-  scripts/      # Development-only seed script
+  scripts/      # Seed, corpus loading, answer-cache warming, retrieval measurement, evaluations
   tests/        # Unit and PostgreSQL integration tests
   pyproject.toml
   uv.lock
   .python-version
   Dockerfile    # built with the repository root as context (see .dockerignore)
-services/       # Shared LLM, workflow, and audit packages imported by the backend
+services/       # Shared packages imported by the backend:
+  llm/          #   provider abstraction (mock, Ollama/OpenAI-compatible) and validated JSON output
+  rag/          #   embedder, retrieval, answer chain, fast chat path, answer cache
+  intake/       #   intake agent, grounding checks, case summary and validation
+  requests/     #   request states, sending, accept/decline, cases
+  audit/        #   append-only audit log and request timeline
+  security/     #   trust boundaries and uploaded-file checks
+  workflows/    #   workflow state machine
 frontend/
   src/
     app/        # Next.js App Router (auth, client & lawyer portals, UI catalog)
@@ -42,6 +49,7 @@ context.md
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) for dependency and command management.
 - Node.js (v20+ or v22) and npm for the frontend.
 - Docker Engine and Docker Compose v2 for PostgreSQL and the containerized app.
+- [Ollama](https://ollama.com/download) for the legal assistant and the intake agent (see [Local AI](#local-ai-legal-assistant-and-intake-agent)). Without it the app still runs with `LLM_PROVIDER=mock`.
 
 ## Configure and run locally
 
@@ -64,8 +72,10 @@ set -a; . ../.env; set +a
 export PYTHONPATH=..
 uv run alembic upgrade head
 uv run python -m scripts.seed
-uv run uvicorn app.main:app --reload
+uv run uvicorn app.main:app --reload --reload-dir . --reload-dir ../services
 ```
+
+`--reload-dir ../services` makes the server reload when the shared `services/` code changes too (by default it only watches `backend/`). Every new terminal needs the `set -a …` and `export PYTHONPATH=..` lines again.
 
 Run `set -a; . ../.env; set +a` in the same shell after changing to `backend/`. It works in bash and zsh, exports the assignments, and ignores the comments and blank lines in `.env`. Alembic and the seed script read `DATABASE_URL` from the shell environment only; they do not load `.env` themselves. `export PYTHONPATH=..` puts the repository root on the import path, because the app, the seed script and the models import the shared `services/` package that sits next to `backend/` (the Docker image sets `PYTHONPATH=/app` for the same reason).
 
@@ -85,7 +95,13 @@ npm install
 npm run dev
 ```
 
-Visit [http://localhost:3000](http://localhost:3000) for the application interface and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
+The frontend talks to the backend only when `frontend/.env.local` sets the API URL; without it, it runs in **practice mode** (browser-only mock data, nothing is sent to the server):
+
+```sh
+echo 'NEXT_PUBLIC_API_URL=http://localhost:8000' > frontend/.env.local
+```
+
+Restart `npm run dev` after changing it. Visit [http://localhost:3000](http://localhost:3000) for the landing page and the application, and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
 
 To run the app in Compose instead of uvicorn, first apply migrations from `backend/` as above, stop the local uvicorn process, and start the app service from the repository root:
 
@@ -110,6 +126,81 @@ uv run python -m scripts.seed
 ```
 
 The seed script is idempotent for existing users and should only be used with a development database. As in the setup steps above, load `.env` into the shell before running either command; Alembic and the seed script read `DATABASE_URL` from the shell environment only.
+
+## Local AI: legal assistant and intake agent
+
+The legal assistant (`/client/assistant`) and the intake agent ("طلب محامٍ") use a local model through Ollama. Ollama also serves the embedding model that finds the law articles.
+
+### 1. Install Ollama and the models
+
+Install the Ollama **app** from [ollama.com/download](https://ollama.com/download) (on Intel Macs, `brew install ollama` builds from source and can take hours). Then:
+
+```sh
+ollama pull qwen2.5:3b
+ollama pull snowflake-arctic-embed2
+```
+
+`qwen2.5:3b` is the development model; `qwen2.5:7b` gives better Arabic and is used for evaluation and demos when there is a GPU. Keep models loaded between questions (macOS; restart Ollama afterwards):
+
+```sh
+launchctl setenv OLLAMA_KEEP_ALIVE 1h
+```
+
+### 2. Configure `.env`
+
+```sh
+LLM_PROVIDER=ollama
+LLM_MODEL=qwen2.5:3b
+LLM_API_BASE=http://localhost:11434
+```
+
+The other AI settings have working defaults; see the table under [Token and configuration](#token-and-configuration) and the comments in `.env.example`.
+
+### 3. Load the labour-law corpus (once)
+
+From `backend/`, with the database up, migrated, and the shell set up as above:
+
+```sh
+uv run python -m scripts.load_corpus
+```
+
+It embeds and stores the 208 articles of Labour Law No. 12 of 2003 (`backend/data/labor_law.jsonl`) and skips articles already loaded. Note: that law was replaced by Labour Law No. 14 of 2025 (in force since 1 September 2025); loading the new law is open work.
+
+### 4. Optional: prepare the suggested questions
+
+```sh
+uv run python -m scripts.warm_answer_cache
+```
+
+Answers the chat's suggested questions once and saves them in `backend/.cache/rag_answers.json` (git-ignored), so clicking them answers at once. Run it before starting the backend; saved answers are reused only for the same question, the same articles, the same model and the same chat rules.
+
+### How the legal assistant answers
+
+1. The question is embedded and the 3 closest articles are found (`RAG_CHAT_TOP_K`).
+2. If the closest article's confidence (cosine similarity) is below `RETRIEVAL_MIN_SCORE` (0.40), it answers "no reliable source" without calling the model. The value was calibrated with `uv run python -m scripts.measure_retrieval` (answerable questions scored 0.43–0.63, unrelated ones 0.22–0.43); re-run it after changing the corpus or the embedder. You can pass your own questions: `uv run python -m scripts.measure_retrieval "سؤال"`.
+3. The model reads the parts of each article closest to the question (`RAG_CHAT_SOURCE_CHARS`) and writes at most 3 sentences (`RAG_CHAT_MAX_CLAIMS`). `POST /client/chat/stream` sends each sentence as soon as it is written and checked against the articles, then the final reply with citations.
+4. Sentences citing a wrong article are marked «غير موثّقة» instead of regenerating the whole answer (`RAG_REPAIR_ANSWERS=false`; the evaluated behaviour in `docs/prompt-eval-report.md` uses `true`).
+
+At startup the backend loads both models and reads the chat's fixed prompt start once (`MODEL_WARMUP`), so the first question is not slower. Each question logs its timing, for example:
+
+```text
+INFO:     services.rag.chain: RAG retrieval: retrieved=3 kept=3 best=0.5186 scores=... articles=... embed_ms=157 retrieve_ms=15
+INFO:     services.rag.fast: RAG answer: status=answered claims=3 ... first_claim_ms=16643 llm_ms=25648 stopped_early=True
+```
+
+On a CPU-only machine (any Intel Mac: Ollama uses the GPU only on Apple Silicon), expect about 15 s to the first sentence and 25–30 s per answer. For answers in seconds, run Ollama on a machine with an NVIDIA GPU or Apple Silicon and point `LLM_API_BASE` at it (for example through an SSH tunnel), keeping `EMBEDDING_API_BASE=http://localhost:11434` for the embedder.
+
+### How the intake agent works
+
+The model only reads the client's messages and extracts fields; the code chooses and asks the next question in plain Egyptian Arabic. Every extracted value must be supported by the client's own words that turn (`services/intake/grounding.py`), so the model cannot invent a city, a budget or a date. Intake ends when every field is answered or declined, when the client says they are done, after `INTAKE_MAX_QUESTIONS` questions, or after `INTAKE_ABANDON_AFTER_HOURS` without activity. The client then reviews and approves the summary before it is sent to a lawyer.
+
+## Request flow
+
+1. The client asks the legal assistant, then presses «طلب محامٍ» and answers the intake agent.
+2. The client reviews and approves the case summary and sends it to one lawyer. Before sending, the client is told that the lawyer sees their name and email once the request is accepted.
+3. The lawyer sees the request in the inbox (`/lawyer/requests`) with the approved summary only, never the chat or the intake transcript, and accepts or declines it (with a reason shown to the client).
+4. Accepting opens a case (`/lawyer/cases`): the client's name and email, the summary, and private notes that save automatically.
+5. Both sides see the request's activity log, by role only. The client never sees the lawyer's note edits, and the lawyer does not see the client's name before accepting.
 
 ## Tests and lint
 
@@ -144,9 +235,11 @@ The frontend is an Arabic-first (RTL) web application built with **Next.js 16 (A
 
 - **Arabic-first RTL Design:** Native RTL layout (`<html lang="ar" dir="rtl">`) built strictly with logical Tailwind utility classes (`ms-/me-`, `ps-/pe-`, `start-/end-`, `border-s/e`, `text-start`).
 - **Self-hosted Typography:** IBM Plex Sans Arabic font is self-hosted via `@fontsource/ibm-plex-sans-arabic` for zero external Google Font requests, ensuring full offline reliability.
+- **Landing Page (`/`):** Public page for signed-out visitors that presents Tawkeel to clients and lawyers; signed-in users go straight to their home. Its lawyer sign-up link opens `/register?role=lawyer` with the lawyer account type selected.
+- **Visual Style:** A single teal accent on cool neutral colours, a light sidebar, and a split-screen sign-in; theme tokens live in `src/app/globals.css`.
 - **Portals & Navigation:**
-  - **Client Portal (`/client`):** Assistant, requests, documents, and profile.
-  - **Lawyer Workspace (`/lawyer`):** Active cases, incoming requests, schedule, legal research, and profile.
+  - **Client Portal (`/client`):** Legal assistant with cited answers, lawyer request and intake, summary review, request status and activity log, document upload (interface only for now), and profile.
+  - **Lawyer Workspace (`/lawyer`):** Request inbox with accept/decline, cases with private notes and activity log, schedule, legal research, and profile.
   - **AppShell (`src/components/shell/`):** Unified responsive layout with role-based navigation, desktop sidebar, and mobile drawer.
 - **Authentication Screens (`/login`, `/register`):** RTL auth layouts with full Egyptian mobile number (`01xxxxxxxxx`) and email validation, password strength feedback, and terms/privacy agreements.
 - **Shared Design System (`src/components/ui/`):** Buttons, text fields, password fields, badges, alerts, cards, directional icons, and async error/loading skeletons. Browse live at `/ui`.
@@ -226,6 +319,21 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | Maximum in-memory IP and email keys per process; bounded from 1 to 10000 |
 | `APP_ENV` | `development` | Runtime environment name |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
+| `LLM_PROVIDER` | `mock` | `mock`, or `ollama` / `local` for an Ollama or other OpenAI-compatible server |
+| `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
+| `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |
+| `EMBEDDING_MODEL` | `snowflake-arctic-embed2` | Ollama embedding model (1024 dimensions) |
+| `EMBEDDING_API_BASE` | `LLM_API_BASE` | Embedding server URL |
+| `RAG_CHAT_TOP_K` | `3` | Articles the chat reads per question |
+| `RAG_CHAT_MAX_CLAIMS` | `3` | Most sentences per chat answer |
+| `RAG_CHAT_SOURCE_CHARS` | `1000` | Characters of each article the model reads |
+| `RETRIEVAL_MIN_SCORE` | `0.40` | Minimum confidence to answer (calibrated, see above) |
+| `RAG_REPAIR_ANSWERS` | `false` | Regenerate answers that cite unknown articles |
+| `RAG_ANSWER_CACHE` / `RAG_ANSWER_CACHE_PATH` | `true` / `.cache/rag_answers.json` | Saved answers for repeated questions |
+| `MODEL_WARMUP` | `true` | Load the models and read the chat prompt at startup |
+| `INTAKE_MAX_QUESTIONS` | `15` | Question cap for the intake agent |
+| `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
+| `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
 | `POSTGRES_USER` | Required by Compose | PostgreSQL user |
 | `POSTGRES_PASSWORD` | Required by Compose | PostgreSQL password |
@@ -265,10 +373,23 @@ JWT decoding pins `HS256` and requires `sub`, `iat`, and `exp`. Injected-time ex
 
 ## Known limitations and intentionally excluded work
 
-The current authentication scope does not include refresh tokens or revocation, email verification or password reset, or lawyer onboarding/profile management. LLM/RAG integrations are separate work; no additional API conventions or product scope are implied by this setup.
+The current authentication scope does not include refresh tokens or revocation, email verification or password reset, or lawyer onboarding/profile management.
+
+Known limitations of the AI features: the corpus is Labour Law No. 12 of 2003 (replaced by Law No. 14 of 2025); a CPU-only machine answers in 25–30 s; the small 3B model sometimes refuses questions the articles do answer; uploaded documents are not stored or read yet (SCRUM-270); and sending client text to an online model would need redaction and a legal review under Egypt's Personal Data Protection Law, so all models run locally.
 
 The health route is a repository setup check, not a product API contract.
 
 ## Auth task conventions and limitations (`<JIRA-KEY>`)
 
 The auth implementation uses JWT access tokens with PyJWT, Argon2id password hashing, synchronous SQLAlchemy with Psycopg 3, and routes under `/auth/*` without an API version prefix. It uses standard HTTP status codes and the standard `Authorization: Bearer <token>` header. Refresh tokens, email verification, and password reset remain out of scope for `<JIRA-KEY>`.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `ModuleNotFoundError: No module named 'services'` | Run `export PYTHONPATH=..` in `backend/` (needed in every new terminal). |
+| `connection to server at "127.0.0.1", port 5432 failed: Connection refused` | The database is not running: start Docker Desktop, then `docker compose up -d db` from the repository root. |
+| The frontend shows practice data or never reaches the API | Check `frontend/.env.local` has `NEXT_PUBLIC_API_URL=http://localhost:8000`, then restart `npm run dev`. |
+| The legal assistant says it is temporarily unavailable | Ollama is not running or a model is missing: open the Ollama app and `ollama pull` both models. |
+| No `RAG answer:` lines in the backend terminal | Set `LOG_LEVEL=INFO` in `.env` and restart the backend. |
+| `/opt/homebrew/bin/brew: no such file` when a terminal opens | Leftover Homebrew lines in `~/.zprofile` on an Intel Mac; harmless, or remove them. |

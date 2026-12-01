@@ -88,6 +88,7 @@ class TestAsk:
 
     async def test_existing_conversation_is_continued(self) -> None:
         db = Mock(spec=Session)
+        db.scalars.return_value = []
         existing = Conversation(id=uuid.uuid4(), user_id=uuid.uuid4(), type="qa")
         with (
             patch.object(chat_svc, "answer_question", AsyncMock()),
@@ -353,3 +354,92 @@ class TestChatStreamEndpoint:
             json={"question": "س", "conversation_id": str(uuid.uuid4())},
         )
         assert resp.status_code == 403
+
+
+# --- one clarification at most (SCRUM-462) ----------------------------------
+
+
+def msg(sender: str, content: str, citations=None) -> Message:
+    return Message(sender=sender, content=content, citations=citations)
+
+
+CLARIFY = "هل تقصد تأخير المرتب الشهري؟"
+
+
+class TestClarifiedQuestion:
+    def _db(self, *latest_first: Message) -> Mock:
+        db = Mock(spec=Session)
+        db.scalars.return_value = list(latest_first)
+        return db
+
+    def test_reply_to_a_clarification_is_sent_with_the_question(self) -> None:
+        db = self._db(msg("assistant", CLARIFY, []), msg("user", "مرتبي اتأخر"))
+        combined = chat_svc.clarified_question(db, Mock(id=uuid.uuid4()), "أيوه الشهري")
+        assert combined.startswith("مرتبي اتأخر")
+        assert CLARIFY in combined and combined.endswith("أيوه الشهري")
+
+    def test_after_an_answer_or_a_notice_it_is_a_new_question(self) -> None:
+        from services.rag.presenter import MESSAGES_AR, ReplyKind
+
+        answer = msg("assistant", "المرتب يصرف شهرياً.", [{"id": "S1"}])
+        notice = msg("assistant", MESSAGES_AR[ReplyKind.NO_SOURCE], [])
+        for reply in (answer, notice):
+            db = self._db(reply, msg("user", "سؤال"))
+            assert chat_svc.clarified_question(db, Mock(id=uuid.uuid4()), "س") is None
+        assert (
+            chat_svc.clarified_question(self._db(), Mock(id=uuid.uuid4()), "س") is None
+        )
+
+    @pytest.mark.anyio
+    async def test_follow_up_forbids_another_clarification(self) -> None:
+        seen = {}
+
+        async def fake_answer(question, **kwargs):
+            seen["question"] = question
+            seen.update(kwargs)
+            return Mock()
+
+        db = self._db(msg("assistant", CLARIFY, []), msg("user", "مرتبي اتأخر"))
+        existing = Conversation(id=uuid.uuid4(), user_id=uuid.uuid4(), type="qa")
+        with (
+            patch.object(chat_svc, "answer_question", fake_answer),
+            patch.object(chat_svc, "present_outcome", return_value=answered()),
+        ):
+            await ask(
+                db,
+                user_id=existing.user_id,
+                conversation=existing,
+                question="أيوه الشهري",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+            )
+        assert seen["question"].startswith("مرتبي اتأخر")
+        assert seen["allow_clarification"] is False
+        # Only the client's own words are saved as their message.
+        assert [m.content for m in added(db, Message) if m.sender == "user"] == [
+            "أيوه الشهري"
+        ]
+
+    @pytest.mark.anyio
+    async def test_a_new_question_may_ask_once(self) -> None:
+        seen = {}
+
+        async def fake_answer(question, **kwargs):
+            seen.update(kwargs)
+            return Mock()
+
+        with (
+            patch.object(chat_svc, "answer_question", fake_answer),
+            patch.object(chat_svc, "present_outcome", return_value=answered()),
+        ):
+            await ask(
+                Mock(spec=Session),
+                user_id=uuid.uuid4(),
+                conversation=None,
+                question="س",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+            )
+        assert seen["allow_clarification"] is True

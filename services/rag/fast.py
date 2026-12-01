@@ -56,7 +56,23 @@ MAX_CLAIMS_RULE = (
     "11. اكتب {n} ادعاءات على الأكثر، وكل ادعاء جملة واحدة قصيرة وبسيطة "
     "يفهمها أي شخص. ابدأ بأهم معلومة تجيب عن السؤال."
 )
+# The chat allows one clarification at most (SCRUM-462): ask only when the
+# question can't be understood, and never again once the client has clarified.
+CLARIFY_RARELY_RULE = (
+    "12. لا تطلب توضيحاً إلا إذا كان السؤال غير مفهوم إطلاقاً. إذا كان السؤال "
+    "عن حق أو قاعدة عامة فأجب بالقاعدة العامة من المصادر."
+)
+NO_CLARIFICATION_RULE = (
+    "12. السائل وضّح سؤاله بالفعل: لا تطلب توضيحاً مرة أخرى. أجب من المصادر، "
+    'أو اجعل status بقيمة "no_source" إذا كانت لا تجيب عنه.'
+)
+# Shown instead of a clarification question the model wrote partly in another
+# language (e.g. an English word in the Arabic sentence).
+FALLBACK_CLARIFICATION = "ممكن توضّح سؤالك أكتر؟ احكي باختصار إيه اللي حصل معاك."
 
+# A Latin word (not a source label like "S1") inside a question shown to the
+# client, such as "هل السؤال ي refer إلى …".
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!؟?؛:])\s+|\n+")
 _WORD_RE = re.compile(r"[\w؀-ۿ]+")
 
@@ -142,20 +158,65 @@ def focused_context(
     )
 
 
+def with_chat_rules(
+    messages: list[LLMMessage],
+    max_claims: int | None,
+    allow_clarification: bool | None = None,
+) -> list[LLMMessage]:
+    """Add the chat's rules (short answer, clarifications) to the system message.
+
+    ``allow_clarification``: None adds no clarification rule, True asks for
+    clarifications only when really needed, False forbids them.
+    The rules are fixed texts, so the start of the prompt stays identical
+    between questions and the model server can reuse it.
+    """
+    rules: list[str] = []
+    if max_claims is not None:
+        rules.append(MAX_CLAIMS_RULE.format(n=max_claims))
+    if allow_clarification is True:
+        rules.append(CLARIFY_RARELY_RULE)
+    elif allow_clarification is False:
+        rules.append(NO_CLARIFICATION_RULE)
+    if not rules:
+        return messages
+    extra = "\n".join(rules)
+    if messages and messages[0].role == MessageRole.SYSTEM:
+        return [LLMMessage.system(f"{messages[0].content}\n{extra}"), *messages[1:]]
+    return [LLMMessage.system(extra), *messages]
+
+
 def with_max_claims(
     messages: list[LLMMessage], max_claims: int | None
 ) -> list[LLMMessage]:
-    """Add the short-answer rule to the system message.
+    """Only the short-answer rule (see ``with_chat_rules``)."""
+    return with_chat_rules(messages, max_claims)
 
-    The rule is constant for a given ``max_claims``, so the start of the prompt
-    stays identical between questions and the model server can reuse it.
+
+def lenient_answer(raw: str) -> LegalAnswer | None:
+    """A refusal or clarification from output that failed the strict schema.
+
+    Small models often add a stray field, e.g. an empty
+    ``clarification_question`` next to ``"no_source"``. Answers with claims are
+    recovered by the stream parser instead.
     """
-    if max_claims is None:
-        return messages
-    rule = MAX_CLAIMS_RULE.format(n=max_claims)
-    if messages and messages[0].role == MessageRole.SYSTEM:
-        return [LLMMessage.system(f"{messages[0].content}\n{rule}"), *messages[1:]]
-    return [LLMMessage.system(rule), *messages]
+    try:
+        data = json.loads(raw.strip())
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    status = data.get("status")
+    question = data.get("clarification_question")
+    if status == AnswerStatus.NEEDS_CLARIFICATION.value:
+        if isinstance(question, str) and question.strip() and "\x00" not in question:
+            return LegalAnswer(
+                status=AnswerStatus.NEEDS_CLARIFICATION,
+                clarification_question=question.strip(),
+            )
+        return None
+    if status == AnswerStatus.NO_SOURCE.value:
+        return LegalAnswer(status=AnswerStatus.NO_SOURCE)
+    return None
 
 
 class ClaimStreamParser:
@@ -259,13 +320,15 @@ async def stream_answer(
     source_chars: int | None = None,
     on_claim: Callable[[GroundedClaim], None] | None = None,
     params: LLMParameters | None = None,
+    allow_clarification: bool | None = None,
 ):
     """Answer from sources in one streamed model call (see the module docstring).
 
     Returns an ``AnswerOutcome`` like ``answer_from_sources(repair=False)``:
     one attempt; non-Arabic claims are dropped; unknown labels make a claim
     unsupported. If the model stops or fails after some claims, those claims
-    are the answer.
+    are the answer. ``allow_clarification`` (see ``with_chat_rules``): when
+    False, a clarification request anyway becomes ``no_source``.
     """
     from services.rag.chain import AnswerFailure, AnswerOutcome, normalize_question
 
@@ -281,8 +344,10 @@ async def stream_answer(
             GroundedAnswer(status=AnswerStatus.NO_SOURCE), 0, 0
         )
 
-    messages = with_max_claims(
-        build_messages(text, focused_context(context, text, source_chars)), max_claims
+    messages = with_chat_rules(
+        build_messages(text, focused_context(context, text, source_chars)),
+        max_claims,
+        allow_clarification,
     )
     conversation = _with_schema_instructions(messages, LegalAnswer)
     parameters = _structured_parameters(params, LegalAnswer)
@@ -334,6 +399,8 @@ async def stream_answer(
             answer = validate_output("".join(raw), LegalAnswer)
         except OutputValidationError as exc:
             failure = AnswerFailure(exc.kind)
+            if not claims:
+                answer = lenient_answer("".join(raw))
     if answer is None and claims:
         answer = LegalAnswer(status=AnswerStatus.ANSWERED, claims=claims)
     if answer is None:
@@ -350,6 +417,16 @@ async def stream_answer(
     answer = answer.model_copy(
         update={"claims": [c for c in answer.claims if not language_problem(c.text)]}
     )
+    if answer.status == AnswerStatus.NEEDS_CLARIFICATION:
+        if allow_clarification is False:
+            logger.info("RAG answer: clarification asked again, shown as no_source")
+            answer = LegalAnswer(status=AnswerStatus.NO_SOURCE)
+        elif language_problem(
+            answer.clarification_question or ""
+        ) or _LATIN_WORD_RE.search(answer.clarification_question or ""):
+            answer = answer.model_copy(
+                update={"clarification_question": FALLBACK_CLARIFICATION}
+            )
     if answer.status == AnswerStatus.ANSWERED and not answer.claims:
         return AnswerOutcome.success(
             GroundedAnswer(status=AnswerStatus.NO_SOURCE), 1, len(context)

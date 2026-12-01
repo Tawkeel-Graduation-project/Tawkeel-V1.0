@@ -18,18 +18,25 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Conversation, Message
 from services.llm.provider import BaseLLMProvider
 from services.rag.answer_cache import AnswerCache
-from services.rag.chain import answer_question
-from services.rag.presenter import AssistantReply, ReplyClaim, present_outcome
+from services.rag.chain import MAX_QUESTION_CHARS, answer_question
+from services.rag.presenter import (
+    MESSAGES_AR,
+    AssistantReply,
+    ReplyClaim,
+    present_outcome,
+)
 from services.rag.retrieval import PgVectorRetriever, QueryEmbedder
 from services.rag.schemas import GroundedClaim
 from services.rag.sources import SourceType
 
 QA_CONVERSATION = "qa"
+_NOTICE_TEXTS = frozenset(str(text) for text in MESSAGES_AR.values())
 SOURCE_TYPE_LABELS = {SourceType.LAW: "تشريع مصري", SourceType.RULING: "حكم قضائي"}
 
 
@@ -92,19 +99,70 @@ def stored_citations(reply: AssistantReply) -> list[dict[str, Any]]:
     ]
 
 
+def _is_clarification(message: Message) -> bool:
+    """An assistant message that asked the client to clarify.
+
+    Answers always have citations and every other reply stores one of the
+    fixed notice texts, so a citation-less text that is not a notice is a
+    clarification question.
+    """
+    return (
+        message.sender == "assistant"
+        and not message.citations
+        and bool(message.content.strip())
+        and message.content not in _NOTICE_TEXTS
+    )
+
+
+def clarified_question(
+    db: Session, conversation: Conversation, answer: str
+) -> str | None:
+    """The question to answer when ``answer`` replies to a clarification request.
+
+    If the assistant's last message asked for a clarification, the client's
+    previous question, that request and ``answer`` go to the model together,
+    so the answer is not read as a new, unrelated question. None otherwise.
+    """
+    last = list(
+        db.scalars(
+            select(Message)
+            .where(Message.conversation_id == conversation.id)
+            .order_by(Message.created_at.desc())
+            .limit(2)
+        )
+    )
+    if len(last) < 2:
+        return None
+    reply, asked = last
+    if asked.sender != "user" or not _is_clarification(reply):
+        return None
+    tail = f"\nسؤال المساعد: {reply.content}\nرد السائل: {answer}"
+    room = MAX_QUESTION_CHARS - len(tail)
+    if room < 20:
+        return None
+    return asked.content[:room] + tail
+
+
 def _start(
     db: Session, user_id: uuid.UUID, conversation: Conversation | None, question: str
-) -> uuid.UUID:
-    """Create the conversation if needed and commit the client's question."""
+) -> tuple[uuid.UUID, str | None]:
+    """Create the conversation if needed and commit the client's question.
+
+    Returns the conversation id and, when the question answers a clarification
+    request, the combined question for the model (see ``clarified_question``).
+    """
+    clarified = None
     if conversation is None:
         conversation = Conversation(
             id=uuid.uuid4(), user_id=user_id, type=QA_CONVERSATION
         )
         db.add(conversation)
         db.flush()
+    else:
+        clarified = clarified_question(db, conversation, question)
     db.add(Message(conversation_id=conversation.id, sender="user", content=question))
     db.commit()
-    return conversation.id
+    return conversation.id, clarified
 
 
 def _finish(db: Session, conversation_id: uuid.UUID, reply: AssistantReply) -> None:
@@ -136,9 +194,9 @@ async def ask(
     ``qa`` conversation. Never raises for model or retrieval failures: they
     become a reply the client can read. Returns (conversation id, reply).
     """
-    conversation_id = _start(db, user_id, conversation, question)
+    conversation_id, clarified = _start(db, user_id, conversation, question)
     outcome = await answer_question(
-        question,
+        clarified or question,
         embedder=embedder,
         retriever=PgVectorRetriever(db),
         provider=provider,
@@ -149,6 +207,8 @@ async def ask(
         max_claims=rag.max_claims,
         source_chars=rag.source_chars,
         cache=cache,
+        # One clarification at most: never ask again after the client clarified.
+        allow_clarification=clarified is None,
     )
     reply = present_outcome(outcome)
     _finish(db, conversation_id, reply)
@@ -175,13 +235,13 @@ async def ask_stream(
     3. ``{"type": "reply", "reply": AssistantReply}`` at the end: the final
        answer with its citations, which replaces the sentences shown so far.
     """
-    conversation_id = _start(db, user_id, conversation, question)
+    conversation_id, clarified = _start(db, user_id, conversation, question)
     yield {"type": "started", "conversation_id": str(conversation_id)}
 
     claims: asyncio.Queue[GroundedClaim] = asyncio.Queue()
     task = asyncio.create_task(
         answer_question(
-            question,
+            clarified or question,
             embedder=embedder,
             retriever=PgVectorRetriever(db),
             provider=provider,
@@ -193,6 +253,7 @@ async def ask_stream(
             source_chars=rag.source_chars,
             on_claim=claims.put_nowait,
             cache=cache,
+            allow_clarification=clarified is None,
         )
     )
 

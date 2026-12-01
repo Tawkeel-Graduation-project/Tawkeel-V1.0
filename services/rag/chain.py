@@ -222,6 +222,7 @@ async def answer_question(
     source_chars: int | None = None,
     on_claim: Callable[[GroundedClaim], None] | None = None,
     cache: AnswerCache | None = None,
+    allow_clarification: bool | None = None,
 ) -> AnswerOutcome:
     """Answer a legal question from the corpus, with citations.
 
@@ -236,7 +237,8 @@ async def answer_question(
     model is still writing; any of them switches to the single streamed call in
     ``services.rag.fast.stream_answer`` (``repair`` is then ignored).
     ``cache`` reuses a saved answer for the same question and the same
-    sources, and saves new fully supported answers.
+    sources, and saves new fully supported answers. ``allow_clarification``
+    (True: only when really needed, False: never) also uses the streamed call.
 
     ``top_k`` chunks are retrieved; at most ``MAX_SOURCES`` reach the model.
     Results with a cosine distance above ``max_distance`` are dropped when it is
@@ -359,7 +361,12 @@ async def answer_question(
                         logger.warning("RAG on_claim callback failed", exc_info=True)
             return AnswerOutcome.success(cached, 0, len(source_ids))
 
-    if on_claim is not None or max_claims is not None or source_chars is not None:
+    if (
+        on_claim is not None
+        or max_claims is not None
+        or source_chars is not None
+        or allow_clarification is not None
+    ):
         outcome = await stream_answer(
             text,
             kept,
@@ -368,6 +375,7 @@ async def answer_question(
             source_chars=source_chars,
             on_claim=on_claim,
             params=params,
+            allow_clarification=allow_clarification,
         )
     else:
         outcome = await answer_from_sources(

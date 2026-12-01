@@ -85,7 +85,11 @@ export function ChatScreen() {
 
   // Auto-scroll to bottom smoothly
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    messagesEndRef.current?.scrollIntoView({ behavior });
+    const el = scrollContainerRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior });
+    else messagesEndRef.current?.scrollIntoView({ behavior });
+    // We are at the bottom now; the scroll handler confirms once it settles.
+    setShowScrollBottom(false);
   }, []);
 
   // Monitor user scroll position to toggle "scroll to bottom" button
@@ -486,7 +490,7 @@ export function ChatScreen() {
           <button
             type="button"
             onClick={() => scrollToBottom("smooth")}
-            className="sticky bottom-2 start-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-surface-muted transition"
+            className="sticky bottom-2 z-10 mx-auto flex w-fit items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-surface-muted transition"
             aria-label="النزول إلى آخر الرسائل"
           >
             <ArrowDown aria-hidden className="size-3.5 text-primary" />

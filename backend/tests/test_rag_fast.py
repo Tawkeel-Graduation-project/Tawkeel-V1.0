@@ -16,6 +16,7 @@ from services.rag.fast import (
     focus_text,
     focused_context,
     stream_answer,
+    with_chat_rules,
     with_max_claims,
 )
 from services.rag.prompts import SYSTEM_PROMPT
@@ -395,3 +396,70 @@ async def test_local_astream_stops_reading_when_the_caller_stops(monkeypatch) ->
     await stream.aclose()
     await asyncio.wait_for(closed.wait(), 2)
     assert len(produced) < 1000
+
+
+# --- clarifications (one at most) ------------------------------------------------
+
+
+def clarification_json(question: str) -> str:
+    return json.dumps(
+        {
+            "status": "needs_clarification",
+            "claims": [],
+            "clarification_question": question,
+        },
+        ensure_ascii=False,
+    )
+
+
+def test_chat_rules_for_clarifications() -> None:
+    base = [LLMMessage.system(SYSTEM_PROMPT), LLMMessage.user("س")]
+    rarely = with_chat_rules(base, 4, True)[0].content
+    never = with_chat_rules(base, 4, False)[0].content
+    assert "غير مفهوم إطلاقاً" in rarely and "لا تطلب توضيحاً مرة أخرى" in never
+    assert with_chat_rules(base, None, None) is base
+
+
+@pytest.mark.anyio
+class TestClarifications:
+    async def test_asking_again_after_a_clarification_becomes_no_source(self) -> None:
+        provider = MockLLMProvider(response_sequence=[clarification_json("تقصد إيه؟")])
+        outcome = await stream_answer(
+            "س", SOURCES, provider=provider, allow_clarification=False
+        )
+        assert outcome.answer.status == AnswerStatus.NO_SOURCE
+        assert "لا تطلب توضيحاً مرة أخرى" in provider.recorded_calls[0][0].content
+
+    async def test_clarification_with_english_words_is_replaced(self) -> None:
+        provider = MockLLMProvider(
+            response_sequence=[clarification_json("هل السؤال ي refer إلى حالة معينة؟")]
+        )
+        outcome = await stream_answer(
+            "س", SOURCES, provider=provider, allow_clarification=True
+        )
+        assert outcome.answer.status == AnswerStatus.NEEDS_CLARIFICATION
+        assert "refer" not in outcome.answer.clarification_question
+
+    async def test_stray_field_on_a_refusal_is_not_a_failure(self) -> None:
+        raw = json.dumps(
+            {"status": "no_source", "claims": [], "clarification_question": ""}
+        )
+        outcome = await stream_answer(
+            "س", SOURCES, provider=MockLLMProvider(response_sequence=[raw])
+        )
+        assert outcome.ok and outcome.answer.status == AnswerStatus.NO_SOURCE
+
+    async def test_stray_claims_on_a_clarification_keep_the_question(self) -> None:
+        raw = json.dumps(
+            {
+                "status": "needs_clarification",
+                "claims": [],
+                "clarification_question": "تقصد المرتب الشهري؟",
+                "extra": 1,
+            },
+            ensure_ascii=False,
+        )
+        outcome = await stream_answer(
+            "س", SOURCES, provider=MockLLMProvider(response_sequence=[raw])
+        )
+        assert outcome.answer.clarification_question == "تقصد المرتب الشهري؟"

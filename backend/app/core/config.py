@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     rag_max_distance: float | None = Field(default=None, ge=0.0, le=2.0)
     retrieval_min_score: float = Field(default=0.5, ge=0.0, le=1.0)
 
+    # Embedding model for the legal RAG chain (SCRUM-459), served by Ollama.
+    # None for the base URL means LLM_API_BASE, else http://localhost:11434.
+    embedding_model: str = Field(default="snowflake-arctic-embed2")
+    embedding_api_base: str | None = Field(default=None)
+
     # Browser origins allowed to call the API (the Next.js frontend). Set as a
     # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
     cors_origins: list[str] = Field(

@@ -27,7 +27,7 @@ export function ChatTypingIndicator() {
           <span className="size-2 animate-bounce rounded-full bg-primary/70" />
           <span className="ms-2 text-xs font-medium text-muted">
             {writing
-              ? "بنقرا المواد ونكتب لك الإجابة، أول جملة هتظهر خلال لحظات…"
+              ? "بنقرا المواد القانونية ونجهّز لك الإجابة…"
               : "بندوّر في القوانين على المواد المرتبطة بسؤالك…"}
           </span>
         </div>

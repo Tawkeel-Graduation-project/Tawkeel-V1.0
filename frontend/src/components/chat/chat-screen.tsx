@@ -443,7 +443,7 @@ export function ChatScreen() {
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="relative flex-1 overflow-y-auto px-1 py-2 space-y-4 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+        className="scroll-thin relative flex-1 overflow-y-auto px-1 py-2 space-y-4 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
         tabIndex={0}
         aria-label="سجل المحادثة"
       >

@@ -195,7 +195,7 @@ export function SourcePanel({
         ) : null}
 
         {/* Scrollable Content Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="scroll-thin flex-1 overflow-y-auto p-5 space-y-5">
           {citation ? (
             <>
               {/* Document Identity Banner */}

@@ -78,7 +78,7 @@ function SidebarContent({ role, onNavigate }: { role: Role; onNavigate?: () => v
       <div className="border-b border-sidebar-border px-5 py-4">
         <Brand subtitle={roleSubtitle[role]} />
       </div>
-      <div className="flex-1 overflow-y-auto px-3 py-5">
+      <div className="scroll-thin flex-1 overflow-y-auto px-3 py-5">
         <SidebarNav role={role} onNavigate={onNavigate} />
       </div>
       {user ? (

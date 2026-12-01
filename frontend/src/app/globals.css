@@ -154,3 +154,26 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/*
+ * Thin, pale scrollbar for long panels such as the chat log. With macOS set to
+ * "always show scroll bars", the default bar is a thick dark-grey strip that
+ * looks like a glitch next to the messages.
+ */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 6px;
+}
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 9999px;
+}
+.scroll-thin:hover::-webkit-scrollbar-thumb {
+  background-color: var(--muted);
+}

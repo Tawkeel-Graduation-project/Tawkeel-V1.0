@@ -91,8 +91,12 @@ export const SUGGESTED_QUESTIONS: SuggestedQuestion[] = [
     question: "ينفع صاحب الشغل يخصم من مرتبي؟",
   },
   {
-    id: "late-salary",
-    category: "المرتب",
-    question: "مرتبي اتأخر أكتر من مرة، أعمل إيه؟",
+    // Replaced "مرتبي اتأخر…" (1 Dec): its everyday wording didn't reach the
+    // right article (confidence below RETRIEVAL_MIN_SCORE), so a suggested
+    // question answered "no source". Keep backend/scripts/warm_answer_cache.py
+    // in sync.
+    id: "probation",
+    category: "فترة الاختبار",
+    question: "فترة الاختبار في الشغل ممكن تطول قد إيه؟",
   },
 ];

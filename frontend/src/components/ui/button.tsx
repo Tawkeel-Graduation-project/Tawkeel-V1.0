@@ -10,8 +10,8 @@ const base =
   "disabled:pointer-events-none disabled:opacity-50 whitespace-nowrap select-none";
 
 const variants: Record<Variant, string> = {
-  primary: "bg-primary text-primary-foreground shadow-sm shadow-primary/30 hover:bg-primary-hover hover:shadow-md hover:shadow-primary/30",
-  secondary: "border border-border bg-surface text-foreground hover:border-vivid/50 hover:bg-primary-soft/50",
+  primary: "bg-primary text-primary-foreground hover:bg-primary-hover",
+  secondary: "border border-border bg-surface text-foreground hover:bg-surface-muted",
   ghost: "text-foreground hover:bg-surface-muted",
   danger: "bg-danger text-white hover:opacity-90",
 };

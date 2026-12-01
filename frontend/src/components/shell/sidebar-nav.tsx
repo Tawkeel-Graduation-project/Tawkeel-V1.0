@@ -29,7 +29,7 @@ export function SidebarNav({ role, onNavigate }: { role: Role; onNavigate?: () =
                     className={cn(
                       "relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
                       active
-                        ? "bg-linear-to-l from-primary to-vivid font-semibold text-primary-foreground shadow-md shadow-black/20"
+                        ? "bg-sidebar-hover font-semibold text-sidebar-foreground before:absolute before:inset-y-1.5 before:start-0 before:w-1 before:rounded-full before:bg-primary"
                         : "text-sidebar-muted hover:bg-sidebar-hover hover:text-sidebar-foreground",
                     )}
                   >

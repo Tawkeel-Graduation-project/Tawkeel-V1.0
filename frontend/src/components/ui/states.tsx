@@ -37,7 +37,7 @@ function StateFrame({
       <div
         className={cn(
           "mb-4 flex size-12 items-center justify-center rounded-full",
-          tone === "danger" ? "bg-danger-soft text-danger" : "bg-primary-soft text-primary",
+          tone === "danger" ? "bg-danger-soft text-danger" : "bg-surface-muted text-muted",
         )}
       >
         {icon}
@@ -53,7 +53,7 @@ function StateFrame({
 export function LoadingState({ label = "جارٍ التحميل…", className }: { label?: string; className?: string }) {
   return (
     <div role="status" className={cn("flex flex-col items-center justify-center gap-3 py-14 text-muted", className)}>
-      <Spinner size="lg" label="" className="text-vivid" />
+      <Spinner size="lg" label="" className="text-primary" />
       <p className="text-sm">{label}</p>
     </div>
   );

@@ -107,7 +107,7 @@ export function SourcePanel({
         {/* Panel Header */}
         <div className="flex items-center justify-between border-b border-border px-5 py-4 shrink-0 bg-surface">
           <div className="flex items-center gap-3">
-            <span className="flex size-10 items-center justify-center rounded-xl bg-linear-to-br from-vivid-2 via-vivid to-primary text-white shadow-md shadow-vivid/20">
+            <span className="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
               <Scale aria-hidden className="size-5" />
             </span>
             <div>
@@ -182,7 +182,7 @@ export function SourcePanel({
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition",
                     active
-                      ? "bg-primary text-white shadow-xs"
+                      ? "bg-primary text-primary-foreground shadow-xs"
                       : "bg-surface-muted text-muted hover:bg-primary-soft/50 hover:text-foreground",
                   )}
                 >

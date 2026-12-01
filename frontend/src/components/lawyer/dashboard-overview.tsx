@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Briefcase, CalendarDays, ChevronLeft, Inbox } from "lucide-react";
 import { useAuth } from "@/lib/auth/auth-context";
 import { LawyerApiError, lawyerErrorCopy, listLawyerRequests, type LawyerRequest } from "@/lib/lawyer/api";
+import { listLawyerCases } from "@/lib/lawyer/cases";
 import { Card, CardBody, CardHeader, EmptyState, Skeleton } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { InboxRow } from "./requests-inbox";
@@ -14,12 +15,13 @@ const LATEST = 3;
 type LoadState =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "success"; waiting: LawyerRequest[] };
+  | { status: "success"; waiting: LawyerRequest[]; openCases: number };
 
 /**
  * SCRUM-357: the dashboard's "new requests" count and latest requests, from
- * the inbox (requests still waiting for this lawyer). Cases and appointments
- * stay placeholders until their stories.
+ * the inbox (requests still waiting for this lawyer), plus the number of open
+ * cases (SCRUM-360). Appointments are marked "coming soon" until the schedule
+ * story lands.
  */
 export function LawyerDashboardOverview() {
   const { token } = useAuth();
@@ -27,9 +29,10 @@ export function LawyerDashboardOverview() {
 
   useEffect(() => {
     let cancelled = false;
-    listLawyerRequests(token, "sent")
-      .then((waiting) => {
-        if (!cancelled) setState({ status: "success", waiting });
+    Promise.all([listLawyerRequests(token, "sent"), listLawyerCases(token)])
+      .then(([waiting, cases]) => {
+        const openCases = cases.filter((c) => c.status === "open").length;
+        if (!cancelled) setState({ status: "success", waiting, openCases });
       })
       .catch((err) => {
         const code = err instanceof LawyerApiError ? err.code : "unknown";
@@ -40,59 +43,42 @@ export function LawyerDashboardOverview() {
     };
   }, [token]);
 
-  const newCount = state.status === "success" ? String(state.waiting.length) : null;
-  const stats = [
-    {
-      label: "طلبات جديدة",
-      icon: Inbox,
-      tile: "bg-linear-to-br from-vivid-2 to-vivid text-white",
-      bar: "bg-vivid",
-      value: newCount,
-    },
-    // Real counts come from their stories (cases: SCRUM-360, schedule later).
-    { label: "قضايا نشطة", icon: Briefcase, tile: "bg-secondary text-white", bar: "bg-secondary", value: undefined },
-    {
-      label: "مواعيد هذا الأسبوع",
-      icon: CalendarDays,
-      tile: "bg-primary-soft text-primary",
-      bar: "bg-vivid-2",
-      value: undefined,
-    },
+  const loaded = state.status === "success";
+  const stats: { label: string; icon: typeof Inbox; value: string | null; id?: string }[] = [
+    { label: "طلبات جديدة", icon: Inbox, value: loaded ? String(state.waiting.length) : null, id: "new-requests" },
+    { label: "قضايا مفتوحة", icon: Briefcase, value: loaded ? String(state.openCases) : null, id: "open-cases" },
   ];
 
   return (
     <>
-      <div className="grid gap-4 sm:grid-cols-3">
-        {stats.map(({ label, icon: Icon, tile, bar, value }) => (
-          <Card key={label} className="relative overflow-hidden p-5">
-            <span aria-hidden className={cn("absolute inset-x-0 top-0 h-1", bar)} />
-            <div className="flex items-center gap-4">
-              <span className={cn("flex size-11 items-center justify-center rounded-xl shadow-sm", tile)}>
-                <Icon aria-hidden className="size-5" />
-              </span>
-              <div>
-                <p className="text-sm text-muted">{label}</p>
-                {value === undefined ? (
-                  <p className="text-2xl font-bold" aria-label="غير متاح بعد">
-                    —
-                  </p>
-                ) : value === null ? (
-                  state.status === "error" ? (
-                    <p className="text-2xl font-bold" aria-label="تعذّر التحميل">
-                      —
-                    </p>
-                  ) : (
-                    <Skeleton className="mt-1 h-7 w-10" />
-                  )
-                ) : (
-                  <p className="text-2xl font-bold" data-stat="new-requests">
-                    {value}
-                  </p>
-                )}
-              </div>
-            </div>
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+        {stats.map(({ label, icon: Icon, value, id }) => (
+          <Card key={label} className="p-5">
+            <p className="flex items-center gap-2 text-sm text-muted">
+              <Icon aria-hidden className="size-4 shrink-0" />
+              {label}
+            </p>
+            {value !== null ? (
+              <p className="mt-2 text-3xl font-bold tabular-nums" data-stat={id}>
+                {value}
+              </p>
+            ) : state.status === "error" ? (
+              <p className="mt-2 text-3xl font-bold" aria-label="تعذّر التحميل">
+                —
+              </p>
+            ) : (
+              <Skeleton className="mt-3 h-8 w-12" />
+            )}
           </Card>
         ))}
+        {/* Appointments arrive with the schedule story; say so instead of showing a blank number. */}
+        <Card className="col-span-2 p-5 sm:col-span-1">
+          <p className="flex items-center gap-2 text-sm text-muted">
+            <CalendarDays aria-hidden className="size-4 shrink-0" />
+            مواعيد هذا الأسبوع
+          </p>
+          <p className="mt-3 text-sm text-muted">قريبًا</p>
+        </Card>
       </div>
 
       <Card className="mt-6">

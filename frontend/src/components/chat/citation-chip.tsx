@@ -33,8 +33,8 @@ export function CitationChip({
         className={cn(
           "inline-flex items-center gap-1 mx-1 px-1.5 py-0.2 rounded font-medium text-xs transition cursor-pointer select-none",
           isActive
-            ? "bg-primary text-white shadow-xs"
-            : "bg-primary-soft/80 text-primary border border-primary/20 hover:bg-primary hover:text-white",
+            ? "bg-primary text-primary-foreground shadow-xs"
+            : "bg-primary-soft/80 text-primary border border-primary/20 hover:bg-primary hover:text-primary-foreground",
         )}
       >
         <span className="font-mono text-[10px] font-bold">[{index + 1}]</span>
@@ -61,8 +61,8 @@ export function CitationChip({
         className={cn(
           "flex size-6 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold transition",
           isActive
-            ? "bg-primary text-white"
-            : "bg-primary-soft text-primary group-hover:bg-primary group-hover:text-white",
+            ? "bg-primary text-primary-foreground"
+            : "bg-primary-soft text-primary group-hover:bg-primary group-hover:text-primary-foreground",
         )}
       >
         {index + 1}

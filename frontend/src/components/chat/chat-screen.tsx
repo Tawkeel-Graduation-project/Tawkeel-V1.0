@@ -373,7 +373,7 @@ export function ChatScreen() {
       {/* Header toolbar */}
       <div className="flex items-center justify-between border-b border-border/80 pb-3 mb-3 shrink-0">
         <div className="flex items-center gap-2.5">
-          <span className="flex size-9 items-center justify-center rounded-xl bg-linear-to-br from-vivid-2 via-vivid to-primary text-white shadow-xs">
+          <span className="flex size-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
             <Scale aria-hidden className="size-5" />
           </span>
           <div>
@@ -485,8 +485,8 @@ export function ChatScreen() {
           </>
         )}
 
-        {/* Scroll to bottom button if user scrolled up */}
-        {showScrollBottom ? (
+        {/* Scroll to bottom button if user scrolled up (never on the empty welcome screen) */}
+        {showScrollBottom && messages.length > 0 ? (
           <button
             type="button"
             onClick={() => scrollToBottom("smooth")}

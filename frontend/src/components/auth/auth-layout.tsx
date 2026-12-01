@@ -2,14 +2,24 @@
 
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Card, LoadingState } from "@/components/ui";
+import { BookOpenCheck, FileCheck2, Scale } from "lucide-react";
+import { LoadingState } from "@/components/ui";
 import { Brand } from "@/components/shell/brand";
 import { useAuth } from "@/lib/auth/auth-context";
 import { roleHome } from "@/lib/auth/types";
 
+/** What Tawkeel does, said once on the brand panel. Kept to claims the product makes good on. */
+const points = [
+  { icon: BookOpenCheck, text: "إجابات تذكر المادة القانونية ومصدرها" },
+  { icon: FileCheck2, text: "لا يصل ملخص مشكلتك إلى محامٍ إلا بعد موافقتك" },
+  { icon: Scale, text: "محامون يراجعون الملخص ويقرّرون قبول الطلب" },
+];
+
 /**
- * Frame shared by the login and register screens. Signed-in users are sent
- * straight to their role's home.
+ * Frame shared by the login and register screens: the form on plain white on
+ * the start side, and a solid teal brand panel on the end side that says what
+ * Tawkeel is. The panel is hidden on small screens, where the logo sits above
+ * the form instead. Signed-in users are sent straight to their role's home.
  */
 export function AuthLayout({
   title,
@@ -38,20 +48,46 @@ export function AuthLayout({
   }
 
   return (
-    <main className="relative grid min-h-screen place-items-center overflow-hidden px-4 py-12">
-      {/* Warm background glows */}
-      <div aria-hidden className="pointer-events-none absolute -top-32 -start-32 size-[28rem] rounded-full bg-vivid/25 blur-3xl" />
-      <div aria-hidden className="pointer-events-none absolute -bottom-40 -end-24 size-[26rem] rounded-full bg-vivid-2/25 blur-3xl" />
-      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-linear-to-l from-vivid-2 via-vivid to-primary" />
-      <div className="relative w-full max-w-lg">
-        <Brand className="mb-8 justify-center" subtitle="مساعدك القانوني الذكي" />
-        <Card className="p-6 shadow-xl shadow-vivid/10 sm:p-8">
-          <h1 className="text-xl font-bold">{title}</h1>
-          {description ? <p className="mt-1 text-sm text-muted">{description}</p> : null}
-          <div className="mt-6">{children}</div>
-        </Card>
-        {footer ? <div className="mt-6 text-center text-sm text-muted">{footer}</div> : null}
+    <main className="grid min-h-screen bg-surface lg:grid-cols-[1fr_minmax(0,34rem)]">
+      {/* Form (start side: right in RTL) */}
+      <div className="flex flex-col px-6 py-10 sm:px-12">
+        <Brand className="lg:hidden" />
+        <div className="my-auto w-full max-w-md self-center py-10">
+          <h1 className="text-2xl font-bold">{title}</h1>
+          {description ? <p className="mt-2 text-muted">{description}</p> : null}
+          <div className="mt-8">{children}</div>
+          {footer ? <div className="mt-8 text-sm text-muted">{footer}</div> : null}
+        </div>
       </div>
+
+      {/* Brand panel (end side: left in RTL) */}
+      <aside className="hidden flex-col justify-between bg-primary p-12 text-primary-foreground lg:flex">
+        <Brand inverse subtitle="مساعدك القانوني الذكي" />
+
+        <div>
+          <p className="text-3xl leading-snug font-bold">
+            افهم موقفك القانوني،
+            <br />
+            ثم اختر المحامي المناسب.
+          </p>
+          <p className="mt-4 max-w-md text-primary-foreground/80">
+            اسأل عن حقوقك في القانون المصري واحصل على إجابة مدعومة بالنصوص، وحين تحتاج محاميًا نرتّب قضيتك في
+            ملخص واضح.
+          </p>
+          <ul className="mt-10 space-y-4">
+            {points.map(({ icon: Icon, text }) => (
+              <li key={text} className="flex items-start gap-3">
+                <Icon aria-hidden className="mt-1 size-5 shrink-0 text-primary-foreground/80" />
+                <span>{text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <p className="text-xs text-primary-foreground/70">
+          المعلومات للاسترشاد فقط، ولا تُغني عن استشارة محامٍ مختص.
+        </p>
+      </aside>
     </main>
   );
 }

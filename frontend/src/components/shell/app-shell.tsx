@@ -50,7 +50,7 @@ function ShellFrame({ role, children }: { role: Role; children: React.ReactNode 
       </a>
 
       {/* Desktop sidebar */}
-      <aside className="hidden w-64 shrink-0 bg-sidebar text-sidebar-foreground lg:block">
+      <aside className="hidden w-64 shrink-0 border-e border-sidebar-border bg-sidebar text-sidebar-foreground lg:block">
         <div className="sticky top-0 h-screen">
           <SidebarContent role={role} />
         </div>
@@ -62,8 +62,6 @@ function ShellFrame({ role, children }: { role: Role; children: React.ReactNode 
       </MobileDrawer>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Brand strip */}
-        <div aria-hidden className="h-1 bg-linear-to-l from-vivid-2 via-vivid to-primary" />
         <Topbar role={role} onOpenMenu={() => setDrawerOpen(true)} />
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 lg:py-8">
           {children}
@@ -78,7 +76,7 @@ function SidebarContent({ role, onNavigate }: { role: Role; onNavigate?: () => v
   return (
     <div className="flex h-full flex-col">
       <div className="border-b border-sidebar-border px-5 py-4">
-        <Brand onDark subtitle={roleSubtitle[role]} />
+        <Brand subtitle={roleSubtitle[role]} />
       </div>
       <div className="flex-1 overflow-y-auto px-3 py-5">
         <SidebarNav role={role} onNavigate={onNavigate} />
@@ -195,7 +193,7 @@ function Avatar({ name }: { name: string }) {
   return (
     <span
       aria-hidden
-      className="flex size-9 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-vivid-2 to-vivid text-sm font-bold text-white ring-2 ring-sidebar-border"
+      className="flex size-9 shrink-0 items-center justify-center rounded-full bg-sidebar-hover text-sm font-semibold text-sidebar-foreground ring-1 ring-sidebar-border"
     >
       {initial}
     </span>

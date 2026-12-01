@@ -127,8 +127,8 @@ export function IntakeScreen({ id }: { id: string }) {
                 <span
                   className={
                     m.role === "user"
-                      ? "flex size-7 shrink-0 items-center justify-center rounded-full bg-secondary text-white"
-                      : "flex size-7 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-vivid-2 via-vivid to-primary text-white"
+                      ? "flex size-7 shrink-0 items-center justify-center rounded-full bg-secondary-soft text-secondary"
+                      : "flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground"
                   }
                 >
                   {m.role === "user" ? (

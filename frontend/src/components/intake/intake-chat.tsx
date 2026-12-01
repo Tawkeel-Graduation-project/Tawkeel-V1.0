@@ -105,8 +105,8 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
               >
                 <span
                   className={cn(
-                    "flex size-7 shrink-0 items-center justify-center rounded-full text-white",
-                    turn.role === "agent" ? "bg-linear-to-br from-vivid-2 via-vivid to-primary" : "bg-secondary",
+                    "flex size-7 shrink-0 items-center justify-center rounded-full",
+                    turn.role === "agent" ? "bg-primary text-primary-foreground" : "bg-secondary-soft text-secondary",
                   )}
                 >
                   {turn.role === "agent" ? (

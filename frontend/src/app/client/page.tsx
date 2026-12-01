@@ -2,8 +2,7 @@ import type { Metadata } from "next";
 import { MessagesSquare, Send, FileText, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { ButtonLink, Card, CardBody, CardHeader, DirectionalIcon, EmptyState, LegalDisclaimer } from "@/components/ui";
-import { Hero, heroButton, heroGhostButton } from "@/components/hero";
-import { cn } from "@/lib/cn";
+import { Hero } from "@/components/hero";
 
 export const metadata: Metadata = { title: "الرئيسية" };
 
@@ -13,21 +12,18 @@ const actions = [
     icon: MessagesSquare,
     title: "اسأل المساعد القانوني",
     text: "إجابات مبسّطة عن أسئلتك القانونية مع ذكر المصدر.",
-    tile: "bg-linear-to-br from-vivid-2 to-vivid text-white",
   },
   {
     href: "/client/requests",
     icon: Send,
     title: "اطلب محاميًا",
     text: "نساعدك في تلخيص مشكلتك واختيار المحامي المناسب.",
-    tile: "bg-secondary text-white",
   },
   {
     href: "/client/documents",
     icon: FileText,
     title: "ارفع مستندًا",
     text: "أضف العقود أو المستندات المتعلقة بمشكلتك.",
-    tile: "bg-primary-soft text-primary",
   },
 ];
 
@@ -40,30 +36,29 @@ export default function ClientHome() {
         description="ابدأ بسؤال قانوني، أو اطلب محاميًا مناسبًا لمشكلتك. نحن نرتّب المعلومات، وأنت تقرّر."
         actions={
           <>
-            <Link href="/client/assistant" className={heroButton}>
-              <MessagesSquare aria-hidden className="size-4" />
+            <ButtonLink href="/client/assistant" icon={<MessagesSquare aria-hidden className="size-4" />}>
               اسأل سؤالًا
-            </Link>
-            <Link href="/client/requests" className={heroGhostButton}>
+            </ButtonLink>
+            <ButtonLink href="/client/requests" variant="secondary">
               اطلب محاميًا
-            </Link>
+            </ButtonLink>
           </>
         }
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {actions.map(({ href, icon: Icon, title, text, tile }) => (
+        {actions.map(({ href, icon: Icon, title, text }) => (
           <Link key={href} href={href} className="group">
-            <Card className="h-full p-5 transition group-hover:-translate-y-0.5 group-hover:border-vivid/50 group-hover:shadow-md group-hover:shadow-vivid/15">
+            <Card className="h-full p-5 transition-colors group-hover:border-primary/40">
               <div className="flex items-start gap-3">
-                <span className={cn("flex size-11 shrink-0 items-center justify-center rounded-xl shadow-sm", tile)}>
-                  <Icon aria-hidden className="size-5" />
-                </span>
                 <div className="min-w-0 flex-1">
-                  <h2 className="font-semibold">{title}</h2>
+                  <h2 className="flex items-center gap-2 font-semibold">
+                    <Icon aria-hidden className="size-4 shrink-0 text-primary" />
+                    {title}
+                  </h2>
                   <p className="mt-1 text-sm text-muted">{text}</p>
                 </div>
-                <DirectionalIcon className="mt-1 text-muted transition-transform group-hover:-translate-x-0.5 group-hover:text-vivid">
+                <DirectionalIcon className="mt-1 text-muted transition-transform group-hover:-translate-x-0.5 group-hover:text-primary">
                   <ChevronRight aria-hidden className="size-4" />
                 </DirectionalIcon>
               </div>

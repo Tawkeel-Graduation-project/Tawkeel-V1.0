@@ -1,9 +1,11 @@
 import { AlertTriangle, CheckCircle2, Info, XCircle } from "lucide-react";
 import { cn } from "@/lib/cn";
 
-type AlertTone = "info" | "success" | "warning" | "danger";
+type AlertTone = "note" | "info" | "success" | "warning" | "danger";
 
 const styles: Record<AlertTone, { box: string; icon: React.ElementType }> = {
+  /** Standing notices (e.g. the legal disclaimer): present but quiet. */
+  note: { box: "bg-surface-muted text-muted border-border", icon: Info },
   info: { box: "bg-info-soft text-info border-info/20", icon: Info },
   success: { box: "bg-success-soft text-success border-success/20", icon: CheckCircle2 },
   warning: { box: "bg-warning-soft text-warning border-warning/20", icon: AlertTriangle },
@@ -39,7 +41,7 @@ export function Alert({
 /** PRD §9.2: AI output is not a substitute for professional legal judgment. */
 export function LegalDisclaimer({ className }: { className?: string }) {
   return (
-    <Alert tone="warning" title="تنبيه قانوني" className={className}>
+    <Alert tone="note" title="تنبيه قانوني" className={className}>
       المعلومات التي يقدّمها المساعد الذكي للاسترشاد فقط، ولا تُغني عن استشارة محامٍ مختص.
     </Alert>
   );

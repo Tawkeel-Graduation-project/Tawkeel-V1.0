@@ -45,7 +45,7 @@ export function ChatMessageItem({
   if (isUser) {
     return (
       <div className="flex w-full justify-start flex-row-reverse items-end gap-2.5 py-1.5">
-        <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-white shadow-xs">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary-soft text-secondary">
           <User aria-hidden className="size-4" />
         </div>
 
@@ -72,7 +72,7 @@ export function ChatMessageItem({
   // Assistant message
   return (
     <div className="flex w-full items-start gap-3 py-2 text-start">
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-vivid-2 via-vivid to-primary text-white shadow-xs">
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
         <Scale aria-hidden className="size-4" />
       </div>
 

@@ -16,7 +16,7 @@ export function ChatTypingIndicator() {
 
   return (
     <div className="flex items-start gap-3 py-2 text-start">
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-br from-vivid-2 via-vivid to-primary text-white shadow-xs">
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
         <Scale aria-hidden className="size-4" />
       </div>
 

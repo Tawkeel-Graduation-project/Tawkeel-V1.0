@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     # None keeps every retrieved result until a threshold is measured.
     # retrieval_min_score is the minimum confidence score (cosine similarity,
     # 0.0 to 1.0, higher = better) required to proceed with answer generation.
+    # It is checked against the NEAREST chunk: similarity = 1 - cosine distance.
     # If no result meets this threshold, the chain returns a refusal without
     # calling the model. A score equal to the threshold is accepted.
     # The default is provisional until calibrated against the real embedder.

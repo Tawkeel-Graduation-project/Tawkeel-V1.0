@@ -100,6 +100,11 @@ def _ms(start: float) -> int:
     return round((time.perf_counter() - start) * 1000)
 
 
+def cosine_similarity(distance: float) -> float:
+    """Cosine similarity (-1..1, higher = better) from a pgvector cosine distance (0..2)."""
+    return 1.0 - distance
+
+
 def _within_distance(
     results: Iterable[tuple[LegalChunkLike, float]], max_distance: float | None
 ) -> list[tuple[LegalChunkLike, float]]:
@@ -194,10 +199,12 @@ async def answer_question(
 
     ``top_k`` chunks are retrieved; at most ``MAX_SOURCES`` reach the model.
     Results with a cosine distance above ``max_distance`` are dropped when it is
-    set. If there are no results or the best retrieval confidence score is below
-    ``min_score`` (defaults to ``Settings.retrieval_min_score``), the chain
-    returns a ``no_source`` refusal immediately without calling the LLM.
-    A score equal to ``min_score`` is accepted.
+    set. The retriever returns cosine DISTANCES (0 = identical, larger = less
+    relevant); confidence is the cosine similarity of the NEAREST chunk
+    (``1 - smallest distance``). If there are no results or that similarity is
+    below ``min_score`` (defaults to ``Settings.retrieval_min_score``), the
+    chain returns a ``no_source`` refusal immediately without calling the LLM.
+    A similarity equal to ``min_score`` is accepted.
     ``top_k`` outside 1..``MAX_SEARCH_LIMIT`` is a programming error and
     raises ``ValueError``.
     """
@@ -248,29 +255,33 @@ async def answer_question(
             GroundedAnswer(status=AnswerStatus.NO_SOURCE), 0, 0
         )
 
-    valid_scores: list[float] = [
+    # The retriever returns cosine DISTANCES (0 = identical, larger = less
+    # relevant), nearest first. Confidence is the similarity of the NEAREST
+    # chunk: 1 - smallest distance. (Taking the largest distance would judge the
+    # answer by the least relevant chunk and invert the check.)
+    valid_distances: list[float] = [
         float(item[1])
         for item in results
         if isinstance(item, tuple)
         and len(item) > 1
-        and item[1] is not None
         and isinstance(item[1], (int, float))
+        and not isinstance(item[1], bool)
         and math.isfinite(item[1])
     ]
 
-    if not valid_scores:
-        logger.info("RAG retrieval: no valid numeric scores, LLM not called")
+    if not valid_distances:
+        logger.info("RAG retrieval: no valid numeric distances, LLM not called")
         return AnswerOutcome.success(
             GroundedAnswer(status=AnswerStatus.NO_SOURCE), 0, 0
         )
 
-    best_score = max(valid_scores)
+    best_similarity = cosine_similarity(min(valid_distances))
     # Equal is accepted; strictly below triggers refusal
-    if best_score < min_score:
+    if best_similarity < min_score:
         logger.info(
-            "RAG retrieval: confidence below threshold (best=%.4f, min=%.4f), "
-            "LLM not called",
-            best_score,
+            "RAG retrieval: confidence below threshold "
+            "(best_similarity=%.4f, min=%.4f), LLM not called",
+            best_similarity,
             min_score,
         )
         return AnswerOutcome.success(

@@ -8,6 +8,10 @@ Acceptance criteria:
 - In-corpus questions with high retrieval confidence are answered with citations.
 - Boundary conditions for the threshold (just below, equal, just above).
 - No fabricated citations: the response never cites unretrieved articles.
+
+The retriever returns ``(chunk, cosine_distance)`` (0 = identical, larger =
+less relevant). Tests state the intended similarity and convert it with
+``_distance`` so the fakes behave like the real pgvector retriever.
 """
 
 from __future__ import annotations
@@ -26,6 +30,11 @@ from services.rag.schemas import AnswerStatus
 DATA_FILE = Path(__file__).parent / "data" / "out_of_corpus_questions.jsonl"
 
 IN_CORPUS_QUESTION = "ما هي مهلة الإخطار قبل إنهاء عقد العمل غير محدد المدة؟"
+
+
+def _distance(similarity: float) -> float:
+    """Cosine distance the real retriever returns for a given cosine similarity."""
+    return round(1.0 - similarity, 10)
 
 
 def load_out_of_corpus_questions() -> list[dict[str, str]]:
@@ -60,7 +69,7 @@ class FakeEmbedder:
 
 
 class FakeRetriever:
-    """Mock retriever returning fixed (chunk, score) results."""
+    """Mock retriever returning fixed (chunk, cosine_distance) results."""
 
     def __init__(self, results: list | None = None) -> None:
         self.results = results or []
@@ -128,7 +137,7 @@ def test_out_of_corpus_dataset_integrity() -> None:
 )
 async def test_out_of_corpus_low_score_triggers_refusal(case: dict[str, str]) -> None:
     """Every out-of-corpus question with low score is refused without LLM call."""
-    retriever = FakeRetriever(results=[(_chunk("111"), 0.20)])  # below default 0.50
+    retriever = FakeRetriever(results=[(_chunk("111"), _distance(0.20))])  # similarity below 0.50
     provider = MockLLMProvider(response_sequence=[_llm_response()])
 
     outcome = await answer_question(
@@ -194,7 +203,7 @@ async def test_out_of_corpus_empty_results_triggers_refusal(
 async def test_in_corpus_high_score_is_answered_with_citations() -> None:
     """In-corpus question with score above threshold is answered with citations."""
     chunk = _chunk("111")
-    retriever = FakeRetriever(results=[(chunk, 0.85)])  # well above 0.50
+    retriever = FakeRetriever(results=[(chunk, _distance(0.85))])  # similarity well above 0.50
     provider = MockLLMProvider(response_sequence=[_llm_response("111")])
 
     outcome = await answer_question(
@@ -239,7 +248,7 @@ async def test_threshold_boundary_cases(
     should_call_llm: bool,
 ) -> None:
     chunk = _chunk("111")
-    retriever = FakeRetriever(results=[(chunk, score)])
+    retriever = FakeRetriever(results=[(chunk, _distance(score))])
     provider = MockLLMProvider(response_sequence=[_llm_response("111")])
 
     outcome = await answer_question(
@@ -296,7 +305,7 @@ async def test_edge_case_none_scores_refuses() -> None:
 @pytest.mark.anyio
 async def test_edge_case_mixed_none_and_low_score_refuses() -> None:
     c1, c2 = _chunk("111"), _chunk("112")
-    retriever = FakeRetriever(results=[(c1, None), (c2, 0.30)])
+    retriever = FakeRetriever(results=[(c1, None), (c2, _distance(0.30))])
     provider = MockLLMProvider(response_sequence=[_llm_response()])
 
     outcome = await answer_question(
@@ -314,7 +323,7 @@ async def test_edge_case_mixed_none_and_low_score_refuses() -> None:
 @pytest.mark.anyio
 async def test_edge_case_mixed_none_and_high_score_accepted() -> None:
     c1, c2 = _chunk("111"), _chunk("112")
-    retriever = FakeRetriever(results=[(c1, None), (c2, 0.80)])
+    retriever = FakeRetriever(results=[(c1, None), (c2, _distance(0.80))])
     provider = MockLLMProvider(response_sequence=[_llm_response("112", source_id="S2")])
 
     outcome = await answer_question(
@@ -341,7 +350,7 @@ async def test_edge_case_mixed_none_and_high_score_accepted() -> None:
 )
 async def test_edge_case_zero_threshold(score: float, accepted: bool) -> None:
     chunk = _chunk("111")
-    retriever = FakeRetriever(results=[(chunk, score)])
+    retriever = FakeRetriever(results=[(chunk, _distance(score))])
     provider = MockLLMProvider(response_sequence=[_llm_response("111")])
 
     outcome = await answer_question(
@@ -360,6 +369,85 @@ async def test_edge_case_zero_threshold(score: float, accepted: bool) -> None:
         assert provider.recorded_calls == []
 
 
+# --- Regression: confidence must come from the NEAREST chunk (distance) -------
+# The first version compared the LARGEST distance (the least relevant chunk)
+# against the similarity threshold, which refused good matches and answered
+# off-topic questions. These use raw distances like the real retriever.
+
+
+@pytest.mark.anyio
+async def test_regression_close_match_small_distance_is_answered() -> None:
+    retriever = FakeRetriever(results=[(_chunk("111"), 0.15)])  # ~85% similar
+    provider = MockLLMProvider(response_sequence=[_llm_response("111")])
+
+    outcome = await answer_question(
+        IN_CORPUS_QUESTION,
+        embedder=FakeEmbedder(),
+        retriever=retriever,
+        provider=provider,
+        min_score=0.5,
+    )
+
+    assert outcome.answer.status == AnswerStatus.ANSWERED
+    assert len(provider.recorded_calls) == 1
+
+
+@pytest.mark.anyio
+async def test_regression_far_match_large_distance_is_refused() -> None:
+    retriever = FakeRetriever(results=[(_chunk("111"), 0.90)])  # ~10% similar
+    provider = MockLLMProvider(response_sequence=[_llm_response("111")])
+
+    outcome = await answer_question(
+        IN_CORPUS_QUESTION,
+        embedder=FakeEmbedder(),
+        retriever=retriever,
+        provider=provider,
+        min_score=0.5,
+    )
+
+    assert outcome.answer.status == AnswerStatus.NO_SOURCE
+    assert provider.recorded_calls == []
+
+
+@pytest.mark.anyio
+async def test_regression_best_chunk_decides_not_worst() -> None:
+    # Nearest is 70% similar (passes); the farther one is 55% similar.
+    # Judging by the farthest distance (0.45 < 0.5) wrongly refused this.
+    c1, c2 = _chunk("111"), _chunk("112")
+    retriever = FakeRetriever(results=[(c1, 0.30), (c2, 0.45)])
+    provider = MockLLMProvider(response_sequence=[_llm_response("111")])
+
+    outcome = await answer_question(
+        IN_CORPUS_QUESTION,
+        embedder=FakeEmbedder(),
+        retriever=retriever,
+        provider=provider,
+        min_score=0.5,
+    )
+
+    assert outcome.answer.status == AnswerStatus.ANSWERED
+    assert len(provider.recorded_calls) == 1
+
+
+@pytest.mark.anyio
+async def test_regression_all_far_chunks_refused_even_if_many() -> None:
+    retriever = FakeRetriever(
+        results=[(_chunk("111"), 0.70), (_chunk("112"), 0.85), (_chunk("69"), 1.40)]
+    )
+    provider = MockLLMProvider(response_sequence=[_llm_response("111")])
+
+    outcome = await answer_question(
+        IN_CORPUS_QUESTION,
+        embedder=FakeEmbedder(),
+        retriever=retriever,
+        provider=provider,
+        min_score=0.5,
+    )
+
+    assert outcome.answer.status == AnswerStatus.NO_SOURCE
+    assert provider.recorded_calls == []
+
+
 # --- No Fabricated Citations --------------------------------------------------
 
 
@@ -367,7 +455,7 @@ async def test_edge_case_zero_threshold(score: float, accepted: bool) -> None:
 async def test_no_fabricated_citations_in_reply() -> None:
     """Citations in the assistant reply only reference chunks actually retrieved."""
     retrieved_chunk = _chunk("111")
-    retriever = FakeRetriever(results=[(retrieved_chunk, 0.90)])
+    retriever = FakeRetriever(results=[(retrieved_chunk, _distance(0.90))])
 
     # Model claims cite S1 (valid) and try to mention unretrieved articles
     hallucinated_model_response = json.dumps(

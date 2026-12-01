@@ -7,6 +7,11 @@ fields). Code then:
 
 - validates every extracted value (niche from the controlled list, urgency
   from its enum, bounded text) and drops anything invalid;
+- keeps a value only if the client's own words this turn support it
+  (``services.intake.grounding``): no copied example city, no "لا يوجد" for
+  fields never asked, no duration turned into a date (SCRUM-453);
+- reads a short reply to the question just asked as its answer when the
+  model skipped it;
 - records a field as ``not_provided`` only when the client really said they
   don't know (never invented, never wiped by a model mistake);
 - works out the case type from the story (model, else keywords) and never
@@ -46,6 +51,7 @@ from services.intake.fields import (
     IntakeField,
     Urgency,
 )
+from services.intake.grounding import grounded
 from services.intake.niches import NICHE_LABELS, Niche, parse_niche
 from services.intake.prompts import build_messages
 from services.llm.provider import BaseLLMProvider
@@ -199,11 +205,38 @@ _NICHE_KEYWORDS: dict[Niche, tuple[str, ...]] = {
 _NONE_ANSWER = re.compile(r"^(لا ?يوجد|مفيش|معنديش|ليس لدي|لا شيء|لا)[\s.!،]*$")
 # Fields where "none" is itself an answer ("I have no documents").
 _NONE_IS_ANSWER = {IntakeField.DOCUMENTS, IntakeField.DEADLINES}
+# Our urgency question says «الموضوع مستعجل؟ … ولا مش مستعجل؟», so its own
+# words must be understood (SCRUM-453): «مستعجل», «ايوة», «لا»... "Not urgent"
+# is checked first because it contains the urgent words.
+_YES = r"(?:ايوه|ايوة|أيوه|أيوة|ايوا|أيوا|اه|آه|ايه|نعم|اكيد|أكيد)"
+_NO = r"(?:لا|لأ|لاء|لاا|لا خالص)"
 _URGENCY_WORDS: list[tuple[Urgency, re.Pattern[str]]] = [
-    (Urgency.NORMAL, re.compile(r"(مش عاجل|غير عاجل|مش مستعجل|غير مستعجل|براحت)")),
-    (Urgency.URGENT, re.compile(r"(عاجل|أيام|ايام|بكرة|بكره|غدا|غداً|النهارده|حالا)")),
+    (
+        Urgency.NORMAL,
+        re.compile(
+            r"(مش عاجل|غير عاجل|مش مستعجل|غير مستعجل|مش ضروري|براحت|"
+            rf"^\s*{_NO}[\s.!،]*$)"
+        ),
+    ),
+    (
+        Urgency.URGENT,
+        re.compile(
+            r"(مستعجل|عاجل|ضروري|أيام|ايام|بكرة|بكره|غدا|غداً|النهارده|حالا|فورا|"
+            rf"^\s*{_YES}[\s.!،]*$)"
+        ),
+    ),
     (Urgency.SOON, re.compile(r"(أسبوع|اسبوع|أسابيع|اسابيع|شهر)")),
 ]
+# Urgency the client states outright. A story's durations ("اخدت اجازة اسبوع")
+# are not urgency, so the model's urgency is kept only with one of these words
+# or as the answer to the urgency question.
+_EXPLICIT_URGENCY = re.compile(
+    r"(مستعجل|عاجل|ضروري|حالا|فورا|بسرعه|بسرعة|بكرة|بكره|غدا|جلسه|جلسة|"
+    r"مش مستعجل|براحت)"
+)
+# A reply this short to the question just asked is read by the code as the
+# answer to that question when the model did not fill it (SCRUM-453).
+MAX_DIRECT_ANSWER_CHARS = 40
 
 
 # --- what the model returns -------------------------------------------------
@@ -359,17 +392,22 @@ def _apply_proposal(
     proposal: AgentProposal,
     last_target: IntakeField | None,
     client_text: str | None,
+    said: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Merge validated values and declines into ``fields``.
+    """Merge validated, grounded values and declines into ``fields``.
 
     ``client_text``: the client's message this turn (None on the opening
     turn). The model's declines are kept only if that message really says
     "don't know"; otherwise a real answer could be wiped (SCRUM-453).
+    ``said``: the client's words this turn (their message, or on the opening
+    turn their chat messages). A value is kept only if those words support it
+    (``services.intake.grounding``); None skips that check.
 
-    Returns (changed field keys, dropped invalid keys).
+    Returns (changed field keys, dropped keys: invalid, or "ungrounded:<key>").
     """
     changed: list[str] = []
     dropped: list[str] = []
+    said_text = " ".join(said or [])
     for f in ALL_FIELDS:
         raw = getattr(proposal.fields, f.value)
         if raw is None:
@@ -378,6 +416,24 @@ def _apply_proposal(
         if value is None:
             dropped.append(f.value)
             continue
+        current = fields[f.value]
+        if (
+            current["status"] == FieldStatus.PROVIDED.value
+            and current["value"] == value
+        ):
+            continue  # the model repeated the form back: nothing new
+        if said is not None:
+            if f is IntakeField.URGENCY:
+                ok = last_target is IntakeField.URGENCY or bool(
+                    _EXPLICIT_URGENCY.search(said_text)
+                )
+            elif f is IntakeField.NICHE:
+                ok = True  # inferred from the story, checked against the list
+            else:
+                ok = grounded(f, value, said)
+            if not ok:
+                dropped.append(f"ungrounded:{f.value}")
+                continue
         if f is IntakeField.NICHE and value == Niche.UNSURE.value:
             # Unclear niche stays missing so the client is shown the list,
             # unless they were already asked to choose.
@@ -411,7 +467,7 @@ def _apply_raw_answer(fields: dict, target: IntakeField, text: str) -> list[str]
     if _NONE_ANSWER.match(text.strip()) and target in _NONE_IS_ANSWER:
         _set(fields, target, FieldStatus.PROVIDED, "لا يوجد")
         return [target.value]
-    if len(text) <= 40 and _DECLINE.search(text):
+    if len(text) <= MAX_DECLINE_CHARS and is_real_decline(text):
         _set(fields, target, FieldStatus.NOT_PROVIDED, None)
         return [target.value]
     if target is IntakeField.NICHE:
@@ -554,7 +610,11 @@ async def run_turn(
         if result.ok and result.value is not None:
             proposal = result.value
             changed, dropped = _apply_proposal(
-                fields, proposal, last_target, None if opening else client_message
+                fields,
+                proposal,
+                last_target,
+                None if opening else client_message,
+                said=list(opening_context or []) if opening else [client_message or ""],
             )
             overrides += [f"dropped_invalid:{d}" for d in dropped]
             # A short "don't know" to the question just asked is final, even
@@ -574,6 +634,20 @@ async def run_turn(
             ):
                 changed += _apply_raw_answer(fields, last_target, client_message or "")
                 overrides.append(f"decline_by_code:{last_target.value}")
+            # A short reply to the question just asked is its answer, even when
+            # the model skipped it («مستعجل» to the urgency question).
+            elif (
+                last_target is not None
+                and last_target is not IntakeField.FACTS
+                and not opening
+                and _status(fields, last_target) is FieldStatus.MISSING
+                and len((client_message or "").strip()) <= MAX_DIRECT_ANSWER_CHARS
+                and not (client_message or "").strip().endswith(("؟", "?"))
+            ):
+                by_code = _apply_raw_answer(fields, last_target, client_message or "")
+                if by_code:
+                    changed += by_code
+                    overrides.append(f"answer_by_code:{last_target.value}")
         elif last_target is not None and not opening:
             changed = _apply_raw_answer(fields, last_target, client_message or "")
 

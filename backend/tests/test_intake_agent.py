@@ -232,7 +232,7 @@ class TestGuardrails:
                 )
             ),
             start.state,
-            "...",
+            "عندي مشكلة في الإيجار",
         )
         assert out.complete is False
         assert out.source == "template"

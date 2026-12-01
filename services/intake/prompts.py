@@ -47,29 +47,36 @@ with two keys:
 1. "fields": every field the client's latest message gives new or corrected \
 information for, not only the field the app asked about. One message often \
 answers several fields: a description of what happened usually also names the \
-parties, when it happened and where. A short answer ("طنطا", "من أسبوع") \
-belongs to the field the app just asked about. Give the full updated value \
-(merge with the current value). Leave every other field null.
-   - Use ONLY what the client said. Never invent names, dates, amounts or places. \
+parties and when it happened. A short answer belongs to the field the app just \
+asked about. Leave every field the latest message says nothing new about null: \
+do not repeat values from the current fields.
+   - Use ONLY what the client said in the latest message. Never invent names, \
+dates, amounts or places, and never copy anything from the example below. \
 Never copy facts from the legal assistant's earlier answers.
-   - Write values in Arabic, close to the client's words.
-   - "key_dates": relative or approximate times are complete answers. Keep them \
-in the client's words: "من ٣ ايام" -> "منذ ٣ أيام", "امبارح" -> "أمس", \
-"الشهر اللي فات", "من سنتين". This holds even when the client adds that they \
-don't remember the exact date ("مش فاكر التاريخ بالظبط").
+   - If the client did not mention a field, it is null. Never write "لا يوجد", \
+"غير معروف" or similar for a field the client did not talk about.
+   - Write values in Arabic, close to the client's words. Only "niche" and \
+"urgency" use the English keys below.
+   - "key_dates": WHEN something happened. Relative times are complete \
+answers; keep them in the client's words: "من ٣ ايام" -> "منذ ٣ أيام", \
+"امبارح" -> "أمس", "الشهر اللي فات", "من سنتين", also when the client adds \
+"مش فاكر التاريخ بالظبط". A duration is NOT a date: in "اخدت اجازة اسبوع" or \
+"اشتغلت هناك سنتين" the time is how long, not when, so key_dates stays null.
    - "niche": the client never chooses this. As soon as you know what happened, \
 give the closest key from the niche list. Use "unsure" only if the facts do \
 not point to any niche.
-   - "urgency": exactly one of "urgent" (days), "soon" (weeks), "normal".
+   - "urgency": exactly one of "urgent" (days), "soon" (weeks), "normal" (no \
+hurry), only when the client says how urgent it is ("مستعجل" -> "urgent", \
+"مش مستعجل" -> "normal").
 2. "declined": a field key ONLY if the client clearly says they don't know or \
 won't share THAT field ("مش عارف", "مش متأكد", "مش عايز أقول"). Never decline a \
 field the client gave any information about.
 
-Example. Fields so far: all missing. Client: "صاحب الشغل رفدني من غير إنذار من \
-أسبوعين، أنا في طنطا ومش فاكر التاريخ بالظبط". Output:
+Example (the values come from this example only). Fields so far: all missing. \
+Client: "صاحب الشغل رفدني من غير إنذار من أسبوعين ومش فاكر التاريخ بالظبط". \
+Output:
 {{"fields": {{"facts": "فصلني صاحب العمل دون إنذار", "parties": "صاحب العمل \
-(صاحب الشغل)", "key_dates": "منذ أسبوعين", "city": "طنطا", "niche": "labor"}}, \
-"declined": []}}
+(صاحب الشغل)", "key_dates": "منذ أسبوعين", "niche": "labor"}}, "declined": []}}
 
 Niche list (key: label):
 {niches}

@@ -104,7 +104,7 @@ class TestRelativeDates:
 
     def test_prompt_teaches_relative_dates(self) -> None:
         prompt = build_system_prompt()
-        assert "relative or approximate times are complete answers" in prompt
+        assert "Relative times are complete answers" in prompt
         assert "من ٣ ايام" in prompt and "امبارح" in prompt
         assert "مش فاكر التاريخ بالظبط" in prompt
 
@@ -216,8 +216,8 @@ class TestPromptExtractsEveryField:
         assert "you do NOT write questions" in prompt
         assert '"question"' not in prompt and '"target_field"' not in prompt
         # The worked example fills several fields from one message.
-        example = prompt[prompt.index("Example.") : prompt.index("Niche list")]
-        for key in ("facts", "parties", "key_dates", "city", "niche"):
+        example = prompt[prompt.index("Example (") : prompt.index("Niche list")]
+        for key in ("facts", "parties", "key_dates", "niche"):
             assert f'"{key}"' in example
 
     def test_history_is_short(self) -> None:

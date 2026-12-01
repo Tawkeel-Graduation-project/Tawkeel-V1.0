@@ -30,7 +30,7 @@ from services.rag.citations import (
     language_problem,
     make_source_validator,
 )
-from services.rag.fast import stream_answer
+from services.rag.fast import prompt_version, stream_answer
 from services.rag.prompts import build_messages
 from services.rag.retrieval import QueryEmbedder, Retriever
 from services.rag.schemas import (
@@ -354,7 +354,12 @@ async def answer_question(
         if cache is not None
         else []
     )
-    model = getattr(provider, "model_name", "")
+    # Saved answers belong to one model and one version of the rules: a rule
+    # change must not serve answers written under the old rules (1 Dec: the
+    # cache replayed answers from before the confidence and sentence fixes).
+    model = f"{getattr(provider, 'model_name', '')}|" + (
+        prompt_version(max_claims, source_chars) if cache is not None else ""
+    )
     if cache is not None and source_ids:
         try:
             cached = cache.lookup(text, embedding, source_ids, model)

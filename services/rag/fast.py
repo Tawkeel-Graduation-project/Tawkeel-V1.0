@@ -19,6 +19,7 @@ path is used only when the chat asks for it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -233,6 +234,17 @@ def chat_prompt_start(max_claims: int | None) -> list[LLMMessage]:
         build_messages("تهيئة", SourceContext()), max_claims, allow_clarification=True
     )
     return _with_schema_instructions(messages, LegalAnswer)
+
+
+def prompt_version(max_claims: int | None, source_chars: int | None) -> str:
+    """Short fingerprint of everything that shapes an answer besides the sources.
+
+    The prompt start (rules, chat rules, JSON schema) and the article length the
+    model reads. Saved answers are reused only under the same fingerprint, so
+    changing a rule never serves answers written under the old one.
+    """
+    text = chat_prompt_start(max_claims)[0].content + f"|chars={source_chars}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
 class ClaimStreamParser:

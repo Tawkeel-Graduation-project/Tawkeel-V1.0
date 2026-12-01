@@ -356,7 +356,7 @@ class TestChainWithCache:
         first = await self._ask(provider, cache, max_claims=4)
         assert first.ok and len(cache) == 1
         seen: list[GroundedClaim] = []
-        second = await self._ask(provider, cache, on_claim=seen.append)
+        second = await self._ask(provider, cache, max_claims=4, on_claim=seen.append)
         assert second.ok and second.attempts == 0
         assert len(provider.recorded_calls) == 1  # the model was not asked again
         assert [c.text for c in seen] == ["مهلة الإخطار شهران."]
@@ -530,3 +530,32 @@ def test_prompt_start_matches_a_real_question() -> None:
         LegalAnswer,
     )
     assert chat_prompt_start(3)[0].content == real[0].content
+
+
+@pytest.mark.anyio
+async def test_cached_answers_from_older_rules_are_not_reused(monkeypatch) -> None:
+    """1 Dec: answers saved before a rule change were replayed after it."""
+    import services.rag.chain as chain_module
+
+    cache = AnswerCache()
+    first = MockLLMProvider(
+        response_sequence=[answer_json(("مهلة الإخطار شهران.", ["S1"]))]
+    )
+    ask = TestChainWithCache()._ask
+    assert (await ask(first, cache, max_claims=3)).attempts == 1
+    assert (await ask(first, cache, max_claims=3)).attempts == 0  # same rules: hit
+
+    monkeypatch.setattr(chain_module, "prompt_version", lambda *a: "new-rules")
+    second = MockLLMProvider(
+        response_sequence=[answer_json(("مهلة الإخطار شهران كاملين.", ["S1"]))]
+    )
+    outcome = await ask(second, cache, max_claims=3)
+    assert outcome.attempts == 1 and len(second.recorded_calls) == 1
+
+
+def test_prompt_version_changes_with_the_rules() -> None:
+    from services.rag.fast import prompt_version
+
+    assert prompt_version(3, 1000) == prompt_version(3, 1000)
+    assert prompt_version(3, 1000) != prompt_version(4, 1000)
+    assert prompt_version(3, 1000) != prompt_version(3, 600)

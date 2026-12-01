@@ -68,6 +68,9 @@ not point to any niche.
    - "urgency": exactly one of "urgent" (days), "soon" (weeks), "normal" (no \
 hurry), only when the client says how urgent it is ("مستعجل" -> "urgent", \
 "مش مستعجل" -> "normal").
+   - Put each piece of information in its own field: how urgent it is \
+("عاجل خلال أيام") goes to "urgency", never to "preferred_times"; money or a \
+budget goes to "budget", never to "documents"; "documents" lists papers only.
 2. "declined": a field key ONLY if the client clearly says they don't know or \
 won't share THAT field ("مش عارف", "مش متأكد", "مش عايز أقول"). Never decline a \
 field the client gave any information about.

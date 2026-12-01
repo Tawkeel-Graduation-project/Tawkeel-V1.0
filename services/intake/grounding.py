@@ -165,3 +165,47 @@ def grounded(field: IntakeField, value: str, said: list[str]) -> bool:
     if _DIGITS.search(normalize_for_match(value)):
         return True  # every number in it is the client's ("٥٠٠٠" -> "5000 جنيه")
     return _shares_a_word(value, text)
+
+
+# --- right words, wrong field (1 Dec, second manual test) ---------------------
+#
+# One long message ("… معي عقد العمل وخطاب إنهاء الخدمة، والميزانية 500 جنيه
+# والأمر عاجل خلال أيام") was split by the model into the wrong fields: the
+# budget ended up inside the documents, and "عاجل خلال أيام" became the meeting
+# times while urgency stayed empty. Every word was the client's, so
+# ``grounded`` let it through; these checks are about which field it is.
+
+# The client says how urgent it is (not a duration from the story).
+STATED_URGENCY = re.compile(
+    r"(مش مستعجل|غير مستعجل|مش عاجل|غير عاجل|مش ضروري|براحت|مستعجل|عاجل|ضروري|"
+    r"حالا|حالًا|فورا|فورًا)"
+)
+_MONEY = re.compile(r"(ميزاني|جنيه|جنية|أتعاب|اتعاب|فلوس المحامي|\bج\.?م\b)")
+# Split a list on commas and on "و" before "ال" ("…، والميزانية 500 جنيه");
+# not on every و, which would cut words such as "ورقة".
+_PART_SPLIT = re.compile(r"\s*(?:[,،؛;]|\s+و(?=ال))\s*")
+# Words that make a value a time to meet ("السبت بعد الظهر", "أي يوم الساعة 5").
+_MEETING_WORDS = re.compile(
+    r"(السبت|الاحد|الأحد|الاثنين|الإثنين|التلات|الثلاثاء|الاربع|الأربعاء|الخميس|"
+    r"الجمعة|الجمعه|صباح|الصبح|مساء|بالليل|الظهر|العصر|الساعة|الساعه|أي وقت|"
+    r"اي وقت|أي يوم|اي يوم|ويك ?اند|إجازة|اجازة)"
+)
+
+
+def keep_in_field(field: IntakeField, value: str) -> str | None:
+    """``value`` without parts that belong to another field, or None to drop it.
+
+    - documents: parts about money or the budget are removed;
+    - preferred times: a statement of urgency ("عاجل خلال أيام") is not a time
+      to meet, unless it also names a day or time.
+    """
+    if field is IntakeField.DOCUMENTS:
+        parts = [p for p in _PART_SPLIT.split(value) if p.strip()]
+        kept = [p for p in parts if not _MONEY.search(normalize_for_match(p) + " " + p)]
+        if len(kept) == len(parts):
+            return value
+        return "، ".join(p.strip() for p in kept) or None
+    if field is IntakeField.PREFERRED_TIMES:
+        if STATED_URGENCY.search(value) and not _MEETING_WORDS.search(value):
+            return None
+    return value

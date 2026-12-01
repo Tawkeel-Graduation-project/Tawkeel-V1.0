@@ -175,3 +175,81 @@ def test_prompt_example_has_no_city_to_copy_and_teaches_durations() -> None:
     assert "طنطا" not in prompt
     assert "اخدت اجازة اسبوع" in prompt
     assert 'Never write "لا يوجد"' in prompt
+
+
+# --- right words, wrong field (second manual test, 1 Dec) ---------------------
+
+LONG_MESSAGE = (
+    "فصلني صاحب العمل (شركة النور للتجارة) دون إنذار بعد أربع سنوات في القاهرة "
+    "يوم 15 نوفمبر ولم أستلم مستحقاتي. أريد تعويض الفصل التعسفي ومستحقات نهاية "
+    "الخدمة. معي عقد العمل وخطاب إنهاء الخدمة، والميزانية 500 جنيه والأمر عاجل "
+    "خلال أيام."
+)
+# What the model returned for it (workflow state of that intake).
+MISPLACED = {
+    "facts": "فصلني صاحب العمل (شركة النور للتجارة) دون إنذار بعد أربع سنوات",
+    "parties": "صاحب العمل (شركة النور للتجارة)",
+    "key_dates": "15 نوفمبر",
+    "city": "القاهرة",
+    "budget": "500 جنيه",
+    "documents": "عقد العمل, خطاب إنهاء الخدمة, الميزانية 500 جنيه",
+    "preferred_times": "عاجل خلال أيام",
+}
+
+
+@pytest.mark.anyio
+async def test_each_piece_lands_in_its_own_field() -> None:
+    out = await run_turn(model(**MISPLACED), asked(F.KEY_DATES), LONG_MESSAGE)
+    fields = out.state["fields"]
+    assert fields["documents"]["value"] == "عقد العمل، خطاب إنهاء الخدمة"
+    assert fields["budget"]["value"] == "500 جنيه"
+    assert fields["preferred_times"]["status"] == "missing"
+    assert fields["urgency"] == {"status": "provided", "value": "urgent"}
+    assert "wrong_field:preferred_times" in " ".join(out.overrides)
+    assert "urgency_from_words" in out.overrides
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "kept"),
+    [
+        (F.DOCUMENTS, "عقد العمل وخطاب الفصل", "عقد العمل وخطاب الفصل"),
+        (F.DOCUMENTS, "الميزانية 500 جنيه", None),
+        (
+            F.DOCUMENTS,
+            "عقد العمل وورقة الفصل والميزانية 500 جنيه",
+            "عقد العمل وورقة الفصل",
+        ),
+        (F.PREFERRED_TIMES, "عاجل خلال أيام", None),
+        (F.PREFERRED_TIMES, "السبت الصبح، الموضوع عاجل", "السبت الصبح، الموضوع عاجل"),
+        (F.PREFERRED_TIMES, "أي يوم بعد الساعة 5", "أي يوم بعد الساعة 5"),
+        (F.CITY, "القاهرة", "القاهرة"),
+    ],
+)
+def test_keep_in_field(field, value, kept) -> None:
+    from services.intake.grounding import keep_in_field
+
+    assert keep_in_field(field, value) == kept
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("الموضوع مش مستعجل خالص، فصلوني الشهر اللي فات", "normal"),
+        ("اترفدت امبارح والموضوع مستعجل جدا", "urgent"),
+    ],
+)
+async def test_stated_urgency_in_a_long_message(message, expected) -> None:
+    out = await run_turn(model(), asked(F.FACTS), message)
+    assert out.state["fields"]["urgency"]["value"] == expected
+
+
+@pytest.mark.anyio
+async def test_a_duration_in_the_story_is_not_urgency() -> None:
+    out = await run_turn(model(), asked(F.FACTS), STORY)
+    assert out.state["fields"]["urgency"]["status"] == "missing"
+
+
+def test_prompt_says_which_field_each_piece_goes_to() -> None:
+    prompt = build_system_prompt()
+    assert 'never to "preferred_times"' in prompt and 'never to "documents"' in prompt

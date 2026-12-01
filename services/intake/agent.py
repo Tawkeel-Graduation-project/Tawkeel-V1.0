@@ -51,7 +51,7 @@ from services.intake.fields import (
     IntakeField,
     Urgency,
 )
-from services.intake.grounding import grounded
+from services.intake.grounding import STATED_URGENCY, grounded, keep_in_field
 from services.intake.niches import NICHE_LABELS, Niche, parse_niche
 from services.intake.prompts import build_messages
 from services.llm.provider import BaseLLMProvider
@@ -434,6 +434,14 @@ def _apply_proposal(
             if not ok:
                 dropped.append(f"ungrounded:{f.value}")
                 continue
+            # The client's words, but meant for another field.
+            in_field = keep_in_field(f, value)
+            if in_field is None:
+                dropped.append(f"wrong_field:{f.value}")
+                continue
+            if in_field != value:
+                dropped.append(f"trimmed:{f.value}")
+                value = in_field
         if f is IntakeField.NICHE and value == Niche.UNSURE.value:
             # Unclear niche stays missing so the client is shown the list,
             # unless they were already asked to choose.
@@ -650,6 +658,26 @@ async def run_turn(
                     overrides.append(f"answer_by_code:{last_target.value}")
         elif last_target is not None and not opening:
             changed = _apply_raw_answer(fields, last_target, client_message or "")
+
+    # The client said how urgent it is inside a longer message ("والأمر عاجل
+    # خلال أيام") but the model left urgency empty or put it elsewhere: read
+    # it from the client's own words. Durations in the story don't count.
+    # Not on the opening turn: chat questions ("لازم يدفعلي فوراً؟") are not
+    # the client saying how urgent their case is.
+    if (
+        not client_done
+        and not opening
+        and _status(fields, IntakeField.URGENCY) is FieldStatus.MISSING
+        and source_text.strip()
+    ):
+        stated = STATED_URGENCY.search(source_text)
+        if stated:
+            # Parse the stated phrase and what follows it ("عاجل خلال أيام").
+            urgency = _parse_urgency(source_text[stated.start() : stated.end() + 30])
+            if urgency is not None:
+                _set(fields, IntakeField.URGENCY, FieldStatus.PROVIDED, urgency.value)
+                changed.append(IntakeField.URGENCY.value)
+                overrides.append("urgency_from_words")
 
     # No niche from the model: try clear everyday words before asking the
     # client to pick from the list (SCRUM-455).

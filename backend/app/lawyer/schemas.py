@@ -53,7 +53,14 @@ class DeclineRequestBody(BaseModel):
 
 
 class LawyerCaseResponse(BaseModel):
-    """Lawyer representation of an assigned case."""
+    """Lawyer representation of an assigned case.
+
+    ``client_name`` / ``client_email`` (SCRUM-360): a case exists only after
+    the lawyer accepted the request, and the lawyer then needs to reach the
+    client. The client is told before sending a request that the lawyer sees
+    their name and email once the request is accepted. Never added to
+    ``LawyerRequestResponse`` (before acceptance).
+    """
 
     id: uuid.UUID
     request_id: uuid.UUID
@@ -63,6 +70,8 @@ class LawyerCaseResponse(BaseModel):
     notes: str | None
     created_at: UTCDateTime
     updated_at: UTCDateTime
+    client_name: str | None = None
+    client_email: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

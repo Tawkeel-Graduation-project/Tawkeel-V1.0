@@ -265,7 +265,7 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
             <p className="text-sm text-muted">
               {selected
-                ? `سيُرسل ملخصك الموافق عليه إلى ${selected.fullName} فقط.`
+                ? `سيُرسل ملخصك الموافق عليه إلى ${selected.fullName} فقط. إذا قبل طلبك، سيرى اسمك وبريدك الإلكتروني ليتواصل معك.`
                 : "اختر محامياً من القائمة أولاً."}
             </p>
             <Button

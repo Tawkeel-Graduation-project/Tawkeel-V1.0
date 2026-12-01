@@ -129,7 +129,7 @@ function emptyFields(): Record<IntakeFieldKey, IntakeFieldValue> {
 }
 
 /** The backend snapshot (snake_case, possibly from before SCRUM-338). */
-function fromSnapshot(raw: Record<string, unknown> | null): ApprovedSummary | null {
+export function fromSnapshot(raw: Record<string, unknown> | null): ApprovedSummary | null {
   if (!raw || typeof raw !== "object") return null;
   const fields = emptyFields();
   const rawFields = (raw.fields ?? {}) as Record<string, IntakeFieldValue | undefined>;

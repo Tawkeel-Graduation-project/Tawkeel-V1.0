@@ -290,7 +290,7 @@ export function RequestResponsePanel({
   );
 }
 
-/** After accepting: what happened, and the way to the case (SCRUM-359/360). */
+/** After accepting: what happened, and the way to the case page (SCRUM-360). */
 export function AcceptedPanel({ request }: { request: LawyerRequest }) {
   if (request.status !== "accepted") return null;
   return (
@@ -301,8 +301,7 @@ export function AcceptedPanel({ request }: { request: LawyerRequest }) {
           قبلت هذا الطلب، وفُتح ملف قضية لهذا العميل.
         </p>
         {request.caseId ? (
-          // The case page comes with SCRUM-360; until then this opens the case list.
-          <ButtonLink href="/lawyer/cases" size="sm" icon={<Briefcase aria-hidden className="size-4" />}>
+          <ButtonLink href={`/lawyer/cases/${encodeURIComponent(request.caseId)}`} size="sm" icon={<Briefcase aria-hidden className="size-4" />}>
             فتح القضية
           </ButtonLink>
         ) : null}

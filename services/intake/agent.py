@@ -53,6 +53,7 @@ from services.intake.fields import (
 )
 from services.intake.grounding import STATED_URGENCY, grounded, keep_in_field
 from services.intake.niches import NICHE_LABELS, Niche, parse_niche
+from services.intake.places import city_from_words
 from services.intake.prompts import build_messages
 from services.llm.provider import BaseLLMProvider
 from services.llm.structured import generate_structured
@@ -688,6 +689,15 @@ async def run_turn(
             _set(fields, IntakeField.NICHE, FieldStatus.PROVIDED, guessed.value)
             changed.append(IntakeField.NICHE.value)
             overrides.append("niche_from_keywords")
+
+    # No city from the model, though the client named one ("… في القاهرة …"):
+    # read it from their words so they are not asked again (2 Dec test).
+    if _status(fields, IntakeField.CITY) is FieldStatus.MISSING:
+        city = city_from_words([*(opening_context or []), *_client_turns(new)])
+        if city is not None:
+            _set(fields, IntakeField.CITY, FieldStatus.PROVIDED, city)
+            changed.append(IntakeField.CITY.value)
+            overrides.append("city_from_words")
     if client_done:
         overrides.append("client_finished")
 

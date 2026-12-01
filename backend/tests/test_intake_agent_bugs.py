@@ -238,3 +238,79 @@ def test_questions_use_everyday_words_not_legal_jargon() -> None:
         for word in jargon:
             assert word not in text, (word, text)
     assert F.NICHE not in TEMPLATE_QUESTIONS
+
+
+# --- city the client named, missed by the model (2 Dec manual test) ----------
+
+LONG_MESSAGE = (
+    "فصلني صاحب العمل (شركة النور للتجارة) دون إنذار بعد أربع سنوات في القاهرة "
+    "يوم 15 نوفمبر ولم أستلم مستحقاتي. معي عقد العمل وخطاب إنهاء الخدمة، "
+    "والميزانية 500 جنيه للاستشارة والأمر عاجل خلال أيام."
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (LONG_MESSAGE, "القاهرة"),
+        ("ساكن بالجيزة وشغال في القاهرة", "الجيزة"),  # the first one named
+        ("في اسكندرية", "الإسكندرية"),
+        ("الشركة في 6 أكتوبر", "6 أكتوبر"),
+        ("والمصنع في المنصورة", "المنصورة"),
+        ("بني سويف", "بني سويف"),
+        ("اتفصلت في أكتوبر", None),  # a month, not the city
+        ("شغال في هيئة قناة السويس", None),  # the canal, not the city
+        ("المنيل", None),
+        ("مش عارف", None),
+    ],
+)
+def test_city_from_words(text, expected) -> None:
+    from services.intake.places import city_from_words
+
+    assert city_from_words([text]) == expected
+
+
+@pytest.mark.anyio
+class TestCityFallback:
+    async def test_model_skips_the_city_the_client_named(self) -> None:
+        # The recorded run: six fields filled, no city, then the city question.
+        model = MockLLMProvider(
+            response_sequence=[
+                prop(
+                    facts="فصلني صاحب العمل دون إنذار في القاهرة يوم 15 نوفمبر",
+                    parties="صاحب العمل (شركة النور للتجارة)",
+                    key_dates="15 نوفمبر",
+                    budget="500 جنيه",
+                )
+            ]
+        )
+        state = asked(F.KEY_DATES, facts="x", niche="labor")
+        out = await run_turn(model, state, LONG_MESSAGE)
+        assert out.state["fields"]["city"] == {
+            "status": "provided",
+            "value": "القاهرة",
+        }
+        assert "city_from_words" in out.overrides
+        assert out.target_field != "city"
+
+    async def test_model_city_wins(self) -> None:
+        model = MockLLMProvider(response_sequence=[prop(city="مدينة نصر")])
+        state = asked(F.CITY, facts="x", niche="labor")
+        out = await run_turn(model, state, "مدينة نصر في القاهرة")
+        assert out.state["fields"]["city"]["value"] == "مدينة نصر"
+        assert "city_from_words" not in out.overrides
+
+    async def test_city_said_earlier_is_kept_when_the_client_finishes(self) -> None:
+        state = asked(F.CITY, facts="x", niche="labor")
+        state["turns"].insert(
+            0, {"role": "client", "content": LONG_MESSAGE, "field": None}
+        )
+        out = await run_turn(MockLLMProvider(), state, "ليس لدي ما أضيفه.")
+        assert out.state["fields"]["city"]["value"] == "القاهرة"
+
+    async def test_declined_city_is_not_overridden(self) -> None:
+        state = asked(F.BUDGET, facts="x", niche="labor")
+        state["fields"]["city"] = {"status": "not_provided", "value": None}
+        model = MockLLMProvider(response_sequence=[prop()])
+        out = await run_turn(model, state, "في القاهرة بس مش عارف الميزانية")
+        assert status(out.state, F.CITY) == "not_provided"

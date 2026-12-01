@@ -149,7 +149,7 @@ export function ChatMessageItem({
                   {claims.map((claim, idx) => (
                     <li key={idx} className="whitespace-pre-wrap">
                       <span className={claim.supported === false ? "text-foreground/80" : undefined}>
-                        {claim.text}
+                        <FormattedText text={claim.text} />
                       </span>
                       {claim.supported === false ? (
                         <span
@@ -171,13 +171,13 @@ export function ChatMessageItem({
                       key={idx}
                       className="border-s-2 border-primary bg-primary-soft/40 px-3 py-2 text-xs rounded-e-md text-foreground/90 font-medium"
                     >
-                      {paragraph.replace(/^>\s*/, "")}
+                      <FormattedText text={paragraph.replace(/^>\s*/, "")} />
                     </div>
                   );
                 }
                 return (
                   <p key={idx} className="whitespace-pre-wrap">
-                    {paragraph}
+                    <FormattedText text={paragraph} />
                   </p>
                 );
               })}
@@ -267,5 +267,25 @@ export function ChatMessageItem({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Answers may contain Markdown emphasis. Show **bold** as bold and drop any
+ * other "*" markers, so the client never sees raw asterisks.
+ */
+function FormattedText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+        part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+          <strong key={i} className="font-semibold">
+            {part.slice(2, -2)}
+          </strong>
+        ) : (
+          part.replace(/\*/g, "")
+        ),
+      )}
+    </>
   );
 }

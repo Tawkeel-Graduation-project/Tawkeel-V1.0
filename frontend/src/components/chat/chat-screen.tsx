@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowDown, Briefcase, RotateCcw, Scale, WifiOff } from "lucide-react";
 import type { ChatMessage, ChatStatus, Citation } from "@/lib/chat/types";
 import { streamLegalResponse } from "@/lib/chat/mock-stream";
+import { ChatApiError, askLegalAssistant, chatUsesBackend } from "@/lib/chat/api";
 import { useAuth } from "@/lib/auth/auth-context";
 import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
@@ -165,12 +166,58 @@ export function ChatScreen() {
         status: "streaming",
       };
 
-      setMessages((prev) => [...prev, userMessage, assistantMessage]);
+      // The real assistant answers in one piece, so only the typing indicator
+      // shows while waiting; the placeholder bubble is for practice-mode streaming.
+      setMessages((prev) =>
+        chatUsesBackend ? [...prev, userMessage] : [...prev, userMessage, assistantMessage],
+      );
       setStatus("loading");
 
       // Setup abort controller for streaming cancellation
       const controller = new AbortController();
       abortControllerRef.current = controller;
+
+      // Real legal assistant (SCRUM-462): one answer per request, saved in the
+      // client's conversation, which "Request a Lawyer" then reuses.
+      if (chatUsesBackend) {
+        try {
+          const { conversationId, fields } = await askLegalAssistant(
+            query,
+            intakeConversationId,
+            token,
+            controller.signal,
+          );
+          setIntakeConversationId(conversationId);
+          setMessages((prev) => [...prev, { ...assistantMessage, ...fields, createdAt: Date.now() }]);
+          setStatus("idle");
+        } catch (err) {
+          if ((err as Error)?.name === "AbortError") {
+            setStatus("idle");
+          } else {
+            const kind = err instanceof ChatApiError ? err.message : "general";
+            const msg =
+              kind === "network"
+                ? "تعذّر الاتصال بالمساعد القانوني. تحقّق من اتصالك ثم أعد المحاولة."
+                : kind === "unauthorized"
+                  ? "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى."
+                  : "حدث خطأ غير متوقع أثناء معالجة السؤال القانوني.";
+            setStatus("error");
+            setErrorText(msg);
+            setMessages((prev) => [
+              ...prev,
+              {
+                ...assistantMessage,
+                status: "error",
+                errorType: kind === "network" ? "network" : "general",
+                errorMessage: msg,
+              },
+            ]);
+          }
+        } finally {
+          abortControllerRef.current = null;
+        }
+        return;
+      }
 
       try {
         await streamLegalResponse(
@@ -243,7 +290,7 @@ export function ChatScreen() {
         }
       }
     },
-    [input, status, isOffline],
+    [input, status, isOffline, intakeConversationId, token],
   );
 
   function openRequestLawyer() {
@@ -368,7 +415,7 @@ export function ChatScreen() {
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="relative flex-1 overflow-y-auto px-1 py-2 space-y-4 rounded-xl"
+        className="relative flex-1 overflow-y-auto px-1 py-2 space-y-4 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
         tabIndex={0}
         aria-label="سجل المحادثة"
       >

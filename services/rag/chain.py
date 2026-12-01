@@ -334,12 +334,13 @@ async def answer_question(
 
     kept = _within_distance(results, max_distance)
     logger.info(
-        "RAG retrieval: retrieved=%d kept=%d best=%.4f scores=%s embed_ms=%d "
-        "retrieve_ms=%d",
+        "RAG retrieval: retrieved=%d kept=%d best=%.4f scores=%s articles=%s "
+        "embed_ms=%d retrieve_ms=%d",
         len(results),
         len(kept),
         best_score,
         ",".join(f"{1.0 - d:.3f}" for d in valid_distances),
+        ",".join(str(getattr(c, "article_number", None) or "-") for c, _d in kept),
         embed_ms,
         retrieve_ms,
     )

@@ -9,12 +9,16 @@ threshold between the two groups.
 Run from backend/ with Ollama and the database up:
 
     uv run python -m scripts.measure_retrieval
+    uv run python -m scripts.measure_retrieval "سؤال" "سؤال تاني"
+
+With questions on the command line, only those are measured (labelled "ask").
 """
 
 from __future__ import annotations
 
 import asyncio
 import statistics
+import sys
 
 from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
 from services.rag.retrieval import PgVectorRetriever
@@ -48,7 +52,7 @@ QUESTIONS: list[tuple[str, str]] = [
 ]
 
 
-async def measure() -> None:
+async def measure(questions: list[tuple[str, str]]) -> None:
     settings = get_settings()
     embedder = OllamaEmbedder(
         model=settings.embedding_model,
@@ -58,10 +62,10 @@ async def measure() -> None:
         timeout=settings.llm_timeout_seconds,
     )
     engine = create_engine(settings.sqlalchemy_database_url)
-    scores: dict[str, list[float]] = {"in": [], "out": []}
+    scores: dict[str, list[float]] = {"in": [], "out": [], "ask": []}
     with Session(engine) as db:
         retriever = PgVectorRetriever(db)
-        for label, question in QUESTIONS:
+        for label, question in questions:
             embedding = await embedder.embed_query(question)
             results = await retriever.retrieve(embedding, limit=settings.rag_chat_top_k)
             best = 1.0 - min(distance for _chunk, distance in results)
@@ -69,6 +73,9 @@ async def measure() -> None:
             scores[label].append(best)
             print(f"{label:<4} {best:.4f}  [{articles}]  {question}")
 
+    if not scores["in"] or not scores["out"]:
+        print(f"current RETRIEVAL_MIN_SCORE: {settings.retrieval_min_score}")
+        return
     lowest_in, highest_out = min(scores["in"]), max(scores["out"])
     print()
     print(f"in:  min {lowest_in:.4f}  median {statistics.median(scores['in']):.3f}")
@@ -87,7 +94,8 @@ async def measure() -> None:
 
 
 def main() -> None:
-    asyncio.run(measure())
+    asked = [("ask", q) for q in sys.argv[1:]]
+    asyncio.run(measure(asked or QUESTIONS))
 
 
 if __name__ == "__main__":

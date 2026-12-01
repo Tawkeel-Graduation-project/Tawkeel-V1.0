@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Briefcase, Check, UserPlus, UserRound } from "lucide-react";
 import { Alert, Button, PasswordField, TextField } from "@/components/ui";
@@ -33,6 +33,13 @@ export default function RegisterPage() {
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // The landing page links here with ?role=lawyer (or client) to preselect the account type.
+  useEffect(() => {
+    const preset = new URLSearchParams(window.location.search).get("role");
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (preset === "lawyer" || preset === "client") setRole(preset);
+  }, []);
 
   function validate(): Errors {
     const e: Errors = {};
@@ -123,8 +130,8 @@ export default function RegisterPage() {
                     selected
                       ? "border-primary bg-primary-soft/60"
                       : errors.role
-                        ? "border-danger hover:border-vivid/60"
-                        : "border-border hover:border-vivid/60 hover:bg-primary-soft/40",
+                        ? "border-danger hover:border-primary/40"
+                        : "border-border hover:border-primary/40 hover:bg-surface-muted",
                   )}
                 >
                   <input
@@ -140,8 +147,8 @@ export default function RegisterPage() {
                     className={cn(
                       "flex size-10 shrink-0 items-center justify-center rounded-xl transition",
                       selected
-                        ? "bg-linear-to-br from-vivid-2 to-vivid text-white"
-                        : "bg-primary-soft text-primary",
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-surface-muted text-muted",
                     )}
                   >
                     <Icon aria-hidden className="size-5" />

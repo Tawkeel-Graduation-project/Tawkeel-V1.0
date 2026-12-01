@@ -513,4 +513,20 @@ class TestConfidenceGate:
 def test_short_plain_sentences_rule() -> None:
     rule = with_chat_rules([LLMMessage.user("س")], 3)[0].content
     assert "3 ادعاءات على الأكثر" in rule
-    assert "لا تنسخ نص المادة" in rule and "no_source" in rule
+    assert "لا تقطع جملة المادة ولا تحذف شروطها" in rule and "no_source" in rule
+
+
+def test_prompt_start_matches_a_real_question() -> None:
+    """The warm-up must read exactly the system message real questions use."""
+    from services.llm.structured import _with_schema_instructions
+    from services.rag.fast import chat_prompt_start
+    from services.rag.prompts import build_messages
+    from services.rag.schemas import LegalAnswer
+
+    real = _with_schema_instructions(
+        with_chat_rules(
+            build_messages("سؤال حقيقي", SourceContext.from_chunks(SOURCES)), 3, True
+        ),
+        LegalAnswer,
+    )
+    assert chat_prompt_start(3)[0].content == real[0].content

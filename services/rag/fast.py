@@ -53,10 +53,11 @@ logger = logging.getLogger(__name__)
 
 ELLIPSIS = " … "
 MAX_CLAIMS_RULE = (
-    "11. اكتب {n} ادعاءات على الأكثر. كل ادعاء جملة واحدة قصيرة (حوالي ١٥ كلمة) "
-    "بكلماتك أنت وبلغة بسيطة يفهمها أي شخص، ولا تنسخ نص المادة. ابدأ بأهم "
-    "معلومة تجيب عن السؤال نفسه. إذا كانت المصادر عن موضوع قريب لكنها لا تجيب "
-    'عن السؤال نفسه، فاجعل status بقيمة "no_source".'
+    "11. اكتب {n} ادعاءات على الأكثر. كل ادعاء جملة كاملة بلغة بسيطة يفهمها أي "
+    "شخص. لا تقطع جملة المادة ولا تحذف شروطها (إذا، إلا إذا، بشرط، في حالة): "
+    "الحكم من غير شرطه خطأ. ابدأ بأهم معلومة تجيب عن السؤال نفسه. إذا كانت "
+    "المصادر عن موضوع قريب لكنها لا تجيب عن السؤال نفسه، فاجعل status بقيمة "
+    '"no_source".'
 )
 # The chat allows one clarification at most (SCRUM-462): ask only when the
 # question can't be understood, and never again once the client has clarified.
@@ -219,6 +220,19 @@ def lenient_answer(raw: str) -> LegalAnswer | None:
     if status == AnswerStatus.NO_SOURCE.value:
         return LegalAnswer(status=AnswerStatus.NO_SOURCE)
     return None
+
+
+def chat_prompt_start(max_claims: int | None) -> list[LLMMessage]:
+    """Messages starting exactly like every new chat question's prompt.
+
+    The system message (rules, chat rules and JSON schema) is the same for
+    every new question; the model server keeps what it has read of it, so
+    reading it once at startup saves that time on the first real question.
+    """
+    messages = with_chat_rules(
+        build_messages("تهيئة", SourceContext()), max_claims, allow_clarification=True
+    )
+    return _with_schema_instructions(messages, LegalAnswer)
 
 
 class ClaimStreamParser:

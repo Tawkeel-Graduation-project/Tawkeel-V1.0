@@ -143,6 +143,7 @@ class TestWarmup:
             embedding_api_base=None,
             embedding_model="snowflake-arctic-embed2",
             llm_model="qwen2.5:3b",
+            rag_chat_max_claims=3,
         )
         base.update(overrides)
         return SimpleNamespace(**base)
@@ -175,6 +176,12 @@ class TestWarmup:
             if req.full_url.endswith("/api/embed"):
                 vec = [0.1] * EMBEDDING_DIMENSIONS
                 return Resp(json.dumps({"embeddings": [vec]}).encode())
+            if req.full_url.endswith("/chat/completions"):
+                return Resp(
+                    json.dumps(
+                        {"choices": [{"message": {"content": "{"}}], "model": "m"}
+                    ).encode()
+                )
             return Resp(b"{}")
 
         with patch("urllib.request.urlopen", urlopen):
@@ -184,8 +191,15 @@ class TestWarmup:
         assert urls == [
             "http://localhost:11434/api/embed",
             "http://localhost:11434/api/generate",
+            "http://localhost:11434/v1/chat/completions",
         ]
         assert calls[1][1] == {"model": "qwen2.5:3b", "prompt": "", "keep_alive": "1h"}
+        # The chat's fixed prompt start is read once, for a single token.
+        from services.rag.fast import chat_prompt_start
+
+        primed = calls[2][1]
+        assert primed["max_tokens"] == 1
+        assert primed["messages"][0]["content"] == (chat_prompt_start(3)[0].content)
 
     def test_failures_are_only_logged(self) -> None:
         def down(req, timeout):
@@ -195,3 +209,22 @@ class TestWarmup:
             thread = warmup.start_warmup(self.settings())
             thread.join(timeout=5)
         assert not thread.is_alive()
+
+
+def test_app_log_lines_are_shown() -> None:
+    import logging
+
+    from app.core.logging import configure_logging
+
+    configure_logging("INFO")
+    configure_logging("INFO")  # reload: no duplicate handler
+    for name in ("app", "services"):
+        logger = logging.getLogger(name)
+        ours = [h for h in logger.handlers if getattr(h, "_tawkeel", False)]
+        assert len(ours) == 1 and logger.isEnabledFor(logging.INFO)
+    record = logging.LogRecord(
+        "services.rag.fast", logging.INFO, "", 0, "RAG answer: llm_ms=1234", (), None
+    )
+    assert "services.rag.fast: RAG answer: llm_ms=1234" in ours[0].format(record)
+    configure_logging("replace_with_log_level")  # bad value falls back to INFO
+    assert logging.getLogger("services").level == logging.INFO

@@ -965,6 +965,35 @@ function mockAnswer(field: IntakeFieldKey, text: string): IntakeFieldValue {
 
 
 /**
+ * Practice mode only (SCRUM-348): the demo lawyer answers a request sent from
+ * this browser. Returns the updated request, or null if it isn't found or was
+ * already answered.
+ */
+export function mockAnswerSentRequest(
+  requestId: string,
+  decision: "accepted" | "declined",
+  declineReason: string | null,
+): SentRequest | null {
+  if (API_URL) return null;
+  const intakes = readAll();
+  for (const intake of intakes) {
+    const current = intake.request;
+    if (current?.id !== requestId) continue;
+    if (current.status !== "sent" && current.status !== "pending") return null;
+    const answered: SentRequest = {
+      ...current,
+      status: decision,
+      respondedAt: new Date().toISOString(),
+      declineReason: decision === "declined" ? declineReason : null,
+    };
+    intake.request = answered;
+    writeAll(intakes);
+    return answered;
+  }
+  return null;
+}
+
+/**
  * Practice mode only (SCRUM-357): every request sent from this browser with
  * the intake it came from, so the demo lawyer's inbox can show them. Empty
  * when a backend is configured.

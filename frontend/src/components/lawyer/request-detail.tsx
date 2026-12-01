@@ -10,6 +10,7 @@ import { Card, CardBody, ErrorState, PageHeader, PageSkeleton } from "@/componen
 import { RequestStatusBadge, formatRequestDate } from "@/components/requests/request-status-badge";
 import { ApprovedSummaryView } from "./approved-summary";
 import { LAWYER_STATUS_HINT, UrgentBadge } from "./request-meta";
+import { AcceptedPanel, RequestResponsePanel } from "./request-response";
 
 type LoadState =
   | { status: "loading" }
@@ -18,7 +19,8 @@ type LoadState =
 
 /**
  * SCRUM-357: one request sent to this lawyer: its status and the summary the
- * client approved. Accept/decline (SCRUM-348) is added on this page.
+ * client approved. SCRUM-348: the lawyer accepts or declines it here, after
+ * reading the summary (never from the inbox).
  */
 export function LawyerRequestDetail({ id }: { id: string }) {
   const { token } = useAuth();
@@ -75,6 +77,8 @@ export function LawyerRequestDetail({ id }: { id: string }) {
         }
       />
 
+      <AcceptedPanel request={request} />
+
       <Card className="mb-4">
         <CardBody className="space-y-2">
           <p className="text-sm text-foreground">{LAWYER_STATUS_HINT[request.status]}</p>
@@ -92,6 +96,15 @@ export function LawyerRequestDetail({ id }: { id: string }) {
       </Card>
 
       <ApprovedSummaryView summary={request.summary} />
+
+      {/* The answer comes after the summary, so it is read first (SCRUM-348). */}
+      <div className="mt-4">
+        <RequestResponsePanel
+          request={request}
+          onAnswered={(updated) => setState({ status: "success", request: updated })}
+          onStale={() => void load()}
+        />
+      </div>
     </div>
   );
 }

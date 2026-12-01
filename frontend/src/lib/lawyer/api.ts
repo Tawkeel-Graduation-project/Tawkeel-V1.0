@@ -7,6 +7,9 @@
  *     404 -> the signed-in user has no lawyer profile
  *   GET {API}/lawyer/requests/{id}             -> one request
  *     403 / 404 -> not this lawyer's / doesn't exist (shown the same way)
+ *   POST {API}/lawyer/requests/{id}/accept     -> the request, with case_id
+ *   POST {API}/lawyer/requests/{id}/decline    { reason? } -> the request
+ *     409 -> already answered (accepted, declined, expired or cancelled)
  *
  * A lawyer only ever receives the summary snapshot the client approved:
  * never the intake chat, edit history or validation flags.
@@ -18,6 +21,7 @@
 import type { IntakeFieldKey } from "@/lib/intake/fields";
 import { ALL_FIELDS } from "@/lib/intake/fields";
 import {
+  mockAnswerSentRequest,
   mockSentRequests,
   type CitedArticle,
   type Intake,
@@ -26,7 +30,13 @@ import {
 } from "@/lib/intake/api";
 import { toRequestStatus, type RequestStatus } from "@/lib/requests/status";
 
-export type LawyerErrorCode = "unauthorized" | "no_profile" | "not_found" | "network" | "unknown";
+export type LawyerErrorCode =
+  | "unauthorized"
+  | "no_profile"
+  | "not_found"
+  | "already_answered"
+  | "network"
+  | "unknown";
 
 export class LawyerApiError extends Error {
   constructor(public code: LawyerErrorCode) {
@@ -38,6 +48,7 @@ export const lawyerErrorCopy: Record<LawyerErrorCode, string> = {
   unauthorized: "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى.",
   no_profile: "لا يوجد ملف محامٍ مرتبط بحسابك بعد، لذلك لا يمكن عرض الطلبات.",
   not_found: "لم يتم العثور على هذا الطلب، أو أنه ليس موجهاً إليك.",
+  already_answered: "تم الرد على هذا الطلب بالفعل، أو لم يعد متاحاً. حدّث الصفحة لرؤية حالته الآن.",
   network: "تعذّر الاتصال بالخادم. تحقّق من اتصالك بالإنترنت ثم أعد المحاولة.",
   unknown: "حدث خطأ غير متوقع. يرجى المحاولة مرة أخرى.",
 };
@@ -75,6 +86,20 @@ export function listLawyerRequests(token: string | null, status: InboxFilter = n
 
 export function getLawyerRequest(id: string, token: string | null): Promise<LawyerRequest> {
   return API_URL ? real.get(id, token) : mock.get(id);
+}
+
+/** Longest decline reason the backend accepts (DECLINE_REASON_MAX_LENGTH). */
+export const DECLINE_REASON_MAX_LENGTH = 500;
+
+/** Accept a request (SCRUM-348): the backend opens the case (SCRUM-359). */
+export function acceptLawyerRequest(id: string, token: string | null): Promise<LawyerRequest> {
+  return API_URL ? real.answer(id, "accept", null, token) : mock.answer(id, "accepted", null);
+}
+
+/** Decline a request (SCRUM-348); the optional reason is shown to the client. */
+export function declineLawyerRequest(id: string, reason: string | null, token: string | null): Promise<LawyerRequest> {
+  const cleaned = reason?.trim().slice(0, DECLINE_REASON_MAX_LENGTH) || null;
+  return API_URL ? real.answer(id, "decline", cleaned, token) : mock.answer(id, "declined", cleaned);
 }
 
 /** Field value for display: null when not provided. */
@@ -138,11 +163,18 @@ function fromResponse(data: RequestResponse): LawyerRequest {
   };
 }
 
-async function callJson(path: string, token: string | null, errors: Record<number, LawyerErrorCode>) {
+async function callJson(
+  path: string,
+  token: string | null,
+  errors: Record<number, LawyerErrorCode>,
+  init: { method?: "GET" | "POST"; body?: unknown } = {},
+) {
   let res: Response;
   try {
     res = await fetch(API_URL + path, {
+      method: init.method ?? "GET",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
   } catch {
     throw new LawyerApiError("network");
@@ -169,6 +201,15 @@ const real = {
     })) as RequestResponse;
     return fromResponse(data);
   },
+  async answer(id: string, action: "accept" | "decline", reason: string | null, token: string | null) {
+    const data = (await callJson(
+      `/lawyer/requests/${encodeURIComponent(id)}/${action}`,
+      token,
+      { 401: "unauthorized", 403: "not_found", 404: "not_found", 409: "already_answered" },
+      { method: "POST", body: action === "decline" ? { reason } : undefined },
+    )) as RequestResponse;
+    return fromResponse(data);
+  },
 };
 
 // --- practice mode -------------------------------------------------------------
@@ -183,7 +224,8 @@ function mockRequest(intake: Intake, request: SentRequest): LawyerRequest {
     createdAt: request.createdAt,
     respondedAt: request.respondedAt,
     declineReason: request.declineReason,
-    caseId: null,
+    // Practice mode has no cases; the "open case" button goes to the case list.
+    caseId: request.status === "accepted" ? `practice-${request.id}` : null,
     summary: {
       fields: { ...emptyFields(), ...intake.fields },
       overview: intake.caseSummary?.overview ?? null,
@@ -206,5 +248,13 @@ const mock = {
     const found = mockSentRequests().find(({ request }) => request.id === id);
     if (!found) throw new LawyerApiError("not_found");
     return mockRequest(found.intake, found.request);
+  },
+  async answer(id: string, decision: "accepted" | "declined", reason: string | null) {
+    await delay();
+    const found = mockSentRequests().find(({ request }) => request.id === id);
+    if (!found) throw new LawyerApiError("not_found");
+    const answered = mockAnswerSentRequest(id, decision, reason);
+    if (!answered) throw new LawyerApiError("already_answered");
+    return mockRequest(found.intake, answered);
   },
 };

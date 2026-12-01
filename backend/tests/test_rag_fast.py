@@ -463,3 +463,54 @@ class TestClarifications:
             "س", SOURCES, provider=MockLLMProvider(response_sequence=[raw])
         )
         assert outcome.answer.clarification_question == "تقصد المرتب الشهري؟"
+
+
+# --- retrieval confidence uses similarity, not distance ---------------------------
+
+
+class DistanceRetriever:
+    """Returns cosine distances, like PgVectorRetriever."""
+
+    def __init__(self, *distances: float) -> None:
+        self.distances = distances
+
+    async def retrieve(self, embedding, *, limit):
+        return [
+            (chunk, d) for (chunk, _), d in zip(SOURCES, self.distances, strict=False)
+        ]
+
+
+@pytest.mark.anyio
+class TestConfidenceGate:
+    async def _ask(self, *distances: float):
+        provider = MockLLMProvider(
+            response_sequence=[answer_json(("مهلة الإخطار شهران.", ["S1"]))]
+        )
+        outcome = await answer_question(
+            "ما مهلة الإخطار؟",
+            embedder=Embedder(),
+            retriever=DistanceRetriever(*distances),
+            provider=provider,
+            top_k=2,
+            min_score=0.5,
+        )
+        return outcome, provider
+
+    async def test_close_article_is_answered(self) -> None:
+        # Closest distance 0.2 = confidence 0.8, even though the second is far.
+        outcome, provider = await self._ask(0.2, 0.9)
+        assert outcome.answer.status == AnswerStatus.ANSWERED
+        assert len(provider.recorded_calls) == 1
+
+    async def test_only_far_articles_is_no_source_without_the_model(self) -> None:
+        # Distances 0.7 and 0.8 = confidence 0.3 and 0.2: the old gate took the
+        # largest distance (0.8) as the confidence and answered.
+        outcome, provider = await self._ask(0.7, 0.8)
+        assert outcome.answer.status == AnswerStatus.NO_SOURCE
+        assert provider.recorded_calls == []
+
+
+def test_short_plain_sentences_rule() -> None:
+    rule = with_chat_rules([LLMMessage.user("س")], 3)[0].content
+    assert "3 ادعاءات على الأكثر" in rule
+    assert "لا تنسخ نص المادة" in rule and "no_source" in rule

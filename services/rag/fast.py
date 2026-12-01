@@ -53,8 +53,10 @@ logger = logging.getLogger(__name__)
 
 ELLIPSIS = " … "
 MAX_CLAIMS_RULE = (
-    "11. اكتب {n} ادعاءات على الأكثر، وكل ادعاء جملة واحدة قصيرة وبسيطة "
-    "يفهمها أي شخص. ابدأ بأهم معلومة تجيب عن السؤال."
+    "11. اكتب {n} ادعاءات على الأكثر. كل ادعاء جملة واحدة قصيرة (حوالي ١٥ كلمة) "
+    "بكلماتك أنت وبلغة بسيطة يفهمها أي شخص، ولا تنسخ نص المادة. ابدأ بأهم "
+    "معلومة تجيب عن السؤال نفسه. إذا كانت المصادر عن موضوع قريب لكنها لا تجيب "
+    'عن السؤال نفسه، فاجعل status بقيمة "no_source".'
 )
 # The chat allows one clarification at most (SCRUM-462): ask only when the
 # question can't be understood, and never again once the client has clarified.

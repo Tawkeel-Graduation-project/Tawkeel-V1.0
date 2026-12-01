@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     # article), and writes at most rag_chat_max_claims short sentences; the
     # model is stopped once they are written. rag_top_k stays for evaluation.
     rag_chat_top_k: int = Field(default=3, ge=1, le=8)
-    rag_chat_max_claims: int = Field(default=4, ge=1, le=10)
+    rag_chat_max_claims: int = Field(default=3, ge=1, le=10)
     rag_chat_source_chars: int = Field(default=1000, ge=200, le=10000)
     # Reuse saved answers for repeated questions (services/rag/answer_cache.py).
     # The file path is relative to where the backend is started; empty keeps

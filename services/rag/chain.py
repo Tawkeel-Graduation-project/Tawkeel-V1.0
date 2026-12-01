@@ -242,7 +242,8 @@ async def answer_question(
 
     ``top_k`` chunks are retrieved; at most ``MAX_SOURCES`` reach the model.
     Results with a cosine distance above ``max_distance`` are dropped when it is
-    set. If there are no results or the best retrieval confidence score is below
+    set. The confidence of a result is its cosine similarity, 1 - its distance.
+    If there are no results or the best confidence is below
     ``min_score`` (defaults to ``Settings.retrieval_min_score``), the chain
     returns a ``no_source`` refusal immediately without calling the LLM.
     A score equal to ``min_score`` is accepted.
@@ -296,23 +297,29 @@ async def answer_question(
             GroundedAnswer(status=AnswerStatus.NO_SOURCE), 0, 0
         )
 
-    valid_scores: list[float] = [
+    # The retriever returns cosine DISTANCE (lower = closer, 0..2); the
+    # threshold is a cosine SIMILARITY (higher = closer, SCRUM-326), so the
+    # confidence is 1 - the nearest distance. Comparing the distances directly
+    # inverted the gate: unrelated articles passed and close ones could be
+    # refused (found 1 Dec in manual testing).
+    valid_distances: list[float] = [
         float(item[1])
         for item in results
         if isinstance(item, tuple)
         and len(item) > 1
         and item[1] is not None
+        and not isinstance(item[1], bool)
         and isinstance(item[1], (int, float))
         and math.isfinite(item[1])
     ]
 
-    if not valid_scores:
+    if not valid_distances:
         logger.info("RAG retrieval: no valid numeric scores, LLM not called")
         return AnswerOutcome.success(
             GroundedAnswer(status=AnswerStatus.NO_SOURCE), 0, 0
         )
 
-    best_score = max(valid_scores)
+    best_score = 1.0 - min(valid_distances)
     # Equal is accepted; strictly below triggers refusal
     if best_score < min_score:
         logger.info(
@@ -327,9 +334,12 @@ async def answer_question(
 
     kept = _within_distance(results, max_distance)
     logger.info(
-        "RAG retrieval: retrieved=%d kept=%d embed_ms=%d retrieve_ms=%d",
+        "RAG retrieval: retrieved=%d kept=%d best=%.4f scores=%s embed_ms=%d "
+        "retrieve_ms=%d",
         len(results),
         len(kept),
+        best_score,
+        ",".join(f"{1.0 - d:.3f}" for d in valid_distances),
         embed_ms,
         retrieve_ms,
     )

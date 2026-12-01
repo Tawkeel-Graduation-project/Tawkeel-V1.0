@@ -60,10 +60,15 @@ class FakeEmbedder:
 
 
 class FakeRetriever:
-    """Mock retriever returning fixed (chunk, score) results."""
+    """Mock retriever. Tests give confidence scores (cosine similarity, higher =
+    closer); like ``PgVectorRetriever`` it returns cosine distances (1 - score).
+    """
 
     def __init__(self, results: list | None = None) -> None:
-        self.results = results or []
+        self.results = [
+            (chunk, None if score is None else 1.0 - score)
+            for chunk, score in (results or [])
+        ]
         self.calls: list[int] = []
 
     async def retrieve(self, embedding, *, limit: int):

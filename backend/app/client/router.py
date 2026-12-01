@@ -14,6 +14,9 @@ from services.intake.summary import (
 )
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
+from services.rag.chat import QA_CONVERSATION, RagSettings, ask
+from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
     LawyerUnavailableError,
     SendConflictError,
@@ -41,6 +44,8 @@ from app.auth.ownership import (
 )
 from app.client.schemas import (
     ApproveSummaryRequest,
+    ChatRequest,
+    ChatResponse,
     ClientCaseResponse,
     ClientConversationResponse,
     ClientRequestResponse,
@@ -285,6 +290,66 @@ def get_client_intake(
         db, wf, actor_id=current_user.id, after=_abandon_after(settings)
     )
     return _intake_response(db, wf)
+
+
+def get_chat_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProvider:
+    """LLM provider for the legal assistant chat (overridable in tests)."""
+    return get_llm_provider(settings)
+
+
+def get_chat_embedder(settings: Settings = Depends(get_settings)) -> QueryEmbedder:
+    """Embedding model for the legal assistant chat (overridable in tests)."""
+    return OllamaEmbedder(
+        model=settings.embedding_model,
+        api_base=settings.embedding_api_base
+        or settings.llm_api_base
+        or DEFAULT_API_BASE,
+        timeout=settings.llm_timeout_seconds,
+    )
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def ask_legal_assistant(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
+    provider: BaseLLMProvider = Depends(get_chat_provider),
+    embedder: QueryEmbedder = Depends(get_chat_embedder),
+) -> ChatResponse:
+    """Ask the legal assistant a question (SCRUM-461).
+
+    The answer comes only from retrieved legal sources, with citations, or is
+    a clear "no reliable source" / "temporarily unavailable" reply. Question
+    and reply are saved in the client's ``qa`` conversation (a new one when
+    ``conversation_id`` is omitted), which "Request a Lawyer" then uses.
+    403/404 for a conversation that isn't the client's; 422 if it is not a
+    legal Q&A conversation.
+    """
+    conversation = None
+    if payload.conversation_id is not None:
+        conversation = verify_conversation_ownership(
+            db, payload.conversation_id, current_user
+        )
+        if conversation.type != QA_CONVERSATION:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Only a legal Q&A conversation can be continued here",
+            )
+    conversation, reply = await ask(
+        db,
+        user_id=current_user.id,
+        conversation=conversation,
+        question=payload.question.strip(),
+        embedder=embedder,
+        provider=provider,
+        rag=RagSettings(
+            top_k=settings.rag_top_k,
+            max_distance=settings.rag_max_distance,
+            min_score=settings.retrieval_min_score,
+        ),
+    )
+    return ChatResponse(conversation_id=conversation.id, reply=reply)
 
 
 def get_intake_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProvider:

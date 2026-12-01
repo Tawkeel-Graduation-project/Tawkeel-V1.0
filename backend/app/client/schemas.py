@@ -7,6 +7,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from services.intake.agent import new_intake_state
 from services.intake.fields import ALL_FIELDS
+from services.rag.chain import MAX_QUESTION_CHARS as CHAT_MAX_QUESTION_CHARS
+from services.rag.presenter import AssistantReply
 from services.requests.states import RequestStatus
 
 from app.core.timestamps import UTCDateTime
@@ -297,6 +299,23 @@ def _case_summary(intake: dict[str, Any]) -> IntakeCaseSummary | None:
         ],
         client_edited=meta.get("client_edited") or [],
     )
+
+
+class ChatRequest(BaseModel):
+    """A question for the legal assistant (SCRUM-461).
+
+    Without ``conversation_id`` a new conversation is started.
+    """
+
+    question: str = Field(min_length=1, max_length=CHAT_MAX_QUESTION_CHARS)
+    conversation_id: uuid.UUID | None = None
+
+
+class ChatResponse(BaseModel):
+    """The assistant's reply and the conversation it was saved in."""
+
+    conversation_id: uuid.UUID
+    reply: AssistantReply
 
 
 class IntakeTurnRequest(BaseModel):

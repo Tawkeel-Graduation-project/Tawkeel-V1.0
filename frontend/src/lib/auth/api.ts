@@ -43,6 +43,7 @@ export interface LoginInput {
 export type AuthErrorCode =
   | "invalid_credentials"
   | "email_taken"
+  | "invalid_email"
   | "phone_not_supported"
   | "rate_limited"
   | "network"
@@ -139,7 +140,10 @@ const real = {
           role: input.role,
         }),
       },
-      { 409: "email_taken" },
+      // 422: the backend refused the address (strict email rules: no "_"
+      // after @, no reserved domains such as .test). The form already checks
+      // name and password, so a 422 here is about the email.
+      { 409: "email_taken", 422: "invalid_email" },
     );
     return real.login({ identifier: input.email, password: input.password });
   },

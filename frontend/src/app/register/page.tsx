@@ -77,6 +77,9 @@ export default function RegisterPage() {
       if (code === "email_taken") {
         setErrors({ email: "هذا البريد الإلكتروني مسجّل بالفعل." });
         setFormError("يوجد حساب بهذا البريد الإلكتروني. سجّل الدخول بدلًا من ذلك.");
+      } else if (code === "invalid_email") {
+        setErrors({ email: "البريد الإلكتروني ده مش مقبول. اكتب عنوان بريد حقيقي، زي name@gmail.com." });
+        setFormError("راجع البريد الإلكتروني وحاول تاني.");
       } else {
         setFormError(
           code === "network"

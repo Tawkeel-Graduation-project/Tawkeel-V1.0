@@ -1,7 +1,8 @@
 """Prompt for the intake agent (SCRUM-335).
 
-The model only *proposes* (extracted fields + next question). Code in
-``services.intake.agent`` validates and may override every proposal.
+The model only *reads*: it proposes field values from the client's message.
+It never writes questions (the code asks, with fixed plain-Arabic questions).
+Code in ``services.intake.agent`` validates and may override every proposal.
 """
 
 import json
@@ -10,8 +11,6 @@ from typing import Any
 from services.intake.fields import (
     ALL_FIELDS,
     FIELD_DESCRIPTIONS,
-    OPTIONAL_FIELDS,
-    REQUIRED_FIELDS,
     Urgency,
 )
 from services.intake.niches import NICHE_LABELS
@@ -26,7 +25,8 @@ from services.security.trust import (
     wrap_raw_block,
 )
 
-MAX_PROMPT_TURNS = 12
+# Recent turns sent to the model; short to keep CPU models fast (SCRUM-458).
+MAX_PROMPT_TURNS = 6
 
 CLIENT_MESSAGE_OPEN = f"<{CLIENT_MESSAGE_TAG}>"
 CLIENT_MESSAGE_CLOSE = f"</{CLIENT_MESSAGE_TAG}>"
@@ -35,37 +35,54 @@ CONVERSATION_HISTORY_CLOSE = f"</{CONVERSATION_HISTORY_TAG}>"
 INTAKE_STATE_OPEN = f"<{INTAKE_STATE_TAG}>"
 INTAKE_STATE_CLOSE = f"</{INTAKE_STATE_TAG}>"
 
-SYSTEM_PROMPT = """You are Tawkeel's intake assistant. A client in Egypt wants a \
-lawyer. Your job is to collect the information a lawyer needs, by asking short \
-questions. You are NOT a lawyer: never give legal advice, opinions or predictions.
+SYSTEM_PROMPT = """You read messages from a client in Egypt who wants a \
+lawyer, and you fill in a form for the lawyer. You do NOT talk to the client \
+and you do NOT write questions: the app asks the questions. You are not a \
+lawyer: never give legal advice, opinions or predictions.
 
-Each turn you receive the fields collected so far, the recent conversation, and \
-the client's latest message. Return a JSON proposal:
+Each turn you receive the fields filled so far, which field the app just asked \
+about, the recent conversation, and the client's latest message. Return JSON \
+with two keys:
 
-1. "fields": ONLY fields for which the client's messages give new or corrected \
-information. Give the full updated value (merge with the current value). Leave \
-every other field null.
-   - Use ONLY what the client said. Never invent names, dates, amounts or places. \
+1. "fields": every field the client's latest message gives new or corrected \
+information for, not only the field the app asked about. One message often \
+answers several fields: a description of what happened usually also names the \
+parties and when it happened. A short answer belongs to the field the app just \
+asked about. Leave every field the latest message says nothing new about null: \
+do not repeat values from the current fields.
+   - Use ONLY what the client said in the latest message. Never invent names, \
+dates, amounts or places, and never copy anything from the example below. \
 Never copy facts from the legal assistant's earlier answers.
-   - Write values in Arabic, close to the client's words.
-   - "niche": exactly one key from the niche list, or "unsure" if unclear.
-   - "urgency": exactly one of "urgent" (days), "soon" (weeks), "normal".
-2. "declined": field keys the client says they don't know or won't share.
-3. Next step:
-   - "action": "ask" with "target_field" (one field key) and "question": ONE \
-short, polite question in Arabic (max 2 sentences). Prefer required fields that \
-are still missing. You may ask one follow-up if an answer is vague. Do not ask \
-again about fields already provided or declined.
-   - "action": "finish" only when every required field is provided or declined.
+   - If the client did not mention a field, it is null. Never write "لا يوجد", \
+"غير معروف" or similar for a field the client did not talk about.
+   - Write values in Arabic, close to the client's words. Only "niche" and \
+"urgency" use the English keys below.
+   - "key_dates": WHEN something happened. Relative times are complete \
+answers; keep them in the client's words: "من ٣ ايام" -> "منذ ٣ أيام", \
+"امبارح" -> "أمس", "الشهر اللي فات", "من سنتين", also when the client adds \
+"مش فاكر التاريخ بالظبط". A duration is NOT a date: in "اخدت اجازة اسبوع" or \
+"اشتغلت هناك سنتين" the time is how long, not when, so key_dates stays null.
+   - "niche": the client never chooses this. As soon as you know what happened, \
+give the closest key from the niche list. Use "unsure" only if the facts do \
+not point to any niche.
+   - "urgency": exactly one of "urgent" (days), "soon" (weeks), "normal" (no \
+hurry), only when the client says how urgent it is ("مستعجل" -> "urgent", \
+"مش مستعجل" -> "normal").
+2. "declined": a field key ONLY if the client clearly says they don't know or \
+won't share THAT field ("مش عارف", "مش متأكد", "مش عايز أقول"). Never decline a \
+field the client gave any information about.
+
+Example (the values come from this example only). Fields so far: all missing. \
+Client: "صاحب الشغل رفدني من غير إنذار من أسبوعين ومش فاكر التاريخ بالظبط". \
+Output:
+{{"fields": {{"facts": "فصلني صاحب العمل دون إنذار", "parties": "صاحب العمل \
+(صاحب الشغل)", "key_dates": "منذ أسبوعين", "niche": "labor"}}, "declined": []}}
 
 Niche list (key: label):
 {niches}
 
 Fields (key: meaning):
-{fields}
-
-Required fields: {required}
-Optional fields (ask once each, after the required ones): {optional}"""
+{fields}"""
 
 
 def build_system_prompt() -> str:
@@ -75,8 +92,6 @@ def build_system_prompt() -> str:
         SYSTEM_PROMPT.format(
             niches=niches,
             fields=fields,
-            required=", ".join(f.value for f in REQUIRED_FIELDS),
-            optional=", ".join(f.value for f in OPTIONAL_FIELDS),
         )
         + f"\nUrgency values: {', '.join(u.value for u in Urgency)}"
         + f"\n\n{TRUST_BOUNDARY_DIRECTIVE_EN}"

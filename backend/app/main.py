@@ -1,21 +1,48 @@
 """FastAPI application entry point."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.client.router import router as client_router
 from app.core.config import get_settings
+from app.core.logging import configure_logging
+from app.core.warmup import start_warmup
 from app.lawyer.router import router as lawyer_router
 from app.llm.router import router as llm_router
 from app.retrieval.router import router as retrieval_router
 from app.tools.router import router as tools_router
 
 settings = get_settings()
-app = FastAPI(title="Tawkeel Backend")
+configure_logging(settings.log_level)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Load the local models in the background so the first question is not
+    # also waiting for them (SCRUM-462).
+    start_warmup(settings)
+    yield
+
+
+app = FastAPI(title="Tawkeel Backend", lifespan=lifespan)
+
+# The frontend runs on another origin (localhost:3000), so the browser needs
+# CORS to call the API. Auth is a Bearer header, never cookies.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 
 
 @app.exception_handler(RequestValidationError)

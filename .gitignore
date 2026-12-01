@@ -53,3 +53,5 @@ out/
 *.tsbuildinfo
 
 documents/
+# Saved legal chat answers (backend/.cache/rag_answers.json)
+.cache/

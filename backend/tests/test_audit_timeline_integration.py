@@ -41,6 +41,8 @@ LIFECYCLE = [
     "case.created",
     "case.notes_updated",
 ]
+# The client never sees the lawyer's note edits (SCRUM-418).
+CLIENT_LIFECYCLE = [a for a in LIFECYCLE if a != "case.notes_updated"]
 ITEM_KEYS = {"id", "action", "actor", "created_at"}
 ACTOR_KEYS = {"id", "role", "name"}
 ISO_Z = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$")
@@ -161,7 +163,8 @@ def test_timeline_by_request_and_by_case_is_the_same_oldest_first(api, db) -> No
         by_request = _timeline(client, request_id=request_id)
         by_case = _timeline(client, case_id=case_id)
         assert by_request == by_case
-        assert [item["action"] for item in by_request] == LIFECYCLE
+        expected = CLIENT_LIFECYCLE if user is owner else LIFECYCLE
+        assert [item["action"] for item in by_request] == expected
         times = [item["created_at"] for item in by_request]
         assert times == sorted(times)
 
@@ -192,7 +195,7 @@ def test_items_are_who_what_when_and_never_content(api, db) -> None:
         "role": "client",
         "name": "موكل تجريبي",
     }
-    for action in LIFECYCLE[1:]:
+    for action in CLIENT_LIFECYCLE[1:]:
         assert actors[action] == {
             "id": str(lawyer.id),
             "role": "lawyer",
@@ -209,8 +212,9 @@ def test_who_can_view_the_timeline(api, db) -> None:
 
     for user in (owner, lawyer, admin):
         act_as(user)
+        expected = CLIENT_LIFECYCLE if user is owner else LIFECYCLE
         for key, value in ids.items():
-            assert len(_timeline(client, **{key: value})) == len(LIFECYCLE)
+            assert len(_timeline(client, **{key: value})) == len(expected)
     # The lawyer who declined an earlier request of this intake isn't a party.
     for user in (other_client, other_lawyer, declined_lawyer):
         act_as(user)
@@ -238,6 +242,10 @@ def test_request_without_a_case_and_other_requests_stay_out(api, db) -> None:
 
     items = _timeline(client, request_id=request_id)
     assert [i["action"] for i in items] == ["request.created"]
+    # Before accepting, the lawyer must not learn the client's name (SCRUM-418).
+    act_as(db.get(User, profile.user_id))
+    (created,) = _timeline(client, request_id=request_id)
+    assert created["actor"]["role"] == "client" and created["actor"]["name"] is None
     case = select(Case).where(Case.request_id == uuid.UUID(request_id))
     assert db.scalar(case) is None
 

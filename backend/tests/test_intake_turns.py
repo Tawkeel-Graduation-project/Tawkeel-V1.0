@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -11,7 +11,13 @@ from fastapi.testclient import TestClient
 from services.audit.actions import AuditAction
 from services.intake import service as svc
 from services.intake.agent import new_intake_state
-from services.intake.service import IntakeConflictError, IntakeTurnError, take_turn
+from services.intake.service import (
+    IntakeConflictError,
+    IntakeTurnError,
+    close_if_abandoned,
+    is_abandoned,
+    take_turn,
+)
 from services.llm.providers.mock import MockLLMProvider
 from sqlalchemy.orm import Session
 
@@ -36,6 +42,7 @@ def run(intake=None, **overrides):
         kind="intake",
         status="running",
         conversation_id=uuid.uuid4(),
+        case_id=None,
         state=state,
         created_at=datetime.now(UTC),
     )
@@ -261,3 +268,153 @@ class TestTurnsEndpoint:
         data = client.get(f"/client/intakes/{wf.id}").json()
         assert data["turns"][0]["field"] == "facts"
         assert set(data["fields"]) >= {"facts", "niche", "budget", "preferred_times"}
+
+
+# --- abandonment (SCRUM-337) -------------------------------------------------
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+DAY = timedelta(hours=24)
+
+
+def idle_intake(hours: float, *, facts: str | None = "فصلني صاحب العمل") -> dict:
+    intake = opened_intake()
+    at = (NOW - timedelta(hours=hours)).isoformat()
+    intake["turns"] = [
+        {"role": "agent", "content": "احكِ لي", "field": "facts", "at": at}
+    ]
+    if facts:
+        intake["fields"]["facts"] = {"status": "provided", "value": facts}
+    return intake
+
+
+class TestIsAbandoned:
+    def test_idle_past_the_limit(self) -> None:
+        assert is_abandoned(run(intake=idle_intake(25)), after=DAY, now=NOW)
+
+    def test_exactly_at_the_limit_counts(self) -> None:
+        assert is_abandoned(run(intake=idle_intake(24)), after=DAY, now=NOW)
+
+    def test_recent_activity_is_not_abandoned(self) -> None:
+        assert not is_abandoned(run(intake=idle_intake(23)), after=DAY, now=NOW)
+
+    def test_falls_back_to_when_intake_opened(self) -> None:
+        r = run()  # no turns yet: the client never answered the first question
+        r.state["history"] = [
+            {"from": "pending", "to": "running", "at": (NOW - 2 * DAY).isoformat()}
+        ]
+        assert is_abandoned(r, after=DAY, now=NOW)
+
+    def test_unknown_activity_time_is_never_abandoned(self) -> None:
+        assert not is_abandoned(run(intake=opened_intake()), after=DAY, now=NOW)
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"status": "awaiting_approval"},
+            {"status": "failed"},
+            {"kind": "case_prep"},
+        ],
+    )
+    def test_only_open_intakes_can_be_abandoned(self, overrides) -> None:
+        r = run(intake=idle_intake(48), **overrides)
+        assert not is_abandoned(r, after=DAY, now=NOW)
+
+    def test_completed_intake_is_not_abandoned(self) -> None:
+        intake = idle_intake(48)
+        intake["complete"] = True
+        assert not is_abandoned(run(intake=intake), after=DAY, now=NOW)
+
+
+class TestCloseIfAbandoned:
+    def _close(self, r, db=None):
+        db = db or Mock(spec=Session)
+        with (
+            patch.object(svc, "get_run", return_value=r),
+            patch.object(svc, "log_event") as log_event,
+            patch("services.workflows.service.log_event"),
+        ):
+            out = close_if_abandoned(db, r, actor_id=uuid.uuid4(), after=DAY, now=NOW)
+        return out, db, log_event
+
+    def test_with_facts_moves_to_summary_review(self) -> None:
+        out, db, log_event = self._close(run(intake=idle_intake(30)))
+
+        assert out.status == "awaiting_approval"
+        assert out.state["phase"] == "SUMMARY_REVIEW"
+        intake = out.state["intake"]
+        assert intake["complete"] is True
+        assert intake["exit_reason"] == "abandoned"
+        assert intake["fields"]["city"]["status"] == "not_provided"
+        db.commit.assert_called_once()
+        kwargs = log_event.call_args.kwargs
+        assert kwargs["action"] == AuditAction.INTAKE_ABANDONED
+        assert kwargs["after"]["usable"] is True
+        assert kwargs["after"]["after_hours"] == 24
+        assert "فصلني" not in json.dumps(kwargs["after"], ensure_ascii=False)
+
+    def test_without_facts_is_marked_failed(self) -> None:
+        out, db, log_event = self._close(run(intake=idle_intake(30, facts=None)))
+
+        assert out.status == "failed"
+        assert out.state["phase"] == "INTAKE"
+        assert out.state["intake"]["complete"] is False
+        assert out.state["intake"]["exit_reason"] == "abandoned"
+        assert log_event.call_args.kwargs["after"]["usable"] is False
+        db.commit.assert_called_once()
+
+    def test_active_intake_is_left_alone(self) -> None:
+        r = run(intake=idle_intake(1))
+        out, db, log_event = self._close(r)
+        assert out is r
+        assert out.status == "running"
+        db.commit.assert_not_called()
+        log_event.assert_not_called()
+
+    def test_answer_saved_meanwhile_wins(self) -> None:
+        stale = run(intake=idle_intake(30))
+        fresh = run(intake=idle_intake(0), id=stale.id)
+        db = Mock(spec=Session)
+        with patch.object(svc, "get_run", return_value=fresh):
+            out = close_if_abandoned(
+                db, stale, actor_id=uuid.uuid4(), after=DAY, now=NOW
+            )
+        assert out is fresh and out.status == "running"
+        db.rollback.assert_called_once()
+        db.commit.assert_not_called()
+
+
+class TestAbandonedEndpoints:
+    def test_get_closes_an_abandoned_intake(self, api) -> None:
+        client, user, db = api
+        wf = run(intake=idle_intake(24 * 3))
+        own(db, user, wf)
+        with patch.object(svc, "get_run", return_value=wf):
+            data = client.get(f"/client/intakes/{wf.id}").json()
+        assert data["complete"] is True
+        assert data["exit_reason"] == "abandoned"
+        assert data["phase"] == "SUMMARY_REVIEW"
+        assert data["turns"][-1]["content"].startswith("انتهت جلسة الأسئلة")
+
+    def test_late_answer_is_refused_with_409(self, api) -> None:
+        client, user, db = api
+        wf = run(intake=idle_intake(24 * 3))
+        own(db, user, wf)
+        with (
+            patch.object(svc, "get_run", return_value=wf),
+            patch("app.client.router.take_turn") as take,
+        ):
+            resp = client.post(f"/client/intakes/{wf.id}/turns", json={"content": "x"})
+        assert resp.status_code == 409
+        assert "inactivity" in resp.json()["detail"]
+        take.assert_not_called()
+
+    def test_turn_uses_the_configured_question_cap(self, api) -> None:
+        client, user, db = api
+        wf = run(intake=opened_intake())
+        own(db, user, wf)
+        with patch(
+            "app.client.router.take_turn",
+            return_value=(wf, SimpleNamespace()),
+        ) as take:
+            client.post(f"/client/intakes/{wf.id}/turns", json={"content": "x"})
+        assert take.call_args.kwargs["max_questions"] == 15

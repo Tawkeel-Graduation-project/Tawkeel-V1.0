@@ -1,15 +1,18 @@
 /**
  * Auth API used by the login / register screens.
  *
- * When NEXT_PUBLIC_API_URL is set, requests go to the FastAPI backend:
+ * When NEXT_PUBLIC_API_URL is set, requests go to the FastAPI backend
+ * (backend/app/auth):
  *
- *   POST {API}/auth/register  { name, email, phone?, password, role }
- *     201 -> AuthResponse      409 -> email already registered
- *   POST {API}/auth/login     { identifier, password }   (identifier = email or phone)
- *     200 -> AuthResponse      401 -> invalid credentials
+ *   POST {API}/auth/register  { email, password, full_name, role }
+ *     201 -> user (no token)   409 -> email already registered
+ *   POST {API}/auth/login     { email, password }
+ *     200 -> { access_token, token_type, expires_in }
+ *     401 -> wrong email or password   422 -> not an email   429 -> too many tries
+ *   GET  {API}/auth/me        (Bearer token) -> { id, email, full_name, role }
  *
- *   AuthResponse = { access_token, token_type: "bearer", expires_in: <seconds>,
- *                    user: { id, name, email, role } }
+ * Registering signs the user in right after. The backend signs in by email
+ * only, so a phone number is refused there (the mock accepts both).
  *
  * Password hashing, token signing and expiry are the backend's job. Without
  * NEXT_PUBLIC_API_URL a browser-only mock answers instead, so the screens can
@@ -37,7 +40,14 @@ export interface LoginInput {
   password: string;
 }
 
-export type AuthErrorCode = "invalid_credentials" | "email_taken" | "network" | "unknown";
+export type AuthErrorCode =
+  | "invalid_credentials"
+  | "email_taken"
+  | "invalid_email"
+  | "phone_not_supported"
+  | "rate_limited"
+  | "network"
+  | "unknown";
 
 export class AuthError extends Error {
   constructor(public code: AuthErrorCode) {
@@ -48,35 +58,96 @@ export class AuthError extends Error {
 const API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
 
 export function register(input: RegisterInput): Promise<Session> {
-  return API_URL ? post("/auth/register", input, { 409: "email_taken" }) : mock.register(input);
+  return API_URL ? real.register(input) : mock.register(input);
 }
 
 export function login(input: LoginInput): Promise<Session> {
-  return API_URL ? post("/auth/login", input, { 401: "invalid_credentials" }) : mock.login(input);
+  return API_URL ? real.login(input) : mock.login(input);
 }
 
 // --- real backend -----------------------------------------------------------
-interface AuthResponse {
+interface TokenResponse {
   access_token: string;
   expires_in: number;
-  user: SessionUser;
 }
 
-async function post(path: string, body: unknown, errors: Record<number, AuthErrorCode>): Promise<Session> {
+interface UserResponse {
+  id: string;
+  email: string;
+  full_name: string | null;
+  role: string;
+}
+
+async function request(
+  path: string,
+  init: RequestInit,
+  errors: Record<number, AuthErrorCode>,
+): Promise<unknown> {
   let res: Response;
   try {
     res = await fetch(API_URL + path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      ...init,
+      headers: { "Content-Type": "application/json", ...(init.headers ?? {}) },
     });
   } catch {
     throw new AuthError("network");
   }
   if (!res.ok) throw new AuthError(errors[res.status] ?? "unknown");
-  const data = (await res.json()) as AuthResponse;
-  return { user: data.user, token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000 };
+  return res.json();
 }
+
+const LOGIN_ERRORS: Record<number, AuthErrorCode> = {
+  401: "invalid_credentials",
+  // The email field failed validation: for a sign-in form, "wrong details".
+  422: "invalid_credentials",
+  429: "rate_limited",
+};
+
+const real = {
+  async login({ identifier, password }: LoginInput): Promise<Session> {
+    if (!identifier.includes("@")) throw new AuthError("phone_not_supported");
+    const token = (await request(
+      "/auth/login",
+      { method: "POST", body: JSON.stringify({ email: identifier, password }) },
+      LOGIN_ERRORS,
+    )) as TokenResponse;
+    const me = (await request(
+      "/auth/me",
+      { headers: { Authorization: `Bearer ${token.access_token}` } },
+      { 401: "invalid_credentials" },
+    )) as UserResponse;
+    return {
+      user: {
+        id: me.id,
+        name: me.full_name ?? me.email,
+        email: me.email,
+        role: me.role === "lawyer" ? "lawyer" : "client",
+      },
+      token: token.access_token,
+      expiresAt: Date.now() + token.expires_in * 1000,
+    };
+  },
+
+  async register(input: RegisterInput): Promise<Session> {
+    await request(
+      "/auth/register",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          email: input.email,
+          password: input.password,
+          full_name: input.name,
+          role: input.role,
+        }),
+      },
+      // 422: the backend refused the address (strict email rules: no "_"
+      // after @, no reserved domains such as .test). The form already checks
+      // name and password, so a 422 here is about the email.
+      { 409: "email_taken", 422: "invalid_email" },
+    );
+    return real.login({ identifier: input.email, password: input.password });
+  },
+};
 
 // --- browser-only mock --------------------------------------------------------
 const MOCK_USERS_KEY = "tawkeel.mockUsers";

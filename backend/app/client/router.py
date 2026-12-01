@@ -1,10 +1,14 @@
 """FastAPI router for client endpoints with strict RBAC and ownership isolation."""
 
+import json
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
+from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from services.intake.service import IntakeTurnError, take_turn
+from fastapi.responses import StreamingResponse
+from services.intake.service import IntakeTurnError, close_if_abandoned, take_turn
 from services.intake.summary import (
     SummaryConflictError,
     SummaryValidationError,
@@ -13,6 +17,10 @@ from services.intake.summary import (
 )
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
+from services.rag.answer_cache import AnswerCache
+from services.rag.chat import QA_CONVERSATION, RagSettings, ask, ask_stream
+from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
     LawyerUnavailableError,
     SendConflictError,
@@ -25,6 +33,7 @@ from services.workflows.intake import (
     IntakeContextError,
     IntakePhase,
     SubmittedMessage,
+    find_active_intake,
     start_intake,
 )
 from services.workflows.states import WorkflowKind
@@ -39,6 +48,8 @@ from app.auth.ownership import (
 )
 from app.client.schemas import (
     ApproveSummaryRequest,
+    ChatRequest,
+    ChatResponse,
     ClientCaseResponse,
     ClientConversationResponse,
     ClientRequestResponse,
@@ -179,6 +190,7 @@ def start_client_intake(
     response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
 ) -> IntakeResponse:
     """'Request a Lawyer': start the intake workflow from a chat (SCRUM-331).
 
@@ -196,6 +208,16 @@ def start_client_intake(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Only a legal Q&A conversation can start a lawyer request",
+            )
+        # An abandoned intake is closed first (SCRUM-337): with facts it is
+        # returned in summary review, otherwise a fresh intake is started.
+        existing = find_active_intake(db, conversation.id)
+        if existing is not None:
+            close_if_abandoned(
+                db,
+                existing,
+                actor_id=current_user.id,
+                after=_abandon_after(settings),
             )
     else:
         submitted = [
@@ -234,6 +256,10 @@ def _intake_response(db: Session, wf: Workflow) -> IntakeResponse:
     )
 
 
+def _abandon_after(settings: Settings) -> timedelta:
+    return timedelta(hours=settings.intake_abandon_after_hours)
+
+
 def _owned_intake(db: Session, intake_id: uuid.UUID, current_user: User) -> Workflow:
     """Load an intake run the client owns (404 if missing, 403 if not theirs)."""
     wf = db.scalar(
@@ -256,9 +282,142 @@ def get_client_intake(
     intake_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
 ) -> IntakeResponse:
-    """Retrieve an intake workflow started by the authenticated client."""
-    return _intake_response(db, _owned_intake(db, intake_id, current_user))
+    """Retrieve an intake workflow started by the authenticated client.
+
+    An intake left unanswered for ``intake_abandon_after_hours`` is closed
+    here first (SCRUM-337), so the client sees its current state.
+    """
+    wf = _owned_intake(db, intake_id, current_user)
+    wf = close_if_abandoned(
+        db, wf, actor_id=current_user.id, after=_abandon_after(settings)
+    )
+    return _intake_response(db, wf)
+
+
+def get_chat_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProvider:
+    """LLM provider for the legal assistant chat (overridable in tests)."""
+    return get_llm_provider(settings)
+
+
+def get_chat_embedder(settings: Settings = Depends(get_settings)) -> QueryEmbedder:
+    """Embedding model for the legal assistant chat (overridable in tests)."""
+    return OllamaEmbedder(
+        model=settings.embedding_model,
+        api_base=settings.embedding_api_base
+        or settings.llm_api_base
+        or DEFAULT_API_BASE,
+        timeout=settings.llm_timeout_seconds,
+    )
+
+
+def _chat_conversation(
+    db: Session, payload: ChatRequest, current_user: User
+) -> Conversation | None:
+    """The client's qa conversation to continue, or None to start one."""
+    if payload.conversation_id is None:
+        return None
+    conversation = verify_conversation_ownership(
+        db, payload.conversation_id, current_user
+    )
+    if conversation.type != QA_CONVERSATION:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Only a legal Q&A conversation can be continued here",
+        )
+    return conversation
+
+
+def _rag_settings(settings: Settings) -> RagSettings:
+    return RagSettings.for_chat(settings)
+
+
+@lru_cache(maxsize=4)
+def _answer_cache(path: str, similarity: float) -> AnswerCache:
+    return AnswerCache(path or None, similarity=similarity)
+
+
+def get_answer_cache(settings: Settings = Depends(get_settings)) -> AnswerCache | None:
+    """Saved answers for repeated questions; one per process (overridable in tests)."""
+    if not settings.rag_answer_cache:
+        return None
+    return _answer_cache(
+        settings.rag_answer_cache_path, settings.rag_answer_cache_similarity
+    )
+
+
+@router.post("/chat/stream")
+async def ask_legal_assistant_stream(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
+    provider: BaseLLMProvider = Depends(get_chat_provider),
+    embedder: QueryEmbedder = Depends(get_chat_embedder),
+    cache: AnswerCache | None = Depends(get_answer_cache),
+) -> StreamingResponse:
+    """Ask the legal assistant, with progress (SCRUM-462).
+
+    Newline-delimited JSON, one event per line: ``started`` (with the
+    conversation id), one ``claim`` per sentence as soon as it is written
+    and checked, then ``reply`` (same reply as ``POST /client/chat``, with the
+    citations). Same
+    checks and errors as ``POST /client/chat``, raised before streaming.
+    """
+    conversation = _chat_conversation(db, payload, current_user)
+    events = ask_stream(
+        db,
+        user_id=current_user.id,
+        conversation=conversation,
+        question=payload.question.strip(),
+        embedder=embedder,
+        provider=provider,
+        rag=_rag_settings(settings),
+        cache=cache,
+    )
+
+    async def lines():
+        async for event in events:
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        lines(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def ask_legal_assistant(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
+    provider: BaseLLMProvider = Depends(get_chat_provider),
+    embedder: QueryEmbedder = Depends(get_chat_embedder),
+    cache: AnswerCache | None = Depends(get_answer_cache),
+) -> ChatResponse:
+    """Ask the legal assistant a question (SCRUM-461).
+
+    The answer comes only from retrieved legal sources, with citations, or is
+    a clear "no reliable source" / "temporarily unavailable" reply. Question
+    and reply are saved in the client's ``qa`` conversation (a new one when
+    ``conversation_id`` is omitted), which "Request a Lawyer" then uses.
+    403/404 for a conversation that isn't the client's; 422 if it is not a
+    legal Q&A conversation.
+    """
+    conversation_id, reply = await ask(
+        db,
+        user_id=current_user.id,
+        conversation=_chat_conversation(db, payload, current_user),
+        question=payload.question.strip(),
+        embedder=embedder,
+        provider=provider,
+        rag=_rag_settings(settings),
+        cache=cache,
+    )
+    return ChatResponse(conversation_id=conversation_id, reply=reply)
 
 
 def get_intake_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProvider:
@@ -273,6 +432,7 @@ async def take_client_intake_turn(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
     provider: BaseLLMProvider = Depends(get_intake_provider),
+    settings: Settings = Depends(get_settings),
 ) -> IntakeResponse:
     """Talk to the intake agent (SCRUM-248).
 
@@ -282,8 +442,18 @@ async def take_client_intake_turn(
     ``complete: true`` once intake ends: everything is collected or declined,
     the client says they have nothing more to add (e.g. "ليس لدي ما أضيفه"),
     or the question cap is reached. ``exit_reason`` says which (SCRUM-336).
+    An answer to an intake idle past ``intake_abandon_after_hours`` is refused
+    with 409 after the intake is closed as abandoned (SCRUM-337).
     """
-    _owned_intake(db, intake_id, current_user)
+    wf = _owned_intake(db, intake_id, current_user)
+    wf = close_if_abandoned(
+        db, wf, actor_id=current_user.id, after=_abandon_after(settings)
+    )
+    if (wf.state or {}).get("intake", {}).get("exit_reason") == "abandoned":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Intake was closed after inactivity",
+        )
     try:
         run, _ = await take_turn(
             db,
@@ -291,6 +461,7 @@ async def take_client_intake_turn(
             intake_id,
             actor_id=current_user.id,
             client_message=payload.content,
+            max_questions=settings.intake_max_questions,
         )
     except IntakeTurnError as exc:  # includes IntakeConflictError
         raise HTTPException(

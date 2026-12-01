@@ -3,12 +3,15 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from services.audit.actions import AuditAction
 from services.audit.service import list_events_for_user
 from services.audit.timeline import (
     TIMELINE_DEFAULT_LIMIT,
     TIMELINE_MAX_LIMIT,
     request_timeline,
 )
+from services.requests.states import RequestStatus
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit.schemas import (
@@ -19,7 +22,7 @@ from app.audit.schemas import (
 )
 from app.auth.dependencies import get_current_user
 from app.auth.ownership import verify_case_ownership, verify_request_ownership
-from app.db.models import User
+from app.db.models import Request, User
 from app.db.session import get_db
 
 router = APIRouter()
@@ -70,7 +73,9 @@ def get_audit_timeline(
 
     Pass exactly one of ``request_id`` or ``case_id``; either gives the same
     events. Only the request's client, its lawyer and admins may view it.
-    Items carry who, what and when, never the event's details.
+    Items carry who, what and when, never the event's details. A client
+    never sees the lawyer's note edits; a lawyer sees the client's name only
+    after accepting the request (SCRUM-418).
     """
     if (request_id is None) == (case_id is None):
         raise HTTPException(
@@ -78,19 +83,48 @@ def get_audit_timeline(
             detail="Pass exactly one of request_id or case_id",
         )
     if request_id is not None:
-        verify_request_ownership(db, request_id, current_user)
+        req = verify_request_ownership(db, request_id, current_user)
     else:
         request_id = verify_case_ownership(db, case_id, current_user).request_id
+        req = db.scalar(select(Request).where(Request.id == request_id))
 
-    rows = request_timeline(db, request_id, limit=limit, offset=offset)
+    # A lawyer's private notes are not the client's business (SCRUM-418).
+    hidden = CLIENT_HIDDEN_ACTIONS if current_user.role == "client" else ()
+    rows = request_timeline(
+        db, request_id, limit=limit, offset=offset, exclude_actions=hidden
+    )
     return [
         TimelineEventResponse(
             id=event.id,
             action=event.action,
             actor=None
             if actor is None
-            else TimelineActor(id=actor.id, role=actor.role, name=actor.full_name),
+            else TimelineActor(
+                id=actor.id,
+                role=actor.role,
+                name=actor.full_name
+                if _name_visible(actor, current_user, req)
+                else None,
+            ),
             created_at=event.created_at,
         )
         for event, actor in rows
     ]
+
+
+# Actions a client never sees in the timeline: the lawyer's private notes.
+CLIENT_HIDDEN_ACTIONS = frozenset({AuditAction.CASE_NOTES_UPDATED.value})
+
+
+def _name_visible(actor: User, viewer: User, req: Request | None) -> bool:
+    """Whether ``viewer`` may see ``actor``'s name (SCRUM-418).
+
+    A lawyer learns the client's name only once they accepted the request
+    (SCRUM-360), so the timeline must not reveal it earlier. Lawyers' names
+    are public (the client picked them from a list); everyone sees their own.
+    """
+    if viewer.role == "admin" or actor.id == viewer.id or actor.role == "lawyer":
+        return True
+    if actor.role == "client" and viewer.role == "lawyer":
+        return req is not None and req.status == RequestStatus.ACCEPTED
+    return False

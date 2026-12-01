@@ -68,25 +68,35 @@ export interface SuggestedQuestion {
   question: string;
 }
 
+/**
+ * Starter questions on the empty chat screen. Written the way a normal client
+ * would ask: no article numbers and no legal terms. They are labor questions
+ * because labor law is the corpus loaded so far (SCRUM-460), so the real
+ * assistant can answer them from sources.
+ */
 export const SUGGESTED_QUESTIONS: SuggestedQuestion[] = [
   {
-    id: "labor-notice",
-    category: "قانون العمل",
-    question: "ما هي المهلة القانونية لإخطار إنهاء عقد العمل غير محدد المدة؟",
-  },
-  {
-    id: "labor-termination",
-    category: "قانون العمل",
-    question: "ما هي الحالات التي يجوز فيها لصاحب العمل فصل العامل دون إنذار طبقاً للمادة 69؟",
-  },
-  {
-    id: "rent-contract",
-    category: "الإيجارات",
-    question: "ما هي شروط وإجراءات توثيق عقد الإيجار الجديد وإثبات تاريخه بالشهر العقاري؟",
+    id: "fired-no-notice",
+    category: "الفصل من الشغل",
+    question: "صاحب الشغل فصلني من غير ما يبلغني قبلها، ليا حق في إيه؟",
   },
   {
     id: "annual-leave",
-    category: "قانون العمل",
-    question: "كيف يُحتسب رصيد الإجازات السنوية ومقابلها المادي عند انتهاء الخدمة؟",
+    category: "الإجازات",
+    question: "ليا كام يوم إجازة في السنة؟",
+  },
+  {
+    id: "salary-deduction",
+    category: "المرتب",
+    question: "ينفع صاحب الشغل يخصم من مرتبي؟",
+  },
+  {
+    // Replaced "مرتبي اتأخر…" (1 Dec): its everyday wording didn't reach the
+    // right article (confidence below RETRIEVAL_MIN_SCORE), so a suggested
+    // question answered "no source". Keep backend/scripts/warm_answer_cache.py
+    // in sync.
+    id: "probation",
+    category: "فترة الاختبار",
+    question: "فترة الاختبار في الشغل ممكن تطول قد إيه؟",
   },
 ];

@@ -513,7 +513,7 @@ def test_rag_settings_defaults_and_bounds() -> None:
 
     settings = Settings(**base)
     assert settings.rag_top_k == 8 and settings.rag_max_distance is None
-    assert settings.retrieval_min_score == 0.5
+    assert settings.retrieval_min_score == 0.40
     assert Settings(**base, rag_max_distance=0.4).rag_max_distance == 0.4
     assert Settings(**base, retrieval_min_score=0.7).retrieval_min_score == 0.7
     for bad in [
@@ -533,7 +533,7 @@ def test_rag_settings_defaults_and_bounds() -> None:
 @pytest.mark.anyio
 async def test_confidence_threshold_below_refuses_without_calling_llm() -> None:
     outcome, provider, _ = await _ask(
-        results=[(ART_111, 0.49)],
+        results=[(ART_111, 0.51)],  # distance 0.51 = confidence 0.49
         min_score=0.50,
         responses=[_llm_answer(("أ", ["S1"]))],
     )
@@ -571,7 +571,7 @@ async def test_confidence_threshold_none_scores_refuses() -> None:
 
 @pytest.mark.anyio
 async def test_confidence_threshold_uses_settings_default_when_none() -> None:
-    retriever = FakeRetriever(results=[(ART_111, 0.2)])
+    retriever = FakeRetriever(results=[(ART_111, 0.8)])  # confidence 0.2
     provider = MockLLMProvider(response_sequence=[_llm_answer(("أ", ["S1"]))])
     outcome = await answer_question(
         QUESTION,
@@ -580,7 +580,7 @@ async def test_confidence_threshold_uses_settings_default_when_none() -> None:
         provider=provider,
         min_score=None,
     )
-    # Default is 0.5; score 0.2 < 0.5 triggers refusal without calling LLM
+    # Default is 0.40; confidence 0.2 < 0.40 triggers refusal without the LLM
     assert outcome.ok
     assert outcome.answer.status == AnswerStatus.NO_SOURCE
     assert outcome.attempts == 0

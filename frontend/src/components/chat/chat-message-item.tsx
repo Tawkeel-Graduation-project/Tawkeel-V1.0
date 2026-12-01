@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, BookOpen, Briefcase, Check, Copy, Scale, User } from "lucide-react";
+import { AlertTriangle, BookOpen, Briefcase, Check, Copy, Loader2, Scale, User } from "lucide-react";
 import type { ChatMessage, Citation } from "@/lib/chat/types";
 import { cn } from "@/lib/cn";
 import { chatNoticeCopy } from "@/lib/errors";
@@ -149,7 +149,7 @@ export function ChatMessageItem({
                   {claims.map((claim, idx) => (
                     <li key={idx} className="whitespace-pre-wrap">
                       <span className={claim.supported === false ? "text-foreground/80" : undefined}>
-                        {claim.text}
+                        <FormattedText text={claim.text} />
                       </span>
                       {claim.supported === false ? (
                         <span
@@ -171,13 +171,13 @@ export function ChatMessageItem({
                       key={idx}
                       className="border-s-2 border-primary bg-primary-soft/40 px-3 py-2 text-xs rounded-e-md text-foreground/90 font-medium"
                     >
-                      {paragraph.replace(/^>\s*/, "")}
+                      <FormattedText text={paragraph.replace(/^>\s*/, "")} />
                     </div>
                   );
                 }
                 return (
                   <p key={idx} className="whitespace-pre-wrap">
-                    {paragraph}
+                    <FormattedText text={paragraph} />
                   </p>
                 );
               })}
@@ -190,6 +190,18 @@ export function ChatMessageItem({
                 />
               ) : null}
             </div>
+
+            {/* The real assistant is still writing: say so, so the first
+                sentences are not taken for the whole answer (SCRUM-462). */}
+            {message.status === "streaming" && claims.length > 0 ? (
+              <p
+                role="status"
+                className="mt-3 flex items-center gap-2 border-t border-border/60 pt-2.5 text-xs text-muted"
+              >
+                <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-primary" />
+                لسه بنكمل الإجابة، والمواد القانونية هتظهر في الآخر…
+              </p>
+            ) : null}
 
             {/* Legal Citations Section with Interactive Chips */}
             {hasCitations && message.status !== "streaming" ? (
@@ -267,5 +279,25 @@ export function ChatMessageItem({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Answers may contain Markdown emphasis. Show **bold** as bold and drop any
+ * other "*" markers, so the client never sees raw asterisks.
+ */
+function FormattedText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+        part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+          <strong key={i} className="font-semibold">
+            {part.slice(2, -2)}
+          </strong>
+        ) : (
+          part.replace(/\*/g, "")
+        ),
+      )}
+    </>
   );
 }

@@ -10,8 +10,6 @@ Each field has a status:
 
 from enum import StrEnum
 
-from services.intake.niches import NICHE_LABELS, SELECTABLE_NICHES
-
 
 class IntakeField(StrEnum):
     FACTS = "facts"
@@ -108,31 +106,32 @@ FIELD_DESCRIPTIONS: dict[IntakeField, str] = {
 }
 
 
-def _niche_choices() -> str:
-    return "، ".join(NICHE_LABELS[n] for n in SELECTABLE_NICHES)
-
-
-# Fallback questions, used when the agent's own question is rejected or fails.
+# The questions the client is asked, in plain everyday Egyptian Arabic: the
+# code chooses which field to ask about and uses these words (the model only
+# reads answers). The case type is never asked: it is worked out from the
+# story, and the client can change it in the summary review.
 TEMPLATE_QUESTIONS: dict[IntakeField, str] = {
-    IntakeField.FACTS: "احكِ لي باختصار ماذا حدث معك؟",
-    IntakeField.NICHE: (
-        f"أيّ من هذه الأنواع أقرب لمشكلتك؟ {_niche_choices()}. "
-        "ولو لست متأكداً قل «غير متأكد»."
+    IntakeField.FACTS: "احكيلي باختصار إيه اللي حصل؟",
+    IntakeField.PARTIES: (
+        "مين الطرف التاني في المشكلة، وإيه علاقتك بيه؟ "
+        "(مثلاً: صاحب الشغل، صاحب البيت، الزوج أو الزوجة)"
     ),
-    IntakeField.PARTIES: "من هم الأطراف في هذه المشكلة، وما علاقتك بكل طرف؟",
-    IntakeField.KEY_DATES: "متى حدثت الوقائع المهمة تقريباً؟",
+    IntakeField.KEY_DATES: (
+        "إمتى حصل ده تقريباً؟ مش لازم تاريخ بالظبط، «من أسبوع» مثلاً تكفي."
+    ),
     IntakeField.URGENCY: (
-        "ما مدى استعجال الأمر؟ هل هناك شيء يجب التصرف فيه خلال أيام، "
-        "أم خلال أسابيع، أم ليس عاجلاً؟"
+        "الموضوع مستعجل؟ يعني في حاجة لازم تتعمل خلال أيام، "
+        "ولا خلال أسابيع، ولا مش مستعجل؟"
     ),
-    IntakeField.CITY: "في أي مدينة أو محافظة تقع المشكلة؟",
-    IntakeField.BUDGET: "ما الميزانية التقريبية التي تناسبك لأتعاب المحامي؟",
+    IntakeField.CITY: "المشكلة دي في أنهي مدينة أو محافظة؟",
+    IntakeField.BUDGET: (
+        "تقدر تدفع للمحامي في حدود كام تقريباً؟ ولو مش متأكد قول «مش عارف»."
+    ),
     IntakeField.DOCUMENTS: (
-        "ما المستندات المتوفرة لديك؟ (مثل العقد، المحاضر، الإيصالات) "
-        "ويمكنك قول «لا يوجد»."
+        "معاك أي ورق يخص المشكلة؟ (عقد، إيصالات، محضر…) ولو مفيش قول «مفيش»."
     ),
     IntakeField.DEADLINES: (
-        "هل هناك جلسة قريبة أو موعد قانوني يجب ألا يفوت (استئناف، معارضة...)؟"
+        "في جلسة أو ميعاد قانوني قريب لازم نلحقه؟ ولو مفيش قول «مفيش»."
     ),
-    IntakeField.PREFERRED_TIMES: "ما الأيام والأوقات المناسبة لك للقاء المحامي؟",
+    IntakeField.PREFERRED_TIMES: "إيه الأيام والأوقات اللي تناسبك تقابل فيها المحامي؟",
 }

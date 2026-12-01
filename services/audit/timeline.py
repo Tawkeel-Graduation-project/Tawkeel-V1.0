@@ -5,6 +5,7 @@ workflow events carry neither id, so they never appear here.
 """
 
 import uuid
+from collections.abc import Collection
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -22,11 +23,13 @@ def request_timeline(
     *,
     limit: int = TIMELINE_DEFAULT_LIMIT,
     offset: int = 0,
+    exclude_actions: Collection[str] = (),
 ) -> list[tuple[AuditEvent, User | None]]:
     """Events of the request and its case, oldest first, with each actor.
 
     The actor is ``None`` for the system actor or a missing user.
     ``id`` breaks ties so pages don't overlap when timestamps are equal.
+    ``exclude_actions`` are left out in the query, so paging stays correct.
     """
     case_ids = select(Case.id).where(Case.request_id == request_id)
     stmt = (
@@ -38,6 +41,7 @@ def request_timeline(
                 AuditEvent.case_id.in_(case_ids),
             )
         )
+        .where(AuditEvent.action.not_in(list(exclude_actions)))
         .order_by(AuditEvent.created_at, AuditEvent.id)
         .limit(limit)
         .offset(offset)

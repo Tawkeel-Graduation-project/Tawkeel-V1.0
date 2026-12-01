@@ -7,6 +7,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from services.intake.agent import new_intake_state
 from services.intake.fields import ALL_FIELDS
+from services.rag.chain import MAX_QUESTION_CHARS as CHAT_MAX_QUESTION_CHARS
+from services.rag.presenter import AssistantReply
 from services.requests.states import RequestStatus
 
 from app.core.timestamps import UTCDateTime
@@ -168,6 +170,35 @@ class IntakeTurn(BaseModel):
     field: str | None
 
 
+class IntakeCitedArticle(BaseModel):
+    source_name: str | None
+    article_number: str | None
+    title: str | None
+
+
+class IntakeCaseSummary(BaseModel):
+    """The generated summary around the fields (SCRUM-338)."""
+
+    # "generated" (model pass) or "fallback" (turn-by-turn values only).
+    source: str | None
+    overview: str | None
+    # Field -> the client's own words supporting its value.
+    evidence: dict[str, list[str]]
+    # Copied from the assistant's chat answers, never generated.
+    cited_articles: list[IntakeCitedArticle]
+    # Fields (and "overview") the client changed during review.
+    client_edited: list[str]
+
+
+class IntakeSummaryFlag(BaseModel):
+    """A summary value that doesn't match what the client said (SCRUM-339)."""
+
+    # unsupported_number | unsupported_month | no_source | mismatch
+    issue: str
+    # The number, month or key that didn't match, if any.
+    detail: str | None
+
+
 class IntakeResponse(BaseModel):
     """An intake workflow as the client sees it."""
 
@@ -185,6 +216,11 @@ class IntakeResponse(BaseModel):
     # Why intake ended (SCRUM-336): "fields_complete" | "client_finished" |
     # "max_questions"; None while intake is still running.
     exit_reason: str | None = None
+    # SCRUM-338: set once intake ends; None while it is still running.
+    case_summary: IntakeCaseSummary | None = None
+    # SCRUM-339: field (or "overview") -> why it should be reviewed. Shown to
+    # the client only; never part of what a lawyer receives.
+    summary_flags: dict[str, list[IntakeSummaryFlag]] = Field(default_factory=dict)
     # When the client approved the summary (SCRUM-342); None until then.
     approved_at: UTCDateTime | None
     created_at: UTCDateTime
@@ -224,6 +260,16 @@ class IntakeResponse(BaseModel):
             ],
             complete=bool(intake.get("complete")),
             exit_reason=intake.get("exit_reason"),
+            case_summary=_case_summary(intake),
+            summary_flags={
+                key: [
+                    IntakeSummaryFlag(issue=f["issue"], detail=f.get("detail"))
+                    for f in flags
+                ]
+                for key, flags in (
+                    (intake.get("validation") or {}).get("flags") or {}
+                ).items()
+            },
             approved_at=(state.get("summary") or {}).get("approved_at"),
             created_at=wf.created_at,
             request=(
@@ -233,6 +279,43 @@ class IntakeResponse(BaseModel):
                 IntakeRequestResponse.model_validate(r) for r in requests[:-1]
             ],
         )
+
+
+def _case_summary(intake: dict[str, Any]) -> IntakeCaseSummary | None:
+    meta = intake.get("case_summary")
+    if not meta:
+        return None
+    return IntakeCaseSummary(
+        source=meta.get("source"),
+        overview=meta.get("overview"),
+        evidence=meta.get("evidence") or {},
+        cited_articles=[
+            IntakeCitedArticle(
+                source_name=a.get("source_name"),
+                article_number=a.get("article_number"),
+                title=a.get("title"),
+            )
+            for a in meta.get("cited_articles") or []
+        ],
+        client_edited=meta.get("client_edited") or [],
+    )
+
+
+class ChatRequest(BaseModel):
+    """A question for the legal assistant (SCRUM-461).
+
+    Without ``conversation_id`` a new conversation is started.
+    """
+
+    question: str = Field(min_length=1, max_length=CHAT_MAX_QUESTION_CHARS)
+    conversation_id: uuid.UUID | None = None
+
+
+class ChatResponse(BaseModel):
+    """The assistant's reply and the conversation it was saved in."""
+
+    conversation_id: uuid.UUID
+    reply: AssistantReply
 
 
 class IntakeTurnRequest(BaseModel):
@@ -250,9 +333,9 @@ MAX_APPROVE_FIELDS = 100
 
 
 class UpdateSummaryRequest(BaseModel):
-    """Edit some summary fields while the intake is in SUMMARY_REVIEW."""
+    """Edit some summary fields (or ``overview``) while in SUMMARY_REVIEW."""
 
-    fields: SummaryFields = Field(max_length=len(ALL_FIELDS))
+    fields: SummaryFields = Field(max_length=len(ALL_FIELDS) + 1)
 
 
 class ApproveSummaryRequest(BaseModel):

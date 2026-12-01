@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowDown, Briefcase, RotateCcw, Scale, WifiOff } from "lucide-react";
 import type { ChatMessage, ChatStatus, Citation } from "@/lib/chat/types";
 import { streamLegalResponse } from "@/lib/chat/mock-stream";
+import { ChatApiError, askLegalAssistantStream, chatUsesBackend } from "@/lib/chat/api";
 import { useAuth } from "@/lib/auth/auth-context";
 import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
@@ -84,7 +85,11 @@ export function ChatScreen() {
 
   // Auto-scroll to bottom smoothly
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
-    messagesEndRef.current?.scrollIntoView({ behavior });
+    const el = scrollContainerRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior });
+    else messagesEndRef.current?.scrollIntoView({ behavior });
+    // We are at the bottom now; the scroll handler confirms once it settles.
+    setShowScrollBottom(false);
   }, []);
 
   // Monitor user scroll position to toggle "scroll to bottom" button
@@ -165,12 +170,82 @@ export function ChatScreen() {
         status: "streaming",
       };
 
-      setMessages((prev) => [...prev, userMessage, assistantMessage]);
+      // The real assistant answers in one piece, so only the typing indicator
+      // shows while waiting; the placeholder bubble is for practice-mode streaming.
+      setMessages((prev) =>
+        chatUsesBackend ? [...prev, userMessage] : [...prev, userMessage, assistantMessage],
+      );
       setStatus("loading");
 
       // Setup abort controller for streaming cancellation
       const controller = new AbortController();
       abortControllerRef.current = controller;
+
+      // Real legal assistant (SCRUM-462): one answer per request, saved in the
+      // client's conversation, which "Request a Lawyer" then reuses.
+      if (chatUsesBackend) {
+        try {
+          const { conversationId, fields } = await askLegalAssistantStream(
+            query,
+            intakeConversationId,
+            token,
+            {
+              onStarted: setIntakeConversationId,
+              // Show each sentence as soon as it is written and checked; the
+              // citations come with the final answer below.
+              onClaim: (claim) => {
+                setStatus("streaming");
+                setMessages((prev) => {
+                  const current = prev.find((m) => m.id === assistantId) ?? assistantMessage;
+                  const claims = [...(current.claims ?? []), claim];
+                  const updated = { ...current, claims, content: claims.map((c) => c.text).join("\n") };
+                  return prev.some((m) => m.id === assistantId)
+                    ? prev.map((m) => (m.id === assistantId ? updated : m))
+                    : [...prev, updated];
+                });
+              },
+            },
+            controller.signal,
+          );
+          setIntakeConversationId(conversationId);
+          const answer = { ...assistantMessage, ...fields, createdAt: Date.now() };
+          setMessages((prev) =>
+            prev.some((m) => m.id === assistantId)
+              ? prev.map((m) => (m.id === assistantId ? answer : m))
+              : [...prev, answer],
+          );
+          setStatus("idle");
+        } catch (err) {
+          if ((err as Error)?.name === "AbortError") {
+            setStatus("idle");
+            setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+          } else {
+            const kind = err instanceof ChatApiError ? err.message : "general";
+            const msg =
+              kind === "network"
+                ? "تعذّر الاتصال بالمساعد القانوني. تحقّق من اتصالك ثم أعد المحاولة."
+                : kind === "unauthorized"
+                  ? "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى."
+                  : "حدث خطأ غير متوقع أثناء معالجة السؤال القانوني.";
+            setStatus("error");
+            setErrorText(msg);
+            const failed: ChatMessage = {
+              ...assistantMessage,
+              status: "error",
+              errorType: kind === "network" ? "network" : "general",
+              errorMessage: msg,
+            };
+            setMessages((prev) =>
+              prev.some((m) => m.id === assistantId)
+                ? prev.map((m) => (m.id === assistantId ? failed : m))
+                : [...prev, failed],
+            );
+          }
+        } finally {
+          abortControllerRef.current = null;
+        }
+        return;
+      }
 
       try {
         await streamLegalResponse(
@@ -243,7 +318,7 @@ export function ChatScreen() {
         }
       }
     },
-    [input, status, isOffline],
+    [input, status, isOffline, intakeConversationId, token],
   );
 
   function openRequestLawyer() {
@@ -368,7 +443,7 @@ export function ChatScreen() {
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="relative flex-1 overflow-y-auto px-1 py-2 space-y-4 rounded-xl"
+        className="relative flex-1 overflow-y-auto px-1 py-2 space-y-4 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
         tabIndex={0}
         aria-label="سجل المحادثة"
       >
@@ -415,7 +490,7 @@ export function ChatScreen() {
           <button
             type="button"
             onClick={() => scrollToBottom("smooth")}
-            className="sticky bottom-2 start-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-surface-muted transition"
+            className="sticky bottom-2 z-10 mx-auto flex w-fit items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-surface-muted transition"
             aria-label="النزول إلى آخر الرسائل"
           >
             <ArrowDown aria-hidden className="size-3.5 text-primary" />

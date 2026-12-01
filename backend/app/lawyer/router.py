@@ -166,7 +166,30 @@ def list_lawyer_cases(
         .order_by(Case.created_at.desc())
     )
     records = db.scalars(stmt).all()
-    return [LawyerCaseResponse.model_validate(c) for c in records]
+    return _cases_with_clients(db, records)
+
+
+def _cases_with_clients(
+    db: Session, records: Sequence[Case]
+) -> list[LawyerCaseResponse]:
+    """Cases with the client's name and email (SCRUM-360), in one query."""
+    if not records:
+        return []
+    rows = db.execute(
+        select(Request.id, User.full_name, User.email)
+        .join(User, User.id == Request.client_id)
+        .where(Request.id.in_([c.request_id for c in records]))
+    ).all()
+    contacts = {request_id: (name, email) for request_id, name, email in rows}
+    responses = []
+    for case_obj in records:
+        name, email = contacts.get(case_obj.request_id, (None, None))
+        responses.append(
+            LawyerCaseResponse.model_validate(case_obj).model_copy(
+                update={"client_name": name, "client_email": email}
+            )
+        )
+    return responses
 
 
 @router.get("/cases/{case_id}", response_model=LawyerCaseResponse)
@@ -177,7 +200,7 @@ def get_lawyer_case(
 ) -> LawyerCaseResponse:
     """Retrieve an assigned case for the authenticated lawyer."""
     case_obj = verify_case_ownership(db, case_id, current_user)
-    return LawyerCaseResponse.model_validate(case_obj)
+    return _cases_with_clients(db, [case_obj])[0]
 
 
 @router.patch("/cases/{case_id}/notes", response_model=LawyerCaseResponse)
@@ -201,7 +224,7 @@ def update_case_notes(
     )
     db.commit()
     db.refresh(case_obj)
-    return LawyerCaseResponse.model_validate(case_obj)
+    return _cases_with_clients(db, [case_obj])[0]
 
 
 @router.get("/conversations", response_model=list[LawyerConversationResponse])

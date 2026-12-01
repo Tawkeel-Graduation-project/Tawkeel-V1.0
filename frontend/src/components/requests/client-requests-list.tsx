@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { IntakeError, listClientRequests, type ClientRequest } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
 import { NICHE_LABELS } from "@/lib/intake/fields";
-import { REQUEST_STATUS_MESSAGES, canChooseAnotherLawyer, isAwaitingLawyer } from "@/lib/requests/status";
+import { REQUEST_STATUS_MESSAGES, canChooseAnotherLawyer } from "@/lib/requests/status";
 import {
   Button,
   ButtonLink,
@@ -18,7 +18,6 @@ import {
   PageHeader,
   PageSkeleton,
 } from "@/components/ui";
-import { MockLawyerResponse } from "./mock-lawyer-response";
 import { RequestStatusBadge, formatRequestDate } from "./request-status-badge";
 
 type LoadState =
@@ -60,14 +59,6 @@ export function ClientRequestsList() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [load]);
-
-  function replace(updated: ClientRequest) {
-    setState((s) =>
-      s.status === "success"
-        ? { status: "success", requests: s.requests.map((r) => (r.id === updated.id ? updated : r)) }
-        : s,
-    );
-  }
 
   const latest = state.status === "success" ? latestPerIntake(state.requests) : new Set<string>();
 
@@ -116,7 +107,6 @@ export function ClientRequestsList() {
               <RequestRow
                 request={request}
                 isLatest={latest.has(request.id)}
-                onUpdated={replace}
               />
             </li>
           ))}
@@ -143,15 +133,12 @@ function latestPerIntake(requests: ClientRequest[]): Set<string> {
 function RequestRow({
   request,
   isLatest,
-  onUpdated,
 }: {
   request: ClientRequest;
   /** Only the newest request of a case can lead to choosing another lawyer. */
   isLatest: boolean;
-  onUpdated: (request: ClientRequest) => void;
 }) {
   const niche = request.niche ? (NICHE_LABELS[request.niche] ?? request.niche) : null;
-  const awaiting = isAwaitingLawyer(request.status);
   const chooseAnother = isLatest && request.intakeId !== null && canChooseAnotherLawyer(request.status);
 
   return (
@@ -187,7 +174,7 @@ function RequestRow({
         ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          {awaiting ? <MockLawyerResponse requestId={request.id} onDone={onUpdated} /> : <span />}
+          <span />
           {request.intakeId ? (
             <div className="flex flex-wrap items-center gap-3">
               {chooseAnother ? (

@@ -227,7 +227,11 @@ def test_case_visibility(api, db) -> None:
     assert resp.status_code == 200
     assert resp.json()["request_id"] == request_id
     assert resp.json()["summary"] == db.get(Request, uuid.UUID(request_id)).summary
+    # SCRUM-360: after accepting, the lawyer can reach the client.
+    assert resp.json()["client_email"] == owner.email
+    assert resp.json()["client_name"] == owner.full_name
     assert [c["id"] for c in client.get("/lawyer/cases").json()] == [case_id]
+    assert client.get("/lawyer/cases").json()[0]["client_email"] == owner.email
 
     act_as(db.get(User, _lawyer(db).user_id))
     assert client.get(f"/lawyer/cases/{case_id}").status_code == 403

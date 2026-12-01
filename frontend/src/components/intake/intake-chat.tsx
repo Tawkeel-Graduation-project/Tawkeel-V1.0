@@ -45,7 +45,10 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
         setError(intakeErrorCopy[code]);
         if (code === "conflict") {
           try {
-            onChange(await getIntake(intake.id, token));
+            const fresh = await getIntake(intake.id, token);
+            onChange(fresh);
+            // Closed for inactivity (SCRUM-337): the banner below explains it.
+            if (fresh.exitReason === "abandoned") setError(null);
           } catch {
             /* keep the current view */
           }
@@ -77,6 +80,9 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
   // Intake ended before every required field was answered (SCRUM-336).
   const endedWithGaps =
     intake.complete && REQUIRED_FIELDS.some((f) => intake.fields[f]?.status === "not_provided");
+  const abandoned = intake.exitReason === "abandoned";
+  // Abandoned before the client said what happened: nothing to review (SCRUM-337).
+  const discarded = abandoned && !intake.complete;
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_17rem]">
@@ -154,13 +160,26 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
             >
               <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-success" />
               <span>
-                {endedWithGaps
-                  ? "انتهت الأسئلة. ما لم تذكره يظهر «غير مذكور»، ويمكنك إضافته عند "
-                  : "اكتملت المعلومات. الخطوة التالية هي "}
+                {abandoned
+                  ? "أُغلقت جلسة الأسئلة لعدم النشاط لفترة طويلة، واحتفظنا بما ذكرته. ما لم تذكره يظهر «غير مذكور»، ويمكنك إضافته عند "
+                  : endedWithGaps
+                    ? "انتهت الأسئلة. ما لم تذكره يظهر «غير مذكور»، ويمكنك إضافته عند "
+                    : "اكتملت المعلومات. الخطوة التالية هي "}
                 <a href="#summary-review" className="font-semibold text-primary underline underline-offset-2">
                   مراجعة ملخص طلبك
                 </a>{" "}
                 بالأسفل{endedWithGaps ? " قبل الموافقة عليه." : " وتعديله قبل الموافقة عليه."}
+              </span>
+            </div>
+          ) : discarded ? (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl border border-border bg-surface-muted/60 p-3 text-sm text-foreground"
+            >
+              <CircleSlash aria-hidden className="mt-0.5 size-4 shrink-0 text-muted" />
+              <span>
+                انتهت هذه الجلسة لعدم النشاط قبل أن نعرف ما حدث معك. ارجع إلى المحادثة واضغط «طلب محامٍ»
+                لبدء طلب جديد.
               </span>
             </div>
           ) : (
@@ -240,7 +259,15 @@ function FieldRow({
           {optional ? <span className="ms-1 font-normal text-muted">(اختياري)</span> : null}
         </span>
         <p className="line-clamp-2 text-muted">
-          {status === "provided" ? value : status === "not_provided" ? "غير مذكور" : current ? "نسأل عنه الآن…" : "—"}
+          {status === "provided"
+            ? value
+            : status === "not_provided"
+              ? "غير مذكور"
+              : current
+                ? "نسأل عنه الآن…"
+                : field === "niche"
+                  ? "نحدده من كلامك"
+                  : "—"}
         </p>
       </div>
     </div>

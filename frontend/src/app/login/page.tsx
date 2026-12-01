@@ -53,12 +53,19 @@ export default function LoginPage() {
     try {
       const session = await login({ identifier: isEmail(id) ? id : normalizeDigits(id), password });
       startSession(session); // AuthLayout redirects to the role's home
+      // Next keeps this page's state when the user comes back after signing
+      // out, so clear "submitting" or the button stays stuck on "جارٍ…".
+      setSubmitting(false);
     } catch (err) {
       const code = err instanceof AuthError ? err.code : "unknown";
       setFormError(
         code === "invalid_credentials"
           ? "البريد الإلكتروني أو رقم الهاتف أو كلمة المرور غير صحيحة."
-          : code === "network"
+          : code === "phone_not_supported"
+            ? "تسجيل الدخول برقم الهاتف غير متاح حالياً. استخدم بريدك الإلكتروني."
+            : code === "rate_limited"
+              ? "محاولات كثيرة غير ناجحة. انتظر قليلاً ثم حاول مرة أخرى."
+              : code === "network"
             ? "تعذّر الاتصال بالخادم. تحقّق من اتصالك وحاول مرة أخرى."
             : "حدث خطأ غير متوقع. حاول مرة أخرى.",
       );

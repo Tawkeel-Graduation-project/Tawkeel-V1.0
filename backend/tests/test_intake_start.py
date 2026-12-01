@@ -282,6 +282,31 @@ class TestStartIntakeEndpoint:
             )
         assert resp.status_code == 200
 
+    def test_restart_checks_the_existing_intake_for_abandonment(self, api) -> None:
+        """SCRUM-337: a stale intake is closed before start_intake looks for it."""
+        client, set_user, db = api
+        user = _client()
+        set_user(user)
+        conv = Conversation(id=uuid.uuid4(), user_id=user.id, type="qa")
+        db.scalar.return_value = conv
+        stale = _workflow(conversation_id=conv.id)
+        with (
+            patch("app.client.router.find_active_intake", return_value=stale),
+            patch("app.client.router.close_if_abandoned") as close,
+            patch(
+                "app.client.router.start_intake",
+                return_value=StartIntakeResult(workflow=_workflow(), created=True),
+            ) as start,
+        ):
+            resp = client.post(
+                "/client/intakes", json={"conversation_id": str(conv.id)}
+            )
+        assert resp.status_code == 201
+        assert close.call_args.args[1] is stale
+        assert close.call_args.kwargs["actor_id"] == user.id
+        assert close.call_args.kwargs["after"].total_seconds() == 24 * 3600
+        start.assert_called_once()
+
     def test_no_answer_yet_returns_422(self, api) -> None:
         client, _, _ = api
         with patch(

@@ -67,12 +67,12 @@ async def measure() -> None:
             best = 1.0 - min(distance for _chunk, distance in results)
             articles = ", ".join(str(c.article_number) for c, _d in results)
             scores[label].append(best)
-            print(f"{label:<4} {best:.3f}  [{articles}]  {question}")
+            print(f"{label:<4} {best:.4f}  [{articles}]  {question}")
 
     lowest_in, highest_out = min(scores["in"]), max(scores["out"])
     print()
-    print(f"in:  min {lowest_in:.3f}  median {statistics.median(scores['in']):.3f}")
-    print(f"out: max {highest_out:.3f}  median {statistics.median(scores['out']):.3f}")
+    print(f"in:  min {lowest_in:.4f}  median {statistics.median(scores['in']):.3f}")
+    print(f"out: max {highest_out:.4f}  median {statistics.median(scores['out']):.3f}")
     print(f"current RETRIEVAL_MIN_SCORE: {settings.retrieval_min_score}")
     if highest_out < lowest_in:
         print(

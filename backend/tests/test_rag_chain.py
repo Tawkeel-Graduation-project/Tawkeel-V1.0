@@ -513,7 +513,7 @@ def test_rag_settings_defaults_and_bounds() -> None:
 
     settings = Settings(**base)
     assert settings.rag_top_k == 8 and settings.rag_max_distance is None
-    assert settings.retrieval_min_score == 0.5
+    assert settings.retrieval_min_score == 0.40
     assert Settings(**base, rag_max_distance=0.4).rag_max_distance == 0.4
     assert Settings(**base, retrieval_min_score=0.7).retrieval_min_score == 0.7
     for bad in [
@@ -580,7 +580,7 @@ async def test_confidence_threshold_uses_settings_default_when_none() -> None:
         provider=provider,
         min_score=None,
     )
-    # Default is 0.5; score 0.2 < 0.5 triggers refusal without calling LLM
+    # Default is 0.40; confidence 0.2 < 0.40 triggers refusal without the LLM
     assert outcome.ok
     assert outcome.answer.status == AnswerStatus.NO_SOURCE
     assert outcome.attempts == 0

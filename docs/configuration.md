@@ -1,0 +1,42 @@
+# Configuration
+
+Back to the [README](../README.md). Copy `.env.example` to `.env`; it documents every setting with comments.
+
+Settings are loaded from environment variables or the root `.env` file:
+
+| Variable | Default | Description |
+|---|---|---|
+| `DATABASE_URL` | Required | PostgreSQL URL used by the app and migration/seed scripts |
+| `JWT_SECRET_KEY` | Required | At least 32 characters, at least 8 distinct characters, no edge whitespace, and not a `replace_with...` placeholder |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Token lifetime from 1 to 1440 minutes |
+| `LOGIN_RATE_LIMIT_IP_MAX_FAILURES` | `20` | Failed logins per client IP in the sliding window, from 1 to 100 |
+| `LOGIN_RATE_LIMIT_EMAIL_MAX_FAILURES` | `5` | Failed logins per normalized email in the sliding window, from 1 to 100 |
+| `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `900` | Sliding-window duration, from 1 to 86400 seconds |
+| `LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | Maximum in-memory IP and email keys per process; bounded from 1 to 10000 |
+| `APP_ENV` | `development` | Runtime environment name |
+| `LOG_LEVEL` | `INFO` | Application log verbosity |
+| `LLM_PROVIDER` | `mock` | `mock`, or `ollama` / `local` for an Ollama or other OpenAI-compatible server |
+| `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
+| `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |
+| `EMBEDDING_MODEL` | `snowflake-arctic-embed2` | Ollama embedding model (1024 dimensions) |
+| `EMBEDDING_API_BASE` | `LLM_API_BASE` | Embedding server URL |
+| `RAG_CHAT_TOP_K` | `3` | Articles the chat reads per question |
+| `RAG_CHAT_MAX_CLAIMS` | `3` | Most sentences per chat answer |
+| `RAG_CHAT_SOURCE_CHARS` | `1000` | Characters of each article the model reads |
+| `RETRIEVAL_MIN_SCORE` | `0.40` | Minimum confidence to answer (calibrated, see above) |
+| `RAG_REPAIR_ANSWERS` | `false` | Regenerate answers that cite unknown articles |
+| `RAG_ANSWER_CACHE` / `RAG_ANSWER_CACHE_PATH` | `true` / `.cache/rag_answers.json` | Saved answers for repeated questions |
+| `MODEL_WARMUP` | `true` | Load the models and read the chat prompt at startup |
+| `INTAKE_MAX_QUESTIONS` | `15` | Question cap for the intake agent |
+| `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
+| `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
+| `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
+| `POSTGRES_USER` | Required by Compose | PostgreSQL user |
+| `POSTGRES_PASSWORD` | Required by Compose | PostgreSQL password |
+| `POSTGRES_PORT` | Required by Compose | Host port mapped to PostgreSQL |
+
+Generate a suitable signing key with:
+
+```sh
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```

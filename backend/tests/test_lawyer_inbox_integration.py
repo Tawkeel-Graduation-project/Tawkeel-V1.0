@@ -248,6 +248,8 @@ def test_detail_has_the_approved_snapshot_and_nothing_else(api, db) -> None:
     assert data["summary"] == get_approved_summary(db.get(Workflow, wf.id))
     assert set(data["summary"]) == {
         "fields",
+        "overview",
+        "cited_articles",
         "approved_at",
         "approved_by",
         "consent_id",

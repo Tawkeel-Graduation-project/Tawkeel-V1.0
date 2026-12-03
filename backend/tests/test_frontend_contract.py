@@ -1,0 +1,540 @@
+"""Frontend <-> backend contract tests (SCRUM-440).
+
+The frontend (``frontend/src/lib/**``) calls the backend with fixed URLs, bodies
+and response fields. These tests read the backend's own OpenAPI description, so
+they need no database, and fail when the two drift apart:
+
+- every call the frontend makes exists, with the method and success status it
+  expects;
+- every body field and query parameter the frontend sends is accepted;
+- every response field the frontend reads is returned;
+- every API path written in the frontend is listed in ``FRONTEND_CALLS``
+  (so a new call cannot skip the contract);
+- the values both sides hard-code (intake fields, niches, urgency, request
+  statuses, summary length limits) are the same.
+
+Behaviour (409/404/403 rules, ownership, audit) is covered by the integration
+tests listed in ``docs/integration-plan.md``. When you add or change a frontend
+call, update ``FRONTEND_CALLS`` in the same pull request.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+import pytest
+from services.intake.fields import ALL_FIELDS, SUMMARY_MAX_LENGTH, Urgency
+from services.intake.niches import Niche
+from services.requests.states import RequestStatus
+
+from app.main import app
+
+FRONTEND_LIB = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib"
+needs_frontend = pytest.mark.skipif(
+    not FRONTEND_LIB.is_dir(), reason="frontend sources are not in this checkout"
+)
+
+
+@dataclass(frozen=True)
+class Call:
+    """One backend call the frontend makes, and what it relies on."""
+
+    source: str  # frontend file (under frontend/src/lib) that makes the call
+    method: str
+    path: str  # OpenAPI path template
+    status: int  # success status the frontend expects
+    sends: tuple[str, ...] = ()  # JSON body fields
+    query: tuple[str, ...] = ()  # query parameters
+    # Response fields read. "a.b" goes into an object (or each list item);
+    # "*" means "each value of a dict" (e.g. intake ``fields``).
+    reads: tuple[str, ...] = ()
+
+
+_INTAKE_REQUEST = (
+    "id",
+    "lawyer_id",
+    "status",
+    "created_at",
+    "responded_at",
+    "decline_reason",
+)
+_INTAKE_READS = (
+    "id",
+    "kind",
+    "status",
+    "phase",
+    "conversation_id",
+    "context_source",
+    "context_messages.role",
+    "context_messages.content",
+    "context_messages.citations",
+    "fields.*.status",
+    "fields.*.value",
+    "turns.role",
+    "turns.content",
+    "turns.field",
+    "complete",
+    "exit_reason",
+    "case_summary.source",
+    "case_summary.overview",
+    "case_summary.evidence",
+    "case_summary.cited_articles.source_name",
+    "case_summary.cited_articles.article_number",
+    "case_summary.cited_articles.title",
+    "summary_flags",
+    "approved_at",
+    "created_at",
+    *(f"request.{f}" for f in _INTAKE_REQUEST),
+    *(f"previous_requests.{f}" for f in _INTAKE_REQUEST),
+)
+_LAWYER_REQUEST_READS = (
+    "id",
+    "niche",
+    "status",
+    "created_at",
+    "responded_at",
+    "decline_reason",
+    "case_id",
+    "summary",
+)
+_LAWYER_CASE_READS = (
+    "id",
+    "request_id",
+    "status",
+    "summary",
+    "notes",
+    "client_name",
+    "client_email",
+    "created_at",
+    "updated_at",
+)
+_CHAT_READS = (
+    "conversation_id",
+    "reply.kind",
+    "reply.claims.text",
+    "reply.claims.source_ids",
+    "reply.claims.supported",
+    "reply.citations.label",
+    "reply.citations.source_type",
+    "reply.citations.source_name",
+    "reply.citations.article_number",
+    "reply.citations.url",
+    "reply.citations.excerpt",
+    "reply.has_unsupported_claims",
+    "reply.clarification_question",
+    "reply.notice.kind",
+    "reply.notice.message_ar",
+    "reply.notice.retryable",
+    "reply.notice.show_lawyer_cta",
+)
+
+FRONTEND_CALLS: tuple[Call, ...] = (
+    # --- auth (lib/auth/api.ts) ---------------------------------------------
+    Call(
+        "auth/api.ts",
+        "POST",
+        "/auth/register",
+        201,
+        sends=("email", "password", "full_name", "role"),
+    ),
+    Call(
+        "auth/api.ts",
+        "POST",
+        "/auth/login",
+        200,
+        sends=("email", "password"),
+        reads=("access_token", "expires_in"),
+    ),
+    Call(
+        "auth/api.ts",
+        "GET",
+        "/auth/me",
+        200,
+        reads=("id", "email", "full_name", "role"),
+    ),
+    # --- legal assistant (lib/chat/api.ts) ----------------------------------
+    Call(
+        "chat/api.ts",
+        "POST",
+        "/client/chat",
+        200,
+        sends=("question", "conversation_id"),
+        reads=_CHAT_READS,
+    ),
+    # Streams newline-delimited JSON events: no response schema to check.
+    Call(
+        "chat/api.ts",
+        "POST",
+        "/client/chat/stream",
+        200,
+        sends=("question", "conversation_id"),
+    ),
+    # --- intake, summary, approval, send (lib/intake/api.ts) -----------------
+    Call(
+        "intake/api.ts",
+        "POST",
+        "/client/intakes",
+        201,
+        sends=("conversation_id", "messages"),
+        reads=_INTAKE_READS,
+    ),
+    Call(
+        "intake/api.ts",
+        "GET",
+        "/client/intakes/{intake_id}",
+        200,
+        reads=_INTAKE_READS,
+    ),
+    Call(
+        "intake/api.ts",
+        "POST",
+        "/client/intakes/{intake_id}/turns",
+        200,
+        sends=("content",),
+        reads=_INTAKE_READS,
+    ),
+    Call(
+        "intake/api.ts",
+        "PATCH",
+        "/client/intakes/{intake_id}/summary",
+        200,
+        sends=("fields",),
+        reads=_INTAKE_READS,
+    ),
+    Call(
+        "intake/api.ts",
+        "POST",
+        "/client/intakes/{intake_id}/approve",
+        200,
+        sends=("confirmed", "fields"),
+        reads=_INTAKE_READS,
+    ),
+    Call(
+        "intake/api.ts",
+        "GET",
+        "/client/lawyers",
+        200,
+        reads=(
+            "id",
+            "full_name",
+            "niches",
+            "city",
+            "fee_min",
+            "fee_max",
+            "years_experience",
+            "bio",
+        ),
+    ),
+    # The frontend re-reads the intake after sending.
+    Call(
+        "intake/api.ts",
+        "POST",
+        "/client/intakes/{intake_id}/send",
+        201,
+        sends=("lawyer_id",),
+    ),
+    Call(
+        "intake/api.ts",
+        "GET",
+        "/client/requests",
+        200,
+        reads=(
+            "id",
+            "lawyer_id",
+            "niche",
+            "status",
+            "created_at",
+            "intake_id",
+            "lawyer_name",
+            "responded_at",
+            "decline_reason",
+        ),
+    ),
+    # --- lawyer inbox (lib/lawyer/api.ts) ------------------------------------
+    Call(
+        "lawyer/api.ts",
+        "GET",
+        "/lawyer/requests",
+        200,
+        query=("status",),
+        reads=_LAWYER_REQUEST_READS,
+    ),
+    Call(
+        "lawyer/api.ts",
+        "GET",
+        "/lawyer/requests/{request_id}",
+        200,
+        reads=_LAWYER_REQUEST_READS,
+    ),
+    Call(
+        "lawyer/api.ts",
+        "POST",
+        "/lawyer/requests/{request_id}/accept",
+        200,
+        reads=_LAWYER_REQUEST_READS,
+    ),
+    Call(
+        "lawyer/api.ts",
+        "POST",
+        "/lawyer/requests/{request_id}/decline",
+        200,
+        sends=("reason",),
+        reads=_LAWYER_REQUEST_READS,
+    ),
+    # --- lawyer cases (lib/lawyer/cases.ts) ----------------------------------
+    Call("lawyer/cases.ts", "GET", "/lawyer/cases", 200, reads=_LAWYER_CASE_READS),
+    Call(
+        "lawyer/cases.ts",
+        "GET",
+        "/lawyer/cases/{case_id}",
+        200,
+        reads=_LAWYER_CASE_READS,
+    ),
+    Call(
+        "lawyer/cases.ts",
+        "PATCH",
+        "/lawyer/cases/{case_id}/notes",
+        200,
+        sends=("notes",),
+        reads=_LAWYER_CASE_READS,
+    ),
+    # --- audit trail (lib/audit/timeline.ts) ---------------------------------
+    Call(
+        "audit/timeline.ts",
+        "GET",
+        "/audit/timeline",
+        200,
+        query=("request_id", "case_id", "limit"),
+        reads=("id", "action", "actor.id", "actor.role", "actor.name", "created_at"),
+    ),
+)
+
+
+def _call_id(call: Call) -> str:
+    return f"{call.method} {call.path}"
+
+
+# --- OpenAPI helpers ----------------------------------------------------------
+
+
+@cache
+def _spec() -> dict[str, Any]:
+    return app.openapi()
+
+
+def _resolve(schema: dict[str, Any]) -> dict[str, Any]:
+    while "$ref" in schema:
+        name = schema["$ref"].removeprefix("#/components/schemas/")
+        schema = _spec()["components"]["schemas"][name]
+    return schema
+
+
+def _variants(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """The concrete shapes a schema can take (unwraps refs, Optional, unions)."""
+    schema = _resolve(schema)
+    for key in ("anyOf", "oneOf", "allOf"):
+        if key in schema:
+            return [v for part in schema[key] for v in _variants(part)]
+    if schema.get("type") == "null":
+        return []
+    if schema.get("type") == "array" and "items" in schema:
+        return _variants(schema["items"])  # a list: look inside each item
+    return [schema]
+
+
+def _step(schema: dict[str, Any], name: str) -> dict[str, Any] | None:
+    for variant in _variants(schema):
+        if name == "*":
+            extra = variant.get("additionalProperties")
+            if isinstance(extra, dict):
+                return extra
+        elif name in variant.get("properties", {}):
+            return variant["properties"][name]
+    return None
+
+
+def _has_field(schema: dict[str, Any], dotted: str) -> bool:
+    current: dict[str, Any] | None = schema
+    for name in dotted.split("."):
+        current = _step(current, name) if current is not None else None
+        if current is None:
+            return False
+    return True
+
+
+def _operation(call: Call) -> dict[str, Any]:
+    return _spec()["paths"][call.path][call.method.lower()]
+
+
+def _json_schema(container: dict[str, Any]) -> dict[str, Any] | None:
+    return container.get("content", {}).get("application/json", {}).get("schema")
+
+
+# --- Each frontend call exists and returns what the frontend reads ----------
+
+
+@pytest.mark.parametrize("call", FRONTEND_CALLS, ids=_call_id)
+def test_route_exists_with_method(call: Call) -> None:
+    paths = _spec()["paths"]
+    assert call.path in paths, f"{call.source} calls {call.path}: route missing"
+    assert call.method.lower() in paths[call.path], (
+        f"{call.source} calls {_call_id(call)}: method not allowed"
+    )
+
+
+@pytest.mark.parametrize("call", FRONTEND_CALLS, ids=_call_id)
+def test_success_status_matches_frontend(call: Call) -> None:
+    documented = {
+        code for code in _operation(call)["responses"] if code.startswith("2")
+    }
+    assert str(call.status) in documented, (
+        f"{call.source} expects {call.status} from {_call_id(call)}, "
+        f"backend documents {sorted(documented)}"
+    )
+
+
+@pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.sends], ids=_call_id)
+def test_backend_accepts_body_fields_frontend_sends(call: Call) -> None:
+    body = _operation(call).get("requestBody")
+    assert body is not None, f"{_call_id(call)} takes no JSON body"
+    schema = _json_schema(body)
+    assert schema is not None
+    missing = [f for f in call.sends if not _has_field(schema, f)]
+    assert not missing, f"{call.source} sends {missing} to {_call_id(call)}"
+
+
+@pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.query], ids=_call_id)
+def test_backend_accepts_query_params_frontend_sends(call: Call) -> None:
+    accepted = {
+        p["name"] for p in _operation(call).get("parameters", []) if p["in"] == "query"
+    }
+    missing = sorted(set(call.query) - accepted)
+    assert not missing, f"{call.source} sends ?{missing} to {_call_id(call)}"
+
+
+@pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.reads], ids=_call_id)
+def test_response_has_fields_frontend_reads(call: Call) -> None:
+    response = _operation(call)["responses"][str(call.status)]
+    schema = _json_schema(response)
+    assert schema is not None, f"{_call_id(call)} documents no JSON response"
+    missing = [f for f in call.reads if not _has_field(schema, f)]
+    assert not missing, (
+        f"{call.source} reads {missing} from {_call_id(call)}, backend omits them"
+    )
+
+
+# --- Every API path in the frontend is listed above ---------------------------
+
+# A string or template literal starting with an API path, optionally after
+# ${API_URL}; the path ends at the closing quote or the query string.
+_PATH_LITERAL = re.compile(
+    r"[`\"](?:\$\{API_URL\})?(/(?:auth|client|lawyer|audit|retrieval)/[^`\"?\s]*)"
+)
+
+
+def _normalise(path: str) -> list[str]:
+    # ${x} right after a "/" is a path segment; anywhere else it is a query
+    # string (e.g. `/lawyer/requests${query}`), which is dropped.
+    path = re.sub(r"/\$\{[^}]*\}", "/{}", path)
+    path = re.sub(r"\$\{[^}]*\}", "", path)
+    path = re.sub(r"\{[a-z_]+\}", "{}", path)
+    return [s for s in path.split("/") if s]
+
+
+def _matches(frontend: list[str], backend: list[str]) -> bool:
+    return len(frontend) == len(backend) and all(
+        f == b or "{}" in (f, b) for f, b in zip(frontend, backend, strict=True)
+    )
+
+
+def _frontend_paths() -> list[tuple[str, str]]:
+    found = []
+    for file in sorted(FRONTEND_LIB.rglob("*.ts")):
+        text = file.read_text(encoding="utf-8")
+        # Only files that talk to the backend; others (e.g. navigation.ts)
+        # hold page links like "/client/assistant" that look like API paths.
+        if "API_URL" not in text:
+            continue
+        for match in _PATH_LITERAL.finditer(text):
+            found.append((file.relative_to(FRONTEND_LIB).as_posix(), match.group(1)))
+    return found
+
+
+@needs_frontend
+def test_every_frontend_api_path_is_in_the_contract() -> None:
+    found = _frontend_paths()
+    assert found, "no API paths found in the frontend: is the pattern stale?"
+    listed = [_normalise(c.path) for c in FRONTEND_CALLS]
+    unlisted = [
+        f"{source}: {path}"
+        for source, path in found
+        if not any(_matches(_normalise(path), b) for b in listed)
+    ]
+    assert not unlisted, (
+        "Frontend calls missing from FRONTEND_CALLS (add them with the fields "
+        f"they use): {unlisted}"
+    )
+
+
+# --- Values both sides hard-code ----------------------------------------------
+
+
+def _frontend(name: str) -> str:
+    return (FRONTEND_LIB / name).read_text(encoding="utf-8")
+
+
+def _ts_block(source: str, start: str) -> str:
+    """Text of the [...] or {...} assigned to ``start`` (``start ... = [...]``)."""
+    # Skip the type annotation (e.g. "IntakeFieldKey[]"): the value follows "=".
+    begin = source.index("=", source.index(start))
+    opener = min(
+        (i for i in (source.find("[", begin), source.find("{", begin)) if i != -1)
+    )
+    closer = "]" if source[opener] == "[" else "}"
+    return source[opener : source.index(closer, opener) + 1]
+
+
+def _ts_strings(block: str) -> list[str]:
+    return re.findall(r"\"([a-z_]+)\"", block)
+
+
+def _ts_keys(block: str) -> dict[str, str]:
+    return dict(re.findall(r"^\s*([a-z_]+):\s*([^,\n]+),?", block, re.MULTILINE))
+
+
+@needs_frontend
+def test_intake_fields_match() -> None:
+    source = _frontend("intake/fields.ts")
+    required = _ts_strings(_ts_block(source, "REQUIRED_FIELDS"))
+    optional = _ts_strings(_ts_block(source, "OPTIONAL_FIELDS"))
+    assert required + optional == [f.value for f in ALL_FIELDS]
+
+
+@needs_frontend
+def test_niches_match() -> None:
+    labels = _ts_keys(_ts_block(_frontend("intake/fields.ts"), "NICHE_LABELS"))
+    assert set(labels) == {n.value for n in Niche}
+
+
+@needs_frontend
+def test_urgency_values_match() -> None:
+    labels = _ts_keys(_ts_block(_frontend("intake/fields.ts"), "URGENCY_LABELS"))
+    assert set(labels) == {u.value for u in Urgency}
+
+
+@needs_frontend
+def test_frontend_handles_every_request_status() -> None:
+    known = _ts_strings(_ts_block(_frontend("requests/status.ts"), "const KNOWN"))
+    unhandled = {s.value for s in RequestStatus} - set(known)
+    assert not unhandled, f"frontend has no label for request statuses {unhandled}"
+
+
+@needs_frontend
+def test_summary_length_limits_match() -> None:
+    block = _ts_block(_frontend("intake/api.ts"), "SUMMARY_MAX_LENGTH: Record")
+    frontend = {k: int(v) for k, v in _ts_keys(block).items()}
+    assert frontend == {f.value: n for f, n in SUMMARY_MAX_LENGTH.items()}

@@ -1,0 +1,103 @@
+# January Vertical Slice — Integration Plan (SCRUM-440)
+
+Part of SCRUM-288 *Integrate the end-to-end January vertical slice*.
+
+**Goal:** login → question → cited answer → request a lawyer → intake → summary
+→ approval → lawyer inbox → accept → case → audit trail, all running on the
+deployed environment, with **no manual database edits**.
+
+This plan maps every step to its screen, frontend call, backend endpoint and
+tests, lists what deployment must configure, and records the gaps found while
+integrating. SCRUM-441 (deploy) and SCRUM-442 (walkthrough and bug-bash) follow it.
+
+---
+
+## 1. The flow, step by step
+
+Frontend calls live in `frontend/src/lib/`; backend routes in `backend/app/`.
+"Behaviour tests" are the backend tests that already check the rules for that
+step (status codes, ownership, audit). Every call in this table is also checked
+by the contract tests (section 4).
+
+| # | Step | Screen | Frontend call | Backend endpoint | Behaviour tests |
+|---|------|--------|---------------|------------------|-----------------|
+| 1 | Register / log in | `/register`, `/login` | `auth/api.ts` | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` | `test_auth_integration`, `test_auth_security`, `test_rate_limit` |
+| 2 | Ask a legal question | `/client/assistant` | `chat/api.ts` | `POST /client/chat/stream` (or `POST /client/chat`) | `test_rag_chain`, `test_rag_out_of_corpus`, `test_injection_smoke` |
+| 3 | Cited answer (or a clear refusal) | `/client/assistant` | `chat/api.ts` (reply: `claims`, `citations`, `notice`) | same response | `test_rag_citations`, `test_rag_presenter`, `test_rag_out_of_corpus` |
+| 4 | Request a lawyer | assistant → `/client/requests/{id}` | `intake/api.ts` `startIntake` | `POST /client/intakes` (201, or 200 if one is active) | `test_intake_start` |
+| 5 | Intake questions | `/client/requests/{id}` | `intake/api.ts` `takeIntakeTurn` | `POST /client/intakes/{id}/turns` | `test_intake_turns`, `test_intake_agent` |
+| 6 | Review and edit the summary | `/client/requests/{id}` | `intake/api.ts` `updateIntakeSummary` | `PATCH /client/intakes/{id}/summary` | `test_intake_summary`, `test_intake_summary_integration` |
+| 7 | Approve the summary | `/client/requests/{id}` | `intake/api.ts` `approveIntakeSummary` | `POST /client/intakes/{id}/approve` | `test_intake_summary_integration`, `test_bypass` |
+| 8 | Choose a lawyer and send | `/client/requests/{id}` | `intake/api.ts` `listLawyers`, `sendIntakeToLawyer` | `GET /client/lawyers`, `POST /client/intakes/{id}/send` (201) | `test_request_send`, `test_request_send_integration` |
+| 9 | Lawyer inbox | `/lawyer/requests`, `/lawyer/requests/{id}` | `lawyer/api.ts` | `GET /lawyer/requests?status=`, `GET /lawyer/requests/{id}` | `test_lawyer_inbox`, `test_lawyer_inbox_integration` |
+| 10 | Accept (or decline) | `/lawyer/requests/{id}` | `lawyer/api.ts` `answer` | `POST /lawyer/requests/{id}/accept`, `…/decline` | `test_request_respond`, `test_request_respond_integration`, `test_request_states` |
+| 11 | Client sees the status | `/client/requests`, `/client/requests/{id}` | `intake/api.ts` `listClientRequests`, `getIntake` | `GET /client/requests`, `GET /client/intakes/{id}` | `test_request_status_integration` |
+| 12 | Case opened | `/lawyer/cases`, `/lawyer/cases/{id}` | `lawyer/cases.ts` | `GET /lawyer/cases`, `GET /lawyer/cases/{id}`, `PATCH /lawyer/cases/{id}/notes` | `test_case_creation`, `test_case_creation_integration` |
+| 13 | Audit trail | `/client/requests/{id}`, `/lawyer/requests/{id}`, `/lawyer/cases/{id}` | `audit/timeline.ts` | `GET /audit/timeline?request_id=` or `?case_id=` | `test_audit_timeline`, `test_audit_timeline_integration`, `test_audit_service` |
+| — | Ownership on every step | — | `403` and `404` shown the same | all `/client/*`, `/lawyer/*`, `/audit/*` | `test_ownership`, `test_security_authorization`, `test_rbac_middleware` |
+
+## 2. What deployment must configure (SCRUM-441)
+
+The two halves only talk to each other when all of these are set. Each one,
+if missed, breaks the demo without an obvious error:
+
+| Setting | Where | Why it matters |
+|---------|-------|----------------|
+| `NEXT_PUBLIC_API_URL` | frontend build | **If missing, the frontend silently runs in browser-only practice (mock) mode.** Logins, intakes and requests then live in one browser's storage and never reach the backend. Set it at **build** time (it is baked into the Next.js bundle). |
+| `CORS_ORIGINS` | backend | JSON list that must include the deployed frontend origin, e.g. `'["https://tawkeel.example"]'`. The default only allows `localhost:3000`, so the browser blocks every call from the deployed site. |
+| `LLM_PROVIDER=ollama`, `LLM_MODEL`, `LLM_API_BASE` | backend | The default provider is `mock`: the assistant and intake agent give canned answers. |
+| `EMBEDDING_MODEL`, `EMBEDDING_API_BASE` | backend | Needed for search; without it every question ends in "no reliable source". |
+| `RETRIEVAL_MIN_SCORE` | backend | Calibrated value (`.env.example` suggests `0.40`; use `scripts.measure_retrieval`). |
+| `JWT_SECRET_KEY`, `DATABASE_URL` | backend | Required to start at all. |
+
+`docker-compose.yml` currently only passes the database, JWT and rate-limit
+settings to the backend, and has **no frontend or Ollama service**. Deployment
+needs those added, or set some other way.
+
+**Data, with no manual database edits.** Run these once on the deployed database, in order:
+
+1. `uv run alembic upgrade head`: creates the tables.
+2. `uv run python -m scripts.seed`: creates the demo accounts (password `Demo12345!`), including **verified** lawyers (`manal_anwer.lawyer@tawkeel.test`, `esraa_basic.lawyer@tawkeel.test`, …) and clients (`mariam.client@tawkeel.test`, …).
+3. `uv run python -m scripts.load_corpus`: loads the labour-law articles with their embeddings.
+4. Optional: `uv run python -m scripts.warm_answer_cache` pre-answers the suggested questions, so the demo doesn't wait 25–30 s on a CPU.
+
+## 3. Gaps and risks found
+
+| # | Finding | Impact | Suggested owner / action |
+|---|---------|--------|--------------------------|
+| G1 | Frontend falls back to mock mode when `NEXT_PUBLIC_API_URL` is unset, with no warning | The demo can *look* fine while using no backend at all | SCRUM-441: set it; consider a visible "practice mode" banner |
+| G2 | `docker-compose.yml` lacks the frontend, Ollama, and the LLM/embedding/CORS settings | Deploying with it as-is gives a mock assistant and CORS failures | SCRUM-441 |
+| G3 | Answers take 25–30 s on a CPU (README) | Slow live demo | Warm the answer cache; demo the suggested questions |
+| G4 | Corpus is Labour Law 12/2003, replaced by Law 14/2025 (README) | Content caveat during the demo | Say so in the demo script |
+| G5 | The backend has `GET /client/cases`, but no client screen uses it | After accepting, the **client** sees the status "accepted" but no case page; the case is lawyer-side only | Team decision: is a lawyer-side case enough for January? |
+| G6 | Frontend still labels the legacy status `pending` | Harmless; the backend never sends it now | Can be removed later |
+| ✅ | Retrieval confidence used the farthest chunk (SCRUM-326) | Was inverted | **Fixed on `main`**: now `1 − nearest distance` |
+
+## 4. Contract tests
+
+`backend/tests/test_frontend_contract.py` runs with the normal backend suite
+(`uv run pytest`) and in CI. It reads the backend's OpenAPI description, so it
+needs no database, and checks:
+
+- every call the frontend makes exists, with the expected method and success status;
+- every body field and query parameter the frontend sends is accepted;
+- every response field the frontend reads is returned (nested, e.g. `request.lawyer_id`, `fields.*.status`);
+- every API path written in a frontend file that uses `API_URL` is listed in the test's `FRONTEND_CALLS`, so a new call can't skip the contract;
+- shared values match: intake fields and their order, niches, urgency values, request statuses, summary length limits.
+
+**When you change a call** on either side, update `FRONTEND_CALLS` in the same
+pull request. A failure names the frontend file and the missing field or route.
+The rules behind each call (409/404/403, ownership, audit) stay in the
+behaviour tests listed in section 1.
+
+## 5. Order of work
+
+1. **SCRUM-440** (this): plan and contract tests merged, CI green.
+2. **SCRUM-441**: deploy the backend and frontend with the settings in section 2; run the data steps; check `GET /health` and one login against the deployed URL.
+3. **SCRUM-442**: walk through every row of section 1 on the deployed site, as a client and as a lawyer. Also check the negative paths:
+   - approving after an edit you haven't saved;
+   - sending before approval;
+   - choosing another lawyer after a decline;
+   - opening another client's request (should show "not found").
+
+   File bugs against the owner of the failing step.

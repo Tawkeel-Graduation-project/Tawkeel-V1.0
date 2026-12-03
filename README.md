@@ -80,6 +80,7 @@ docs/       Setup, configuration and design documents, evaluation reports
 | [docs/configuration.md](docs/configuration.md) | Every environment setting and its default |
 | [docs/ai.md](docs/ai.md) | How the legal assistant and the intake agent work, the request flow, known limitations |
 | [docs/auth.md](docs/auth.md) | Authentication API, tokens, login rate limiting |
+| [docs/integration-plan.md](docs/integration-plan.md) | End-to-end flow from question to case, deployment settings, frontend–backend contract tests |
 | [docs/embedding-model-comparison.md](docs/embedding-model-comparison.md) | Choice of the Arabic embedding model |
 | [docs/prompt-eval-report.md](docs/prompt-eval-report.md) | Evaluation of the legal answer prompt |
 | [docs/security-design.md](docs/security-design.md) | Security design and trust boundaries |

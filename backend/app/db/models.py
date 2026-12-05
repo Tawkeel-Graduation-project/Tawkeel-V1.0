@@ -210,6 +210,9 @@ class Consent(Base):
     request_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("requests.id"))
     type: Mapped[str]  # terms | privacy | share_summary
     document_version: Mapped[str]
+    # SHA-256 of the exact text accepted (SCRUM-558); None for older rows.
+    document_sha256: Mapped[str | None] = mapped_column(String(64))
+    # Naive UTC, like the rest of the schema. Rows are never updated (trigger).
     consented_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

@@ -1,12 +1,19 @@
 """FastAPI router for authentication endpoints."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from services.legal.consent import missing_account_consents
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
 from app.auth.email import normalize_email
 from app.auth.rate_limit import RateLimiter, get_login_rate_limiter
-from app.auth.schemas import TokenResponse, UserLogin, UserRegister, UserResponse
+from app.auth.schemas import (
+    MeResponse,
+    TokenResponse,
+    UserLogin,
+    UserRegister,
+    UserResponse,
+)
 from app.auth.security import create_access_token
 from app.auth.service import authenticate_user, register_user
 from app.core.config import get_settings
@@ -81,10 +88,14 @@ def login(
 
 @router.get(
     "/me",
-    response_model=UserResponse,
+    response_model=MeResponse,
 )
 def get_me(
     current_user: User = Depends(get_current_user),
-) -> UserResponse:
-    """Retrieve the public profile of the currently authenticated user."""
-    return UserResponse.model_validate(current_user)
+    db: Session = Depends(get_db),
+) -> MeResponse:
+    """The signed-in user, and which consents (terms, privacy) are still needed."""
+    return MeResponse(
+        **UserResponse.model_validate(current_user).model_dump(),
+        consent_required=missing_account_consents(db, current_user.id),
+    )

@@ -26,7 +26,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.db.models import Consent, Workflow
+from app.db.models import Workflow
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.case_summary import OVERVIEW_MAX_CHARS
@@ -41,14 +41,12 @@ from services.intake.fields import (
 from services.intake.niches import Niche
 from services.intake.service import intake_state
 from services.intake.validation import with_validation
+from services.legal.consent import record_consent
+from services.legal.registry import SHARE_SUMMARY
 from services.workflows.intake import IntakePhase, can_advance_phase
 from services.workflows.service import apply_transition, get_run
 from services.workflows.states import WorkflowStatus
 
-SHARE_SUMMARY_CONSENT_TYPE = "share_summary"
-# shortcut: placeholder version until the consent text is written and
-# lawyer-reviewed (PRD C13); bump it whenever that text changes.
-SHARE_SUMMARY_CONSENT_VERSION = "share-summary-v1"
 # The editable overview paragraph, sent alongside the 10 fields (SCRUM-338).
 OVERVIEW_KEY = "overview"
 
@@ -200,17 +198,21 @@ def approve_summary(
     submitted: dict[str, str | None],
     *,
     actor_id: uuid.UUID,
+    share_summary_version: str | None = None,
 ) -> Workflow:
     """Approve exactly the stored summary and freeze it.
 
     ``submitted`` is what the client saw; a missing key counts as None. Records
-    a ``share_summary`` consent, the approval audit event, and moves the
-    workflow to ``completed`` with phase APPROVED.
+    a ``share_summary`` consent for the current text (SCRUM-558), the approval
+    audit event, and moves the workflow to ``completed`` with phase APPROVED.
+    ``share_summary_version`` is the consent text the client saw; None means
+    the current one (clients that don't send it).
 
     Raises:
         SummaryConflictError: not in review, already approved, a required field
             is still missing, or ``submitted`` differs from the stored summary
             (including unknown keys or values that could never be stored).
+        StaleVersionError: ``share_summary_version`` is not the current one.
     """
     run = get_run(db, run_id, lock=True)
     phase = _phase(run)
@@ -240,14 +242,13 @@ def approve_summary(
         raise SummaryConflictError("The summary changed; review it again")
 
     approved_at = datetime.now(UTC)
-    consent = Consent(
-        user_id=actor_id,
-        type=SHARE_SUMMARY_CONSENT_TYPE,
-        document_version=SHARE_SUMMARY_CONSENT_VERSION,
-        consented_at=approved_at.replace(tzinfo=None),  # column is naive UTC
+    consent = record_consent(
+        db,
+        actor_id,
+        SHARE_SUMMARY,
+        share_summary_version,
+        accepted_at=approved_at.replace(tzinfo=None),  # column is naive UTC
     )
-    db.add(consent)
-    db.flush()
 
     meta = case_summary(intake)
     snapshot = {

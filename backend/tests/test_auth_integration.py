@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from services.legal.registry import CURRENT
 from sqlalchemy import create_engine, event, inspect, select
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,14 @@ from app.auth.security import create_access_token, hash_password
 from app.db.models import User
 from app.db.session import get_db
 from app.main import app
+
+# SCRUM-558: registration needs the current terms and privacy.
+CONSENT = {
+    "accept_terms": True,
+    "accept_privacy": True,
+    "terms_version": CURRENT["terms"],
+    "privacy_version": CURRENT["privacy"],
+}
 
 test_db_url = os.environ.get("TEST_DATABASE_URL")
 if not test_db_url:
@@ -152,6 +161,7 @@ def test_existing_and_unknown_email_receive_identical_block_response(
             "password": password,
             "full_name": "Known",
             "role": "client",
+            **CONSENT,
         },
     )
     client.post(
@@ -193,6 +203,7 @@ def test_another_email_can_login_while_first_email_is_blocked(
                     "password": password,
                     "full_name": "Independent Email",
                     "role": "client",
+                    **CONSENT,
                 },
             ).status_code
             == 201
@@ -229,6 +240,7 @@ def test_success_resets_email_but_keeps_ip_failures(client: TestClient) -> None:
                 "password": password,
                 "full_name": "Reset",
                 "role": "client",
+                **CONSENT,
             },
         ).status_code
         == 201
@@ -263,6 +275,7 @@ def test_successful_login_does_not_clear_ip_counter(client: TestClient) -> None:
                     "password": password,
                     "full_name": "IP Counter",
                     "role": "client",
+                    **CONSENT,
                 },
             ).status_code
             == 201
@@ -366,6 +379,7 @@ def test_register_success_response_omits_credentials(
         "password": "SecurePassword123!",
         "full_name": "  Adham Sabry  ",
         "role": "client",
+        **CONSENT,
     }
     response = client.post("/auth/register", json=payload)
     assert response.status_code == status.HTTP_201_CREATED
@@ -396,6 +410,7 @@ def test_register_duplicate_email_including_case_variation_gives_409(
         "password": "ValidPassword123!",
         "full_name": "First User",
         "role": "client",
+        **CONSENT,
     }
     response1 = client.post("/auth/register", json=first_payload)
     assert response1.status_code == status.HTTP_201_CREATED
@@ -406,6 +421,7 @@ def test_register_duplicate_email_including_case_variation_gives_409(
         "password": "ValidPassword123!",
         "full_name": "Second User",
         "role": "lawyer",
+        **CONSENT,
     }
     response2 = client.post("/auth/register", json=second_payload)
     assert response2.status_code == status.HTTP_409_CONFLICT
@@ -418,6 +434,7 @@ def test_register_admin_role_rejected(client: TestClient) -> None:
         "password": "ValidPassword123!",
         "full_name": "Admin Attempt",
         "role": "admin",
+        **CONSENT,
     }
     response = client.post("/auth/register", json=payload)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -433,6 +450,7 @@ def test_register_short_password_rejected(
         "password": password[:5],
         "full_name": "Short PW",
         "role": "client",
+        **CONSENT,
     }
     response = client.post("/auth/register", json=payload)
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -453,6 +471,7 @@ def test_auth_validation_errors_redact_passwords_and_keep_field_details(
             "email": "missing.name@example.com",
             "password": register_password,
             "role": "client",
+            **CONSENT,
         },
     )
     assert register_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -493,6 +512,7 @@ def test_login_password_length_is_checked_before_limiter_db_and_argon(
                 "password": "CorrectPassword123!",
                 "full_name": "Password Boundary",
                 "role": "client",
+                **CONSENT,
             },
         ).status_code
         == status.HTTP_201_CREATED
@@ -545,6 +565,7 @@ def test_auth_payload_reprs_do_not_include_passwords() -> None:
         password=register_password,
         full_name="Repr Register",
         role="client",
+        **CONSENT,
     )
     login = UserLogin(email="repr.login@example.com", password=login_password)
 
@@ -560,6 +581,7 @@ def test_login_success_and_cache_control_no_store(client: TestClient) -> None:
         "password": "MySecretPassword123!",
         "full_name": "Login User",
         "role": "lawyer",
+        **CONSENT,
     }
     reg_response = client.post("/auth/register", json=register_payload)
     assert reg_response.status_code == status.HTTP_201_CREATED
@@ -587,6 +609,7 @@ def test_lowercase_bearer_scheme_is_accepted(client: TestClient) -> None:
             "password": password,
             "full_name": "Lowercase Bearer",
             "role": "client",
+            **CONSENT,
         },
     )
     assert register_response.status_code == status.HTTP_201_CREATED
@@ -611,6 +634,7 @@ def test_login_wrong_password_and_unknown_email_are_identical(
         "password": "CorrectPassword123!",
         "full_name": "Known Account",
         "role": "client",
+        **CONSENT,
     }
     client.post("/auth/register", json=register_payload)
 
@@ -647,6 +671,7 @@ def test_auth_me_scenarios(client: TestClient, db_session: Session) -> None:
         "password": "MyPassword123!",
         "full_name": "Me Tester",
         "role": "client",
+        **CONSENT,
     }
     reg_response = client.post("/auth/register", json=register_payload)
     user_id = reg_response.json()["id"]
@@ -743,6 +768,7 @@ def test_registration_and_login_share_canonical_idn_email(
             "password": password,
             "full_name": "Canonical Email",
             "role": "client",
+            **CONSENT,
         },
     )
     assert register_response.status_code == status.HTTP_201_CREATED
@@ -771,6 +797,7 @@ def test_registration_and_login_share_canonical_idn_email(
             "password": password,
             "full_name": "Duplicate Canonical Email",
             "role": "client",
+            **CONSENT,
         },
     )
     assert duplicate.status_code == status.HTTP_409_CONFLICT
@@ -791,6 +818,7 @@ def test_registration_canonicalizes_unicode_and_surrounding_whitespace(
                 "password": password,
                 "full_name": "Canonical Email",
                 "role": "client",
+                **CONSENT,
             },
         )
         assert response.status_code == status.HTTP_201_CREATED
@@ -840,6 +868,7 @@ def test_full_name_rejects_nul_and_accepts_unicode_names(
                 "password": secrets.token_urlsafe(18),
                 "full_name": full_name,
                 "role": "client",
+                **CONSENT,
             },
         )
         return response.status_code
@@ -857,6 +886,7 @@ def test_nul_email_is_rejected_without_database_error(client: TestClient) -> Non
             "password": secrets.token_urlsafe(18),
             "full_name": "Nul Email",
             "role": "client",
+            **CONSENT,
         },
     )
     login_response = client.post(
@@ -880,6 +910,7 @@ def test_password_with_nul_is_processed_without_server_error(
             "password": password,
             "full_name": "Nul Password",
             "role": "client",
+            **CONSENT,
         },
     )
     assert register_response.status_code == 201

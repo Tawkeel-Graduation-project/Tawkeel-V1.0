@@ -53,6 +53,8 @@ class SendRequestBody(BaseModel):
     """Send the approved summary to a lawyer; the server supplies the summary."""
 
     lawyer_id: uuid.UUID
+    # SCRUM-558: as in ApproveSummaryRequest; each send is its own consent.
+    share_summary_version: str | None = Field(default=None, max_length=64)
 
 
 class SentRequestResponse(BaseModel):
@@ -345,3 +347,6 @@ class ApproveSummaryRequest(BaseModel):
     # Only compared with the stored summary: extra keys are a mismatch (409),
     # so the cap here just bounds the payload.
     fields: SummaryFields = Field(max_length=MAX_APPROVE_FIELDS)
+    # SCRUM-558: the share_summary consent text shown (GET /legal/share_summary).
+    # Omitted: the current one is recorded. Stale: 409 stale_version.
+    share_summary_version: str | None = Field(default=None, max_length=64)

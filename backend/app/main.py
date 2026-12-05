@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,6 +18,8 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.warmup import start_warmup
 from app.lawyer.router import router as lawyer_router
+from app.legal.dependencies import require_consent
+from app.legal.router import consents_router, legal_router
 from app.llm.router import router as llm_router
 from app.retrieval.router import router as retrieval_router
 from app.tools.router import router as tools_router
@@ -65,6 +67,7 @@ async def sensitive_validation_exception_handler(
             "/tools/",
             "/llm/",
             "/admin/",
+            "/me/",
         )
     ):
         return await request_validation_exception_handler(request, exc)
@@ -76,14 +79,24 @@ async def sensitive_validation_exception_handler(
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-app.include_router(audit_router, prefix="/audit", tags=["audit"])
+# Everything except /auth, /legal, /me/consents and /health needs the current
+# terms and privacy consents (SCRUM-558).
+CONSENTED = [Depends(require_consent)]
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
-app.include_router(retrieval_router, prefix="/retrieval", tags=["retrieval"])
-app.include_router(client_router, prefix="/client", tags=["client"])
-app.include_router(lawyer_router, prefix="/lawyer", tags=["lawyer"])
-app.include_router(tools_router, prefix="/tools", tags=["tools"])
-app.include_router(llm_router, prefix="/llm", tags=["llm"])
-app.include_router(admin_router, prefix="/admin", tags=["admin"])
+app.include_router(legal_router, prefix="/legal", tags=["legal"])
+app.include_router(consents_router, prefix="/me", tags=["legal"])
+for router, prefix in (
+    (audit_router, "audit"),
+    (retrieval_router, "retrieval"),
+    (client_router, "client"),
+    (lawyer_router, "lawyer"),
+    (tools_router, "tools"),
+    (llm_router, "llm"),
+    (admin_router, "admin"),
+):
+    app.include_router(
+        router, prefix=f"/{prefix}", tags=[prefix], dependencies=CONSENTED
+    )
 
 
 @app.get("/health")

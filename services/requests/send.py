@@ -14,16 +14,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.models import Consent, LawyerProfile, Request, User
+from app.db.models import LawyerProfile, Request, User
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.fields import FieldStatus, IntakeField
-from services.intake.summary import (
-    SHARE_SUMMARY_CONSENT_TYPE,
-    SHARE_SUMMARY_CONSENT_VERSION,
-    SummaryNotApprovedError,
-    get_approved_summary,
-)
+from services.intake.summary import SummaryNotApprovedError, get_approved_summary
+from services.legal.consent import record_consent
+from services.legal.registry import SHARE_SUMMARY, check_current
 from services.requests.states import RequestStatus
 from services.workflows.service import get_run
 
@@ -85,6 +82,7 @@ def send_request(
     lawyer_id: uuid.UUID,
     *,
     actor_id: uuid.UUID,
+    share_summary_version: str | None = None,
 ) -> Request:
     """Create a ``sent`` request carrying the approved summary snapshot.
 
@@ -96,7 +94,10 @@ def send_request(
         SendConflictError: summary not approved, the latest request is still
             sent/accepted, or this lawyer already declined this intake.
         LawyerUnavailableError: unknown or unverified lawyer.
+        StaleVersionError: ``share_summary_version`` is not the current one
+            (None means the current one).
     """
+    check_current(SHARE_SUMMARY, share_summary_version)  # before any change
     run = get_run(db, intake_id, lock=True)
     try:
         snapshot = get_approved_summary(run)
@@ -146,14 +147,9 @@ def send_request(
             ) from exc
         raise
 
-    consent = Consent(
-        user_id=actor_id,
-        request_id=request.id,
-        type=SHARE_SUMMARY_CONSENT_TYPE,
-        document_version=SHARE_SUMMARY_CONSENT_VERSION,
+    consent = record_consent(
+        db, actor_id, SHARE_SUMMARY, share_summary_version, request_id=request.id
     )
-    db.add(consent)
-    db.flush()
     log_event(
         db,
         actor_id=actor_id,

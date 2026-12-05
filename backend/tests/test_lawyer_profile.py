@@ -19,6 +19,7 @@ from services.lawyers.profile import (
     ProfileValidationError,
     update_profile,
 )
+from services.legal.registry import CURRENT
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
@@ -28,6 +29,14 @@ from app.db.models import AuditEvent, LawyerProfile, User
 from app.db.session import get_db
 from app.lawyer.schemas import UpdateLawyerProfileRequest
 from app.main import app
+
+# SCRUM-558: registration needs the current terms and privacy.
+CONSENT = {
+    "accept_terms": True,
+    "accept_privacy": True,
+    "terms_version": CURRENT["terms"],
+    "privacy_version": CURRENT["privacy"],
+}
 
 PROFILE_KEYS = {
     "id",
@@ -96,7 +105,11 @@ def test_register_creates_a_profile_only_for_lawyers(monkeypatch, role) -> None:
         db.add.call_args_list[0].args[0], "id", new_id
     )
     payload = UserRegister(
-        email="new@example.com", password="ValidPassword123!", full_name="س", role=role
+        email="new@example.com",
+        password="ValidPassword123!",
+        full_name="س",
+        role=role,
+        **CONSENT,
     )
 
     register_user(db, payload)

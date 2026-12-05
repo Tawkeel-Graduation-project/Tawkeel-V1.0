@@ -1,6 +1,14 @@
 """Authentication service layer for user registration and authentication."""
 
 from fastapi import HTTPException, status
+from services.legal.consent import record_consent
+from services.legal.registry import (
+    ACCOUNT_DOCS,
+    CURRENT,
+    PRIVACY,
+    TERMS,
+    current_versions,
+)
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -16,6 +24,15 @@ def register_user(db: Session, data: UserRegister) -> User:
 
     Catches unique constraints to handle duplicate email race conditions.
     """
+    seen = {TERMS: data.terms_version, PRIVACY: data.privacy_version}
+    if any(seen[doc] != CURRENT[doc] for doc in ACCOUNT_DOCS):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "stale_version",
+                "versions": current_versions(ACCOUNT_DOCS),
+            },
+        )
     email = normalize_email(str(data.email))
     existing_user = db.scalar(select(User).where(User.email == email))
     if existing_user is not None:
@@ -32,11 +49,14 @@ def register_user(db: Session, data: UserRegister) -> User:
     )
     db.add(user)
     try:
+        db.flush()
         if user.role == "lawyer":
             # Same transaction: a lawyer never exists without a profile. It
             # stays unverified (hidden from clients) until an admin checks it.
-            db.flush()
             db.add(LawyerProfile(user_id=user.id, verified=False))
+        # SCRUM-558: the user and both consents are written together or not at all.
+        for doc in ACCOUNT_DOCS:
+            record_consent(db, user.id, doc, seen[doc])
         db.commit()
         db.refresh(user)
         return user

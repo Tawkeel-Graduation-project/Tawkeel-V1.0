@@ -7,6 +7,7 @@ import os
 from datetime import datetime, time
 
 from argon2 import PasswordHasher
+from services.legal.consent import missing_account_consents, record_consent
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -106,6 +107,13 @@ def get_engine():
     return create_engine(url)
 
 
+def _ensure_consents(session: Session, user: User) -> None:
+    """Demo accounts accept the current terms and privacy (SCRUM-558), so they
+    can log in and use the app. Real users accept them at /auth/register."""
+    for doc in missing_account_consents(session, user.id):
+        record_consent(session, user.id, doc)
+
+
 def seed(session: Session) -> int:
     hasher = PasswordHasher()
     created = 0
@@ -113,6 +121,7 @@ def seed(session: Session) -> int:
     for data in USERS:
         exists = session.scalar(select(User).where(User.email == data["email"]))
         if exists:
+            _ensure_consents(session, exists)
             continue
 
         user = User(
@@ -149,6 +158,7 @@ def seed(session: Session) -> int:
                 )
             )
 
+        _ensure_consents(session, user)
         created += 1
 
     session.commit()

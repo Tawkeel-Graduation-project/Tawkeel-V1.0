@@ -16,6 +16,7 @@ from services.intake.summary import (
     approve_summary,
     update_summary,
 )
+from services.legal.registry import StaleVersionError
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
 from services.rag.answer_cache import AnswerCache
@@ -514,6 +515,13 @@ def update_client_intake_summary(
     return _intake_response(db, run)
 
 
+def _stale(exc: StaleVersionError) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"code": "stale_version", "versions": exc.versions},
+    )
+
+
 @router.post("/intakes/{intake_id}/approve", response_model=IntakeResponse)
 def approve_client_intake_summary(
     intake_id: uuid.UUID,
@@ -528,7 +536,15 @@ def approve_client_intake_summary(
     """
     _owned_intake(db, intake_id, current_user)
     try:
-        run = approve_summary(db, intake_id, payload.fields, actor_id=current_user.id)
+        run = approve_summary(
+            db,
+            intake_id,
+            payload.fields,
+            actor_id=current_user.id,
+            share_summary_version=payload.share_summary_version,
+        )
+    except StaleVersionError as exc:
+        raise _stale(exc) from exc
     except (SummaryConflictError, SummaryValidationError) as exc:
         raise _summary_http_error(exc) from exc
     db.commit()
@@ -556,7 +572,15 @@ def send_client_intake(
     """
     _owned_intake(db, intake_id, current_user)
     try:
-        req = send_request(db, intake_id, payload.lawyer_id, actor_id=current_user.id)
+        req = send_request(
+            db,
+            intake_id,
+            payload.lawyer_id,
+            actor_id=current_user.id,
+            share_summary_version=payload.share_summary_version,
+        )
+    except StaleVersionError as exc:
+        raise _stale(exc) from exc
     except LawyerUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)

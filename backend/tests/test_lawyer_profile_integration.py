@@ -15,6 +15,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi.testclient import TestClient
 from services.audit.actions import AuditAction
+from services.legal.registry import CURRENT
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
@@ -112,6 +113,10 @@ def _register(client, role: str) -> User:
             "password": "ValidPassword123!",
             "full_name": "أ. جديد",
             "role": role,
+            "accept_terms": True,
+            "accept_privacy": True,
+            "terms_version": CURRENT["terms"],
+            "privacy_version": CURRENT["privacy"],
         },
     )
     assert resp.status_code == 201, resp.text

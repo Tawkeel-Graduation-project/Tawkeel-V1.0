@@ -37,6 +37,21 @@ class Settings(BaseSettings):
     # answer can make up to 3 calls (repair + transient retry): ~6 min worst case,
     # so the HTTP endpoint should set its own overall deadline.
     llm_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
+    # Attempts per model call on 429/5xx/network/timeout (1 = no retry), with
+    # exponential backoff from llm_retry_backoff_seconds. Applies to openai;
+    # a local model keeps one attempt.
+    llm_max_attempts: int = Field(default=3, ge=1, le=6)
+    llm_retry_backoff_seconds: float = Field(default=0.5, ge=0.0, le=30.0)
+    # LLM_PROVIDER=openai (SCRUM-526). Client text is only sent through a
+    # registered redaction filter (services.llm.outbound); the override below
+    # sends it unredacted and is for local development only.
+    openai_api_key: SecretStr | None = Field(default=None)
+    openai_model: str | None = Field(default=None)  # required for openai
+    openai_api_base: str = Field(default="https://api.openai.com")
+    # Per attempt, and for the whole call across all attempts and waits.
+    openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
+    openai_total_deadline_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
+    llm_allow_unredacted: bool = Field(default=False)
 
     # RAG answer chain. rag_top_k is bounded by the retrieval limit (50); at most
     # 8 sources reach the model. rag_max_distance is a cosine distance (0 to 2);

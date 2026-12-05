@@ -7,6 +7,7 @@ from services.llm.exceptions import LLMConfigurationError
 from services.llm.provider import BaseLLMProvider
 from services.llm.providers.local import LocalLLMProvider
 from services.llm.providers.mock import MockLLMProvider
+from services.llm.providers.openai import DEFAULT_OPENAI_API_BASE, OpenAIProvider
 
 
 class LLMSettingsProtocol(Protocol):
@@ -48,16 +49,17 @@ def _build_mock_provider(settings: Any) -> BaseLLMProvider:
     )
 
 
+def _secret(settings: Any, field: str) -> str | None:
+    value = getattr(settings, field, None)
+    if hasattr(value, "get_secret_value"):
+        value = value.get_secret_value()
+    return str(value) if value else None
+
+
 def _build_local_provider(settings: Any) -> BaseLLMProvider:
     model_name = getattr(settings, "llm_model", "qwen2.5:7b")
     api_base = getattr(settings, "llm_api_base", None) or "http://localhost:11434"
-    api_key_obj = getattr(settings, "llm_api_key", None)
-    if hasattr(api_key_obj, "get_secret_value"):
-        api_key = api_key_obj.get_secret_value()
-    elif api_key_obj:
-        api_key = str(api_key_obj)
-    else:
-        api_key = None
+    api_key = _secret(settings, "llm_api_key")
 
     timeout = getattr(settings, "llm_timeout_seconds", 120.0)
     provider_name = getattr(settings, "llm_provider", "local").strip().lower()
@@ -71,10 +73,24 @@ def _build_local_provider(settings: Any) -> BaseLLMProvider:
     )
 
 
+def _build_openai_provider(settings: Any) -> BaseLLMProvider:
+    return OpenAIProvider(
+        model_name=getattr(settings, "openai_model", None),
+        api_key=_secret(settings, "openai_api_key"),
+        api_base=getattr(settings, "openai_api_base", None) or DEFAULT_OPENAI_API_BASE,
+        timeout=getattr(settings, "openai_timeout_seconds", 30.0),
+        total_deadline=getattr(settings, "openai_total_deadline_seconds", 60.0),
+        max_attempts=getattr(settings, "llm_max_attempts", 3),
+        retry_backoff=getattr(settings, "llm_retry_backoff_seconds", 0.5),
+        allow_unredacted=getattr(settings, "llm_allow_unredacted", False),
+    )
+
+
 # Register baseline default providers
 register_provider("mock", _build_mock_provider)
 register_provider("ollama", _build_local_provider)
 register_provider("local", _build_local_provider)
+register_provider("openai", _build_openai_provider)
 
 
 def get_llm_provider(settings: Any | None = None) -> BaseLLMProvider:

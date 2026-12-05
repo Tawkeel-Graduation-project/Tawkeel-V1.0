@@ -30,6 +30,10 @@ The model only reads the client's messages and extracts fields; the code chooses
 4. Accepting opens a case (`/lawyer/cases`): the client's name and email, the summary, and private notes that save automatically.
 5. Both sides see the request's activity log, by role only. The client never sees the lawyer's note edits, and the lawyer does not see the client's name before accepting.
 
+## Online model (OpenAI)
+
+`LLM_PROVIDER=openai` with `OPENAI_API_KEY` and `OPENAI_MODEL` switches the assistant, the intake agent and case preparation to OpenAI; nothing else changes, and embeddings stay local. Client text must never leave unredacted: every OpenAI call passes through one outbound filter (`services/llm/outbound.py`, filled in by SCRUM-483). Until a filter is registered the app refuses to start with `openai`, unless `LLM_ALLOW_UNREDACTED=true` (development only). Failures (timeout, rate limit, server error) are retried within `OPENAI_TOTAL_DEADLINE_SECONDS` (60 s), then shown as a short Arabic message; the raw error never reaches the client. `/llm/health` and `/llm/trial*` are for admins only.
+
 ## Known limitations
 
-The corpus is Labour Law No. 12 of 2003 (replaced by Law No. 14 of 2025); a CPU-only machine answers in 25–30 s; the small 3B model sometimes refuses questions the articles do answer; uploaded documents are not stored or read yet (SCRUM-270); and sending client text to an online model would need redaction and a legal review under Egypt's Personal Data Protection Law, so all models run locally.
+The corpus is Labour Law No. 12 of 2003 (replaced by Law No. 14 of 2025); a CPU-only machine answers in 25–30 s; the small 3B model sometimes refuses questions the articles do answer; uploaded documents are not stored or read yet (SCRUM-270); and sending client text to an online model needs redaction (SCRUM-483) and a legal review under Egypt's Personal Data Protection Law, so production runs locally.

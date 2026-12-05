@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Conversation, Message
+from services.llm.exceptions import LLMError
 from services.llm.provider import BaseLLMProvider
 from services.rag.answer_cache import AnswerCache
 from services.rag.chain import MAX_QUESTION_CHARS, answer_question
@@ -215,6 +216,23 @@ async def ask(
     return conversation_id, reply
 
 
+def stream_error_event(exc: BaseException) -> dict[str, Any]:
+    """The last event of a stream that failed: a short Arabic message only.
+
+    ``{"type": "error", "error": {"code", "message_ar", "retryable"}}``; the
+    raw error never reaches the client.
+    """
+    known = exc if isinstance(exc, LLMError) else LLMError()
+    return {
+        "type": "error",
+        "error": {
+            "code": known.code,
+            "message_ar": known.message_ar,
+            "retryable": known.retryable,
+        },
+    }
+
+
 async def ask_stream(
     db: Session,
     *,
@@ -234,6 +252,9 @@ async def ask_stream(
        once for a saved answer); none for a refusal or a failure;
     3. ``{"type": "reply", "reply": AssistantReply}`` at the end: the final
        answer with its citations, which replaces the sentences shown so far.
+
+    Model failures end in a ``reply`` with a notice. Anything that still
+    escapes is turned by the endpoint into ``stream_error_event``.
     """
     conversation_id, clarified = _start(db, user_id, conversation, question)
     yield {"type": "started", "conversation_id": str(conversation_id)}

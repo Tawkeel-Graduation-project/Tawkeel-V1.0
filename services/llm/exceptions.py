@@ -2,11 +2,32 @@
 
 
 class LLMError(Exception):
-    """Base exception for all LLM-related failures."""
+    """Base exception for all LLM-related failures.
+
+    The exception text is for logs only. What a user may see is ``code``,
+    ``message_ar`` and ``retryable`` (SCRUM-526); raw provider errors never
+    reach a user.
+    """
+
+    code = "temporarily_unavailable"
+    message_ar = "المساعد غير متاح مؤقتاً. حاول مرة أخرى بعد قليل."
+    retryable = True
 
 
 class LLMConfigurationError(LLMError):
     """Raised when the provider config is invalid or missing credentials."""
+
+    code = "configuration_error"
+    message_ar = "المساعد غير متاح حالياً بسبب خلل في الإعداد، ونعمل على إصلاحه."
+    retryable = False
+
+
+class ProviderAuthError(LLMConfigurationError):
+    """The provider rejected the API key (HTTP 401/403). Never retried."""
+
+
+class OutboundBlockedError(LLMConfigurationError):
+    """Client text was not sent to an online model (no redaction filter)."""
 
 
 class LLMProviderError(LLMError):
@@ -16,13 +37,35 @@ class LLMProviderError(LLMError):
 class ModelNotFoundError(LLMProviderError):
     """Raised when the requested model is not found or not supported."""
 
+    code = "configuration_error"
+    message_ar = LLMConfigurationError.message_ar
+    retryable = False
+
 
 class ProviderUnavailableError(LLMProviderError):
     """Raised when the provider endpoint is unreachable or timed out."""
 
 
+class ProviderTimeoutError(ProviderUnavailableError):
+    """The provider did not answer within ``LLM_TIMEOUT_SECONDS``."""
+
+    code = "timeout"
+    message_ar = "استغرق الرد وقتاً أطول من المعتاد. حاول مرة أخرى بعد قليل."
+
+
+class ProviderRateLimitedError(ProviderUnavailableError):
+    """The provider is rate limiting us (HTTP 429)."""
+
+    code = "rate_limited"
+    message_ar = "الخدمة مزدحمة حالياً. حاول مرة أخرى بعد دقيقة."
+
+
 class InvalidPromptError(LLMError):
     """Raised when the prompt or message list is empty or malformed."""
+
+    code = "invalid_request"
+    message_ar = "تعذّر إرسال السؤال. أعد صياغته وحاول مرة أخرى."
+    retryable = False
 
 
 class OutputValidationError(LLMError):

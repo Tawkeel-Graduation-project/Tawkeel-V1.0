@@ -11,9 +11,12 @@ from services.llm.trial import (
     arun_trial_suite,
 )
 
+from app.auth.dependencies import require_admin
 from app.core.config import Settings, get_settings
 
-router = APIRouter()
+# Admin only (SCRUM-526): these call the model directly, and with an online
+# provider every call costs money.
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 def get_provider(

@@ -1,6 +1,7 @@
 """FastAPI router for client endpoints with strict RBAC and ownership isolation."""
 
 import json
+import logging
 import uuid
 from collections.abc import Sequence
 from datetime import timedelta
@@ -18,7 +19,13 @@ from services.intake.summary import (
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
 from services.rag.answer_cache import AnswerCache
-from services.rag.chat import QA_CONVERSATION, RagSettings, ask, ask_stream
+from services.rag.chat import (
+    QA_CONVERSATION,
+    RagSettings,
+    ask,
+    ask_stream,
+    stream_error_event,
+)
 from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
@@ -66,6 +73,7 @@ from app.db.models import Case, Conversation, Request, User, Workflow
 from app.db.session import get_db
 
 router = APIRouter(dependencies=[Depends(require_client)])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/requests", response_model=list[ClientRequestResponse])
@@ -364,6 +372,8 @@ async def ask_legal_assistant_stream(
     and checked, then ``reply`` (same reply as ``POST /client/chat``, with the
     citations). Same
     checks and errors as ``POST /client/chat``, raised before streaming.
+    A failure after streaming started ends the stream with one ``error``
+    event (``services.rag.chat.stream_error_event``) instead of cutting it.
     """
     conversation = _chat_conversation(db, payload, current_user)
     events = ask_stream(
@@ -378,8 +388,12 @@ async def ask_legal_assistant_stream(
     )
 
     async def lines():
-        async for event in events:
-            yield json.dumps(event, ensure_ascii=False) + "\n"
+        try:
+            async for event in events:
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        except Exception as exc:  # the response has started: no HTTP error now
+            logger.exception("Chat stream failed (%s)", type(exc).__name__)
+            yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
 
     return StreamingResponse(
         lines(),

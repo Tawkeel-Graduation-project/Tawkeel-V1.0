@@ -10,8 +10,10 @@ Retry policy:
 
 - Invalid output (bad JSON, schema mismatch, semantic errors): up to
   ``max_attempts`` model calls in total (default 2: the original plus one repair).
-- Transient provider errors (``ProviderUnavailableError``, timeouts): one retry
-  after a short backoff, shared across the whole call.
+- Transient provider errors (``ProviderUnavailableError``): one retry after a
+  short backoff, shared across the whole call. Not for timeouts or rate limits
+  (SCRUM-526): the provider already waited and retried within its deadline,
+  so another round would only double the wait.
 - Configuration errors (``LLMConfigurationError``, ``ModelNotFoundError``,
   ``InvalidPromptError``): no retry.
 """
@@ -36,6 +38,8 @@ from services.llm.exceptions import (
     LLMError,
     ModelNotFoundError,
     OutputValidationError,
+    ProviderRateLimitedError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
 )
 from services.llm.models import LLMMessage, LLMParameters, MessageRole
@@ -286,8 +290,10 @@ def _classify_provider_error(exc: BaseException) -> tuple[FailureKind, bool]:
     """Map a provider exception to (failure kind, whether it is worth retrying)."""
     if isinstance(exc, (LLMConfigurationError, ModelNotFoundError, InvalidPromptError)):
         return FailureKind.CONFIGURATION_ERROR, False
-    if _is_timeout(exc):
-        return FailureKind.TIMEOUT, True
+    if isinstance(exc, ProviderTimeoutError) or _is_timeout(exc):
+        return FailureKind.TIMEOUT, False
+    if isinstance(exc, ProviderRateLimitedError):
+        return FailureKind.PROVIDER_UNAVAILABLE, False
     if isinstance(exc, ProviderUnavailableError):
         return FailureKind.PROVIDER_UNAVAILABLE, True
     # Other provider failures (HTTP errors, malformed bodies, unexpected bugs)

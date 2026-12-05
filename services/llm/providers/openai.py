@@ -1,0 +1,116 @@
+"""OpenAI provider (SCRUM-526).
+
+Reuses the OpenAI-compatible HTTP client of ``LocalLLMProvider``: same
+payloads, streaming parser, ``TokenUsage``, error mapping and retries. What it
+adds: an API key is required, error bodies are never quoted (they can echo
+part of the key), streamed responses ask for usage, and every call passes
+through the outbound filter (``services.llm.outbound``) so client text is
+redacted before it leaves.
+"""
+
+from collections.abc import Iterator
+from typing import Any
+
+from services.llm.exceptions import LLMConfigurationError
+from services.llm.models import (
+    LLMMessage,
+    LLMParameters,
+    LLMResponse,
+    LLMStreamChunk,
+)
+from services.llm.outbound import check_outbound_ready, prepare_outbound
+from services.llm.providers.local import LocalLLMProvider
+
+DEFAULT_OPENAI_API_BASE = "https://api.openai.com"
+
+
+class OpenAIProvider(LocalLLMProvider):
+    _label = "OpenAI"
+    _error_detail = False
+
+    def __init__(
+        self,
+        model_name: str | None,
+        api_key: str | None,
+        api_base: str = DEFAULT_OPENAI_API_BASE,
+        timeout: float = 30.0,
+        max_attempts: int = 3,
+        retry_backoff: float = 0.5,
+        allow_unredacted: bool = False,
+        total_deadline: float = 60.0,
+    ) -> None:
+        if not api_key:
+            raise LLMConfigurationError(
+                "OPENAI_API_KEY is required when LLM_PROVIDER=openai"
+            )
+        if not model_name or not model_name.strip():
+            raise LLMConfigurationError(
+                "OPENAI_MODEL is required when LLM_PROVIDER=openai"
+            )
+        check_outbound_ready(allow_unredacted=allow_unredacted)
+        super().__init__(
+            model_name=model_name.strip(),
+            api_base=api_base,
+            api_key=api_key,
+            # One attempt never outlives the whole call.
+            timeout=min(timeout, total_deadline),
+            provider_name="openai",
+            max_attempts=max_attempts,
+            retry_backoff=retry_backoff,
+            total_deadline=total_deadline,
+        )
+        self.allow_unredacted = allow_unredacted
+
+    def __repr__(self) -> str:  # never show the key
+        return f"OpenAIProvider(model={self._model_name!r}, api_base={self.api_base!r})"
+
+    def _build_payload(
+        self,
+        messages: list[LLMMessage],
+        parameters: LLMParameters | None = None,
+    ) -> dict[str, Any]:
+        payload = super()._build_payload(messages, parameters)
+        # Newer OpenAI models reject max_tokens.
+        if "max_tokens" in payload:
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+        return payload
+
+    def _build_request(self, payload: dict[str, Any], stream: bool = False):
+        if stream:
+            payload["stream_options"] = {"include_usage": True}
+        return super()._build_request(payload, stream=stream)
+
+    def generate(
+        self,
+        messages: list[LLMMessage],
+        parameters: LLMParameters | None = None,
+    ) -> LLMResponse:
+        self.validate_messages(messages)
+        call = prepare_outbound(messages, allow_unredacted=self.allow_unredacted)
+        response = super().generate(call.messages, parameters)
+        return response.model_copy(update={"content": call.restore(response.content)})
+
+    def stream(
+        self,
+        messages: list[LLMMessage],
+        parameters: LLMParameters | None = None,
+    ) -> Iterator[LLMStreamChunk]:
+        self.validate_messages(messages)
+        call = prepare_outbound(messages, allow_unredacted=self.allow_unredacted)
+        chunks = super().stream(call.messages, parameters)
+        last: list[LLMStreamChunk] = []
+
+        def deltas() -> Iterator[str]:
+            for chunk in chunks:
+                if chunk.is_complete:
+                    last.append(chunk)
+                    return
+                yield chunk.delta
+
+        try:
+            for text in call.restore_stream(deltas()):
+                if text:
+                    yield LLMStreamChunk(delta=text, is_complete=False)
+        finally:
+            chunks.close()
+        yield last[0] if last else LLMStreamChunk(delta="", is_complete=True)

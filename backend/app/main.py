@@ -8,6 +8,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from services.llm.factory import get_llm_provider
 
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
@@ -26,6 +27,9 @@ configure_logging(settings.log_level)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Fail now, not at the first question: a missing OPENAI_API_KEY or no
+    # redaction filter for an online provider is a configuration error.
+    get_llm_provider(settings)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)

@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.factory import get_llm_provider
 
+from app.admin.router import router as admin_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.client.router import router as client_router
@@ -55,7 +56,16 @@ async def sensitive_validation_exception_handler(
 ) -> JSONResponse:
     """Redact submitted values from client, lawyer, auth, and retrieval errors."""
     if not request.url.path.startswith(
-        ("/audit/", "/auth/", "/retrieval/", "/client/", "/lawyer/", "/tools/", "/llm/")
+        (
+            "/audit/",
+            "/auth/",
+            "/retrieval/",
+            "/client/",
+            "/lawyer/",
+            "/tools/",
+            "/llm/",
+            "/admin/",
+        )
     ):
         return await request_validation_exception_handler(request, exc)
 
@@ -73,6 +83,7 @@ app.include_router(client_router, prefix="/client", tags=["client"])
 app.include_router(lawyer_router, prefix="/lawyer", tags=["lawyer"])
 app.include_router(tools_router, prefix="/tools", tags=["tools"])
 app.include_router(llm_router, prefix="/llm", tags=["llm"])
+app.include_router(admin_router, prefix="/admin", tags=["admin"])
 
 
 @app.get("/health")

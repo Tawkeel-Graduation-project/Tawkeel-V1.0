@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.auth.email import normalize_email
 from app.auth.schemas import UserLogin, UserRegister
 from app.auth.security import hash_password, verify_dummy_password, verify_password
-from app.db.models import User
+from app.db.models import LawyerProfile, User
 
 
 def register_user(db: Session, data: UserRegister) -> User:
@@ -32,6 +32,11 @@ def register_user(db: Session, data: UserRegister) -> User:
     )
     db.add(user)
     try:
+        if user.role == "lawyer":
+            # Same transaction: a lawyer never exists without a profile. It
+            # stays unverified (hidden from clients) until an admin checks it.
+            db.flush()
+            db.add(LawyerProfile(user_id=user.id, verified=False))
         db.commit()
         db.refresh(user)
         return user

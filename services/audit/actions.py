@@ -45,6 +45,13 @@ class AuditAction(StrEnum):
     # Client stopped answering the intake agent (SCRUM-337)
     INTAKE_ABANDONED = "intake.abandoned"
 
+    # Lawyer edited their profile; field names only (SCRUM-350)
+    PROFILE_UPDATED = "profile.updated"
+
+    # An admin verified / unverified a lawyer (SCRUM-350)
+    LAWYER_VERIFIED = "lawyer.verified"
+    LAWYER_UNVERIFIED = "lawyer.unverified"
+
 
 # Actions that may be logged by the system actor (UUID zero)
 SYSTEM_ACTIONS = frozenset(

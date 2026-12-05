@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
+from services.lawyers.profile import ProfileValidationError, update_profile
 from services.requests.inbox import (
     INBOX_DEFAULT_LIMIT,
     INBOX_MAX_LIMIT,
@@ -33,8 +34,10 @@ from app.lawyer.schemas import (
     DeclineRequestBody,
     LawyerCaseResponse,
     LawyerConversationResponse,
+    LawyerProfileResponse,
     LawyerRequestResponse,
     UpdateCaseNotesRequest,
+    UpdateLawyerProfileRequest,
 )
 
 router = APIRouter(dependencies=[Depends(require_lawyer)])
@@ -49,6 +52,41 @@ def _get_lawyer_profile(db: Session, user: User) -> LawyerProfile:
             detail="Lawyer profile not found for authenticated user",
         )
     return profile
+
+
+@router.get("/profile", response_model=LawyerProfileResponse)
+def get_own_profile(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+) -> LawyerProfileResponse:
+    """The signed-in lawyer's profile (SCRUM-350)."""
+    return LawyerProfileResponse.of(_get_lawyer_profile(db, current_user), current_user)
+
+
+@router.patch("/profile", response_model=LawyerProfileResponse)
+def update_own_profile(
+    payload: UpdateLawyerProfileRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+) -> LawyerProfileResponse:
+    """Change some profile fields; returns the whole profile (SCRUM-350).
+
+    422 for an invalid value, an unknown field (``verified`` included), or
+    ``fee_min`` above ``fee_max`` after the update.
+    """
+    profile = _get_lawyer_profile(db, current_user)
+    try:
+        update_profile(
+            db, profile, current_user, payload.model_dump(exclude_unset=True)
+        )
+    except ProfileValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    db.commit()
+    db.refresh(profile)
+    db.refresh(current_user)
+    return LawyerProfileResponse.of(profile, current_user)
 
 
 @router.get("/requests", response_model=list[LawyerRequestResponse])

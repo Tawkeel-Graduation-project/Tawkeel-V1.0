@@ -9,6 +9,8 @@ from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
+from services.availability.service import weekly_slots_by_lawyer
+from services.availability.slots import WeeklySlot
 from services.intake.service import IntakeTurnError, close_if_abandoned, take_turn
 from services.intake.summary import (
     SummaryConflictError,
@@ -54,16 +56,17 @@ from app.auth.ownership import (
     verify_conversation_ownership,
     verify_request_ownership,
 )
+from app.availability.schemas import WeeklySlotBody
 from app.client.schemas import (
     ApproveSummaryRequest,
     ChatRequest,
     ChatResponse,
     ClientCaseResponse,
     ClientConversationResponse,
+    ClientLawyerResponse,
     ClientRequestResponse,
     IntakeResponse,
     IntakeTurnRequest,
-    LawyerSummaryResponse,
     SendRequestBody,
     SentRequestResponse,
     StartIntakeRequest,
@@ -114,11 +117,14 @@ def get_client_request(
     return _with_lawyer_names(db, [req])[0]
 
 
-@router.get("/lawyers", response_model=list[LawyerSummaryResponse])
-def list_client_lawyers(db: Session = Depends(get_db)) -> list[LawyerSummaryResponse]:
-    """Verified lawyers the client can send a request to (SCRUM-344)."""
+@router.get("/lawyers", response_model=list[ClientLawyerResponse])
+def list_client_lawyers(db: Session = Depends(get_db)) -> list[ClientLawyerResponse]:
+    """Verified lawyers the client can send a request to (SCRUM-344), with
+    their weekly slots (SCRUM-378; Africa/Cairo local times, no blocks)."""
+    lawyers = list_verified_lawyers(db)
+    slots = weekly_slots_by_lawyer(db, [profile.id for profile, _ in lawyers])
     return [
-        LawyerSummaryResponse(
+        ClientLawyerResponse(
             id=profile.id,
             full_name=user.full_name,
             niches=profile.niches or [],
@@ -127,8 +133,9 @@ def list_client_lawyers(db: Session = Depends(get_db)) -> list[LawyerSummaryResp
             fee_max=profile.fee_max,
             years_experience=profile.years_experience,
             bio=profile.bio,
+            availability=[WeeklySlotBody.of(s) for s in slots.get(profile.id, [])],
         )
-        for profile, user in list_verified_lawyers(db)
+        for profile, user in lawyers
     ]
 
 
@@ -493,6 +500,15 @@ def _summary_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=code, detail=str(exc))
 
 
+def _preferred_times(
+    payload: UpdateSummaryRequest | ApproveSummaryRequest,
+) -> list[WeeklySlot] | None:
+    """None when the key was left out; null and [] both mean "none"."""
+    if "preferred_times_structured" not in payload.model_fields_set:
+        return None
+    return [s.to_slot() for s in payload.preferred_times_structured or []]
+
+
 @router.patch("/intakes/{intake_id}/summary", response_model=IntakeResponse)
 def update_client_intake_summary(
     intake_id: uuid.UUID,
@@ -507,7 +523,13 @@ def update_client_intake_summary(
     """
     _owned_intake(db, intake_id, current_user)
     try:
-        run = update_summary(db, intake_id, payload.fields, actor_id=current_user.id)
+        run = update_summary(
+            db,
+            intake_id,
+            payload.fields,
+            actor_id=current_user.id,
+            preferred_times=_preferred_times(payload),
+        )
     except (SummaryConflictError, SummaryValidationError) as exc:
         raise _summary_http_error(exc) from exc
     db.commit()
@@ -542,6 +564,7 @@ def approve_client_intake_summary(
             payload.fields,
             actor_id=current_user.id,
             share_summary_version=payload.share_summary_version,
+            preferred_times=_preferred_times(payload) or [],
         )
     except StaleVersionError as exc:
         raise _stale(exc) from exc

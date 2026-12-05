@@ -285,8 +285,9 @@ def test_a_new_terms_version_forces_re_consent(api, db, monkeypatch) -> None:
         == 201
     )
     assert client.get("/client/requests").status_code == 200
-    # The old acceptance is kept: the history is append-only.
-    versions = [c.document_version for c in _consents(db, user.id, "terms")]
+    # The old acceptance is kept: the history is append-only. (Both rows come
+    # from one test transaction, so they share consented_at: compare unordered.)
+    versions = sorted(c.document_version for c in _consents(db, user.id, "terms"))
     assert versions == ["terms-2026-12-v1", v2]
 
 

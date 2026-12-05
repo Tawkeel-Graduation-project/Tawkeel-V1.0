@@ -52,6 +52,9 @@ class AuditAction(StrEnum):
     LAWYER_VERIFIED = "lawyer.verified"
     LAWYER_UNVERIFIED = "lawyer.unverified"
 
+    # A lawyer changed weekly slots or time off; counts only (SCRUM-378)
+    AVAILABILITY_UPDATED = "availability.updated"
+
 
 # Actions that may be logged by the system actor (UUID zero)
 SYSTEM_ACTIONS = frozenset(

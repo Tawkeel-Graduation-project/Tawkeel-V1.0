@@ -55,7 +55,8 @@ class AvailabilitySlot(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     lawyer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lawyer_profiles.id"))
-    weekday: Mapped[int]  # 0 = Sunday ... 6 = Saturday
+    weekday: Mapped[int]  # 0 = Monday ... 6 = Sunday (SCRUM-378)
+    # Local Africa/Cairo wall-clock times, not UTC (services.availability.slots).
     start_time: Mapped[time]
     end_time: Mapped[time]
 

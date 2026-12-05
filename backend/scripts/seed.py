@@ -20,7 +20,7 @@ from app.db.models import (
 
 DEMO_PASSWORD = "Demo12345!"  # fake password, demo accounts only
 
-# weekday: 0 = Sunday ... 6 = Saturday
+# weekday: 0 = Monday ... 6 = Sunday (SCRUM-378); local Africa/Cairo times
 USERS = [
     {
         "full_name": "Demo Admin",
@@ -50,7 +50,7 @@ USERS = [
             "bio": "Labor and civil disputes.",
             "verified": True,
         },
-        "slots": [(0, time(10), time(14)), (2, time(10), time(14))],
+        "slots": [(1, time(10), time(14)), (6, time(10), time(14))],
     },
     {
         "full_name": "Esraa Alaa",
@@ -65,7 +65,7 @@ USERS = [
             "bio": "Family and personal status cases.",
             "verified": True,
         },
-        "slots": [(1, time(12), time(17)), (3, time(12), time(17))],
+        "slots": [(0, time(12), time(17)), (2, time(12), time(17))],
     },
     {
         "full_name": "Noura shousha",
@@ -80,7 +80,7 @@ USERS = [
             "bio": "Commercial contracts and real estate.",
             "verified": True,
         },
-        "slots": [(0, time(9), time(13)), (4, time(9), time(13))],
+        "slots": [(3, time(9), time(13)), (6, time(9), time(13))],
     },
     {
         "full_name": "Omar shaheen",
@@ -95,7 +95,7 @@ USERS = [
             "bio": "Criminal defense.",
             "verified": False,  # not yet verified by the admin
         },
-        "slots": [(2, time(15), time(19)), (4, time(15), time(19))],
+        "slots": [(1, time(15), time(19)), (3, time(15), time(19))],
     },
 ]
 

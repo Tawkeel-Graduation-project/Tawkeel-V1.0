@@ -26,6 +26,7 @@ from typing import Any
 from services.llm.models import LLMParameters
 from services.llm.providers.local import LocalLLMProvider
 from services.llm.structured import _structured_parameters
+from services.llm.usage import OTHER, MeteredProvider, UsageContext
 from services.rag.embedder import DEFAULT_API_BASE, KEEP_ALIVE, OllamaEmbedder
 from services.rag.fast import chat_prompt_start
 from services.rag.schemas import LegalAnswer
@@ -52,8 +53,10 @@ def _load_chat_model(api_base: str, model: str) -> None:
 
 
 def _read_chat_prompt(api_base: str, settings: Any) -> None:
-    provider = LocalLLMProvider(
-        model_name=settings.llm_model, api_base=api_base, timeout=300
+    # Metered like every call (SCRUM-484): local, so free, but recorded.
+    provider = MeteredProvider(
+        LocalLLMProvider(model_name=settings.llm_model, api_base=api_base, timeout=300),
+        UsageContext(purpose=OTHER),
     )
     params = _structured_parameters(
         LLMParameters(temperature=0.0, max_tokens=1), LegalAnswer

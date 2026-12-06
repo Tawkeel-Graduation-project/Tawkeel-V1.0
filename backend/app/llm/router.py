@@ -10,9 +10,11 @@ from services.llm.trial import (
     arun_trial,
     arun_trial_suite,
 )
+from services.llm.usage import TRIAL, bind_usage, check_budget
 
 from app.auth.dependencies import require_admin
 from app.core.config import Settings, get_settings
+from app.db.models import User
 
 # Admin only (SCRUM-526): these call the model directly, and with an online
 # provider every call costs money.
@@ -124,6 +126,7 @@ async def check_llm_health(
 async def trial_model_endpoint(
     payload: TrialRequest,
     provider: BaseLLMProvider = Depends(get_provider),
+    current_user: User = Depends(require_admin),
 ) -> TrialResponse:
     """Trial the configured LLM (local or remote) via the unified interface."""
     params = None
@@ -133,8 +136,9 @@ async def trial_model_endpoint(
             max_tokens=payload.max_tokens,
         )
 
+    check_budget(user_id=current_user.id, purpose=TRIAL)  # SCRUM-484
     res = await arun_trial(
-        provider=provider,
+        provider=bind_usage(provider, user_id=current_user.id, purpose=TRIAL),
         prompt=payload.prompt,
         parameters=params,
         streaming=payload.streaming,
@@ -154,10 +158,12 @@ async def trial_model_endpoint(
 async def trial_suite_endpoint(
     streaming: bool = True,
     provider: BaseLLMProvider = Depends(get_provider),
+    current_user: User = Depends(require_admin),
 ) -> list[TrialResponse]:
     """Execute the standard battery of Egyptian labor law trial questions."""
+    check_budget(user_id=current_user.id, purpose=TRIAL)  # SCRUM-484
     results = await arun_trial_suite(
-        provider=provider,
+        provider=bind_usage(provider, user_id=current_user.id, purpose=TRIAL),
         streaming=streaming,
     )
     return [_to_trial_response(r) for r in results]

@@ -19,8 +19,10 @@ from services.intake.summary import (
     update_summary,
 )
 from services.legal.registry import StaleVersionError
+from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
+from services.llm.usage import CHAT, INTAKE, bind_usage, check_budget
 from services.rag.answer_cache import AnswerCache
 from services.rag.chat import (
     QA_CONVERSATION,
@@ -384,13 +386,17 @@ async def ask_legal_assistant_stream(
     event (``services.rag.chat.stream_error_event``) instead of cutting it.
     """
     conversation = _chat_conversation(db, payload, current_user)
+    try:  # SCRUM-484: before the question is saved
+        check_budget(user_id=current_user.id, purpose=CHAT)
+    except BudgetExceededError as exc:
+        return _ndjson(_single_event(stream_error_event(exc)))
     events = ask_stream(
         db,
         user_id=current_user.id,
         conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=provider,
+        provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
         rag=_rag_settings(settings),
         cache=cache,
     )
@@ -403,8 +409,16 @@ async def ask_legal_assistant_stream(
             logger.exception("Chat stream failed (%s)", type(exc).__name__)
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
 
+    return _ndjson(lines())
+
+
+async def _single_event(event: dict):
+    yield json.dumps(event, ensure_ascii=False) + "\n"
+
+
+def _ndjson(lines) -> StreamingResponse:
     return StreamingResponse(
-        lines(),
+        lines,
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -429,13 +443,17 @@ async def ask_legal_assistant(
     403/404 for a conversation that isn't the client's; 422 if it is not a
     legal Q&A conversation.
     """
+    conversation = _chat_conversation(db, payload, current_user)
+    # SCRUM-484: 503 budget_exceeded / 429 user_limit_reached (app.main
+    # handler) before the question is saved.
+    check_budget(user_id=current_user.id, purpose=CHAT)
     conversation_id, reply = await ask(
         db,
         user_id=current_user.id,
-        conversation=_chat_conversation(db, payload, current_user),
+        conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=provider,
+        provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
         rag=_rag_settings(settings),
         cache=cache,
     )
@@ -476,10 +494,13 @@ async def take_client_intake_turn(
             status_code=status.HTTP_409_CONFLICT,
             detail="Intake was closed after inactivity",
         )
+    # SCRUM-484: refused before the turn starts, so the intake is unchanged
+    # (503 budget_exceeded / 429 user_limit_reached, app.main handler).
+    check_budget(user_id=current_user.id, purpose=INTAKE)
     try:
         run, _ = await take_turn(
             db,
-            provider,
+            bind_usage(provider, user_id=current_user.id, purpose=INTAKE),
             intake_id,
             actor_id=current_user.id,
             client_message=payload.content,

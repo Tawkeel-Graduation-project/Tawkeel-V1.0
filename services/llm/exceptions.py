@@ -80,3 +80,34 @@ class OutputValidationError(LLMError):
         self.kind = kind
         self.errors = list(errors)
         super().__init__(f"{kind}: {len(self.errors)} validation error(s)")
+
+
+class BudgetExceededError(LLMError):
+    """The spending guard refused a call before anything was sent (SCRUM-484).
+
+    ``budget_exceeded``: the team's monthly budget is used up (HTTP 503, for
+    everyone). ``user_limit_reached``: this user's tokens for today are used
+    up (HTTP 429, for them only). ``retry_after_seconds``: until the next
+    Cairo month or day.
+    """
+
+    BUDGET_EXCEEDED = "budget_exceeded"
+    USER_LIMIT_REACHED = "user_limit_reached"
+    MESSAGES_AR = {
+        BUDGET_EXCEEDED: (
+            "المساعد الذكي متوقف مؤقتاً لأنه بلغ حد الاستخدام لهذا الشهر. "
+            "حاول مرة أخرى لاحقاً."
+        ),
+        USER_LIMIT_REACHED: (
+            "لقد وصلت إلى الحد اليومي لاستخدام المساعد الذكي. يمكنك المتابعة غداً."
+        ),
+    }
+    HTTP_STATUS = {BUDGET_EXCEEDED: 503, USER_LIMIT_REACHED: 429}
+    retryable = False
+
+    def __init__(self, code: str, retry_after_seconds: int | None = None) -> None:
+        self.code = code
+        self.message_ar = self.MESSAGES_AR[code]
+        self.http_status = self.HTTP_STATUS[code]
+        self.retry_after_seconds = retry_after_seconds
+        super().__init__(code)

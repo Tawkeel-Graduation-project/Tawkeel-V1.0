@@ -27,6 +27,7 @@ from services.intake.agent import (
 from services.intake.case_summary import fallback_summary, generate_case_summary
 from services.intake.validation import validation_audit, with_validation
 from services.llm.provider import BaseLLMProvider
+from services.llm.usage import CASE_SUMMARY, bind_usage
 from services.workflows.intake import IntakePhase
 from services.workflows.service import apply_transition, get_run
 from services.workflows.states import WorkflowKind, WorkflowStatus
@@ -121,7 +122,11 @@ async def take_turn(
         # SCRUM-338: one more pass over the whole conversation writes the
         # summary. If the agent's model just failed, don't wait on it again.
         outcome.state = (
-            await generate_case_summary(provider, outcome.state, context_messages)
+            await generate_case_summary(
+                bind_usage(provider, purpose=CASE_SUMMARY),
+                outcome.state,
+                context_messages,
+            )
             if outcome.model_ok
             else fallback_summary(
                 outcome.state, context_messages, reason="model_unavailable"

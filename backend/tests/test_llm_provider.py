@@ -19,6 +19,7 @@ from services.llm import (
     list_available_providers,
     register_provider,
 )
+from services.llm.usage import FREE
 
 from app.core.config import Settings
 
@@ -210,7 +211,7 @@ def test_get_llm_provider_unsupported_raises_configuration_error() -> None:
     assert "nonexistent-vendor" in str(exc.value)
 
 
-def test_register_custom_provider_dynamically() -> None:
+def test_register_custom_provider_dynamically(usage_meter) -> None:
     class DummyCustomProvider(BaseLLMProvider):
         @property
         def name(self) -> str:
@@ -244,6 +245,10 @@ def test_register_custom_provider_dynamically() -> None:
     settings = _make_valid_settings(llm_provider="custom-test")
     provider = get_llm_provider(settings)
     assert provider.name == "custom-test"
+    # SCRUM-484: a provider not run locally needs a price before any call.
+    with pytest.raises(LLMConfigurationError, match="No price"):
+        provider.generate([LLMMessage.user("test")])
+    usage_meter.prices["dummy-model"] = FREE
     assert provider.generate([LLMMessage.user("test")]).content == "dummy"
 
 
@@ -287,7 +292,7 @@ def test_get_llm_provider_ollama_and_local() -> None:
         llm_api_base="http://localhost:11434",
     )
     provider_ollama = get_llm_provider(settings_ollama)
-    assert isinstance(provider_ollama, LocalLLMProvider)
+    assert isinstance(provider_ollama.inner, LocalLLMProvider)  # metered
     assert provider_ollama.name == "ollama"
     assert provider_ollama.model_name == "qwen2.5:7b"
     assert provider_ollama.api_base == "http://localhost:11434"
@@ -298,7 +303,7 @@ def test_get_llm_provider_ollama_and_local() -> None:
         llm_api_base="http://localhost:8000/v1",
     )
     provider_local = get_llm_provider(settings_local)
-    assert isinstance(provider_local, LocalLLMProvider)
+    assert isinstance(provider_local.inner, LocalLLMProvider)
     assert provider_local.name == "local"
     assert provider_local.model_name == "llama3.2:3b"
     assert provider_local.api_base == "http://localhost:8000/v1"

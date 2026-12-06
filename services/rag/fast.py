@@ -29,7 +29,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from services.llm.exceptions import OutputValidationError
+from services.llm.exceptions import BudgetExceededError, OutputValidationError
 from services.llm.models import LLMMessage, LLMParameters, MessageRole
 from services.llm.provider import BaseLLMProvider
 from services.llm.structured import (
@@ -408,6 +408,8 @@ async def stream_answer(
                     break
             if stopped:
                 break
+    except BudgetExceededError:
+        raise  # SCRUM-484: shown to the client as the stream's error event
     except Exception as exc:  # never raise to the caller
         kind, _transient = _classify_provider_error(exc)
         logger.warning("RAG stream failed: %s (%s)", kind.value, type(exc).__name__)

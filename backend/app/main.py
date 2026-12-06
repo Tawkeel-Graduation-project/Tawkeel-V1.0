@@ -8,7 +8,9 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
+from services.llm.usage import configure_meter, get_meter
 
 from app.admin.router import router as admin_router
 from app.audit.router import router as audit_router
@@ -20,6 +22,7 @@ from app.core.warmup import start_warmup
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
 from app.legal.router import consents_router, legal_router
+from app.llm.metering import build_meter
 from app.llm.router import router as llm_router
 from app.retrieval.router import router as retrieval_router
 from app.tools.router import router as tools_router
@@ -31,8 +34,11 @@ configure_logging(settings.log_level)
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fail now, not at the first question: a missing OPENAI_API_KEY or no
-    # redaction filter for an online provider is a configuration error.
-    get_llm_provider(settings)
+    # redaction filter for an online provider is a configuration error, and
+    # so is an online model without a price or a monthly budget (SCRUM-484).
+    provider = get_llm_provider(settings)
+    configure_meter(build_meter(settings))
+    get_meter().require_configured(provider.name, provider.model_name)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)
@@ -50,6 +56,26 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.exception_handler(BudgetExceededError)
+async def budget_exceeded_handler(_request: Request, exc: BudgetExceededError):
+    """SCRUM-484: 503 ``budget_exceeded`` (the team's month is used up) or 429
+    ``user_limit_reached`` (this user's day), with a short Arabic message."""
+    headers = {}
+    if exc.retry_after_seconds:
+        headers["Retry-After"] = str(exc.retry_after_seconds)
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={
+            "detail": {
+                "code": exc.code,
+                "message_ar": exc.message_ar,
+                "retryable": exc.retryable,
+            }
+        },
+        headers=headers,
+    )
 
 
 @app.exception_handler(RequestValidationError)

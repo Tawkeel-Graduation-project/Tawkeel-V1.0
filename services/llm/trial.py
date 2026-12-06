@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from services.llm.exceptions import LLMError
+from services.llm.exceptions import BudgetExceededError, LLMError
 from services.llm.models import (
     LLMMessage,
     LLMParameters,
@@ -188,6 +188,8 @@ def run_trial(
             timestamp=timestamp_str,
         )
 
+    except BudgetExceededError:
+        raise  # SCRUM-484: the endpoint answers 503/429
     except (LLMError, Exception) as exc:
         total_elapsed = time.perf_counter() - start_time
         metrics = TrialMetrics(
@@ -296,6 +298,8 @@ async def arun_trial(
             timestamp=timestamp_str,
         )
 
+    except BudgetExceededError:
+        raise  # SCRUM-484: the endpoint answers 503/429
     except (LLMError, Exception) as exc:
         total_elapsed = time.perf_counter() - start_time
         metrics = TrialMetrics(

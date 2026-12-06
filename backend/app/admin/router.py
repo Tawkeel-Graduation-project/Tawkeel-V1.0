@@ -2,6 +2,8 @@
 shown to clients without editing the database."""
 
 import uuid
+from datetime import date
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from services.lawyers.profile import (
@@ -12,9 +14,18 @@ from services.lawyers.profile import (
     list_profiles,
     set_verified,
 )
+from services.llm.report import ReportRangeError, daily_usage, month_status
+from services.llm.usage import get_meter, micros_to_usd
 from sqlalchemy.orm import Session
 
-from app.admin.schemas import AdminLawyerResponse
+from app.admin.schemas import (
+    AdminLawyerResponse,
+    BudgetAlertResponse,
+    DailyUsageResponse,
+    UsageDay,
+    UsageStatusResponse,
+    UsageTotals,
+)
 from app.auth.dependencies import require_admin
 from app.db.models import LawyerProfile, User
 from app.db.session import get_db
@@ -73,3 +84,76 @@ def unverify_lawyer(
     """Hide the lawyer from clients and block new requests. Existing requests
     and cases are unchanged."""
     return _set_verified(db, profile_id, False, admin)
+
+
+# --- LLM usage (SCRUM-484) ------------------------------------------------------
+# Days and months are Africa/Cairo calendar periods; money is a decimal string
+# in USD with 6 places ("1.234567").
+
+
+def _totals(part: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "calls": part["calls"],
+        "prompt_tokens": part["prompt_tokens"],
+        "completion_tokens": part["completion_tokens"],
+        "total_tokens": part["total_tokens"],
+        "cost_usd": micros_to_usd(part["cost_usd_micros"]),
+        "estimated_calls": part["estimated_calls"],
+    }
+
+
+@router.get("/usage/daily", response_model=DailyUsageResponse)
+def usage_daily(
+    from_: date = Query(alias="from"),
+    to: date = Query(),
+    db: Session = Depends(get_db),
+) -> DailyUsageResponse:
+    """Per Cairo day from ``from`` to ``to`` (inclusive, at most 92 days):
+    calls, tokens and cost, also split by purpose. Days without calls are
+    included with zeros."""
+    try:
+        days = daily_usage(db, from_, to)
+    except ReportRangeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    return DailyUsageResponse(
+        timezone="Africa/Cairo",
+        from_=from_,
+        to=to,
+        days=[
+            UsageDay(
+                date=day["date"],
+                **_totals(day),
+                by_purpose={
+                    purpose: UsageTotals(**_totals(part))
+                    for purpose, part in day["by_purpose"].items()
+                },
+            )
+            for day in days
+        ],
+    )
+
+
+@router.get("/usage/status", response_model=UsageStatusResponse)
+def usage_status(db: Session = Depends(get_db)) -> UsageStatusResponse:
+    """This Cairo month's spend against ``LLM_MONTHLY_BUDGET_USD`` and the
+    80% / 100% alerts already sent."""
+    info = month_status(db, get_meter())
+    return UsageStatusResponse(
+        month=info["month"],
+        timezone="Africa/Cairo",
+        spend_usd=micros_to_usd(info["spend_micros"]),
+        budget_usd=micros_to_usd(info["budget_micros"]),
+        percent=info["percent"],
+        alerts_fired=[
+            BudgetAlertResponse(
+                threshold=a.threshold,
+                spend_usd=micros_to_usd(a.spend_usd_micros),
+                budget_usd=micros_to_usd(a.budget_usd_micros),
+                fired_at=a.fired_at,
+            )
+            for a in info["alerts"]
+        ],
+        user_daily_token_limit=info["user_daily_token_limit"],
+    )

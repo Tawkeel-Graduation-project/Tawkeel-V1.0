@@ -8,6 +8,7 @@ from services.llm.provider import BaseLLMProvider
 from services.llm.providers.local import LocalLLMProvider
 from services.llm.providers.mock import MockLLMProvider
 from services.llm.providers.openai import DEFAULT_OPENAI_API_BASE, OpenAIProvider
+from services.llm.usage import MeteredProvider
 
 
 class LLMSettingsProtocol(Protocol):
@@ -121,4 +122,6 @@ def get_llm_provider(settings: Any | None = None) -> BaseLLMProvider:
             f"Check LLM_PROVIDER in your environment configuration."
         )
 
-    return factory(settings)
+    # SCRUM-484: every call is budget-checked and recorded (services.llm.usage).
+    # Callers bind who it is for: bind_usage(provider, user_id=..., purpose=...).
+    return MeteredProvider(factory(settings))

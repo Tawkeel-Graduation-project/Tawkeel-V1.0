@@ -314,7 +314,7 @@ def test_timeout_is_a_domain_error_with_an_arabic_message(net) -> None:
 
 def test_local_provider_keeps_one_attempt_by_config(net) -> None:
     provider = get_llm_provider(_settings(llm_provider="ollama", llm_model="qwen"))
-    assert type(provider) is LocalLLMProvider and provider.max_attempts == 1
+    assert type(provider.inner) is LocalLLMProvider and provider.max_attempts == 1
     net.outcomes = [_http_error(503)]
     with pytest.raises(LLMProviderError, match="local LLM provider"):
         provider.generate([LLMMessage.user("س")])
@@ -332,7 +332,8 @@ def test_factory_builds_openai_from_config() -> None:
             llm_max_attempts=5,
         )
     )
-    assert isinstance(provider, OpenAIProvider)
+    # SCRUM-484: the factory wraps every provider in the spending guard.
+    assert isinstance(provider.inner, OpenAIProvider)
     assert provider.model_name == "gpt-test"
     assert provider.api_base == "https://proxy.example"
     assert provider.max_attempts == 5
@@ -363,10 +364,31 @@ def test_app_refuses_to_start_without_a_filter(monkeypatch) -> None:
 
 
 def test_app_starts_with_a_filter(monkeypatch) -> None:
-    monkeypatch.setattr(app_main, "settings", _settings(model_warmup=False))
+    priced = {"gpt-test": {"input_per_1m_usd": 1, "output_per_1m_usd": 2}}
+    monkeypatch.setattr(
+        app_main,
+        "settings",
+        _settings(model_warmup=False, llm_prices=priced, llm_monthly_budget_usd=5),
+    )
     outbound.register_outbound_filter(Redactor())
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "spending",
+    [
+        {"llm_monthly_budget_usd": 5},  # no price for gpt-test
+        {"llm_prices": {"gpt-test": {"input_per_1m_usd": 1, "output_per_1m_usd": 2}}},
+    ],
+)
+def test_app_refuses_to_start_without_price_or_budget(monkeypatch, spending) -> None:
+    """SCRUM-484: without both, the monthly cap could not be enforced."""
+    monkeypatch.setattr(app_main, "settings", _settings(model_warmup=False, **spending))
+    outbound.register_outbound_filter(Redactor())
+    with pytest.raises(LLMConfigurationError, match="LLM_PRICES|LLM_MONTHLY_BUDGET"):
+        with TestClient(app):
+            pass
 
 
 # --- outbound filter ----------------------------------------------------------

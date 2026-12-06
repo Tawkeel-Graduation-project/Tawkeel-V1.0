@@ -33,6 +33,7 @@ from typing import Any, Generic, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from services.llm.exceptions import (
+    BudgetExceededError,
     InvalidPromptError,
     LLMConfigurationError,
     LLMError,
@@ -314,7 +315,9 @@ async def generate_structured(
     """Ask ``provider`` for JSON matching ``schema`` and return a typed result.
 
     Never raises for model or provider failures: it returns
-    ``StructuredResult.fallback`` with a ``FailureKind`` instead.
+    ``StructuredResult.fallback`` with a ``FailureKind`` instead. Only
+    ``BudgetExceededError`` (SCRUM-484) is raised: the spending guard refused
+    the call before anything was sent.
     """
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
@@ -330,6 +333,8 @@ async def generate_structured(
         calls += 1
         try:
             response = await provider.agenerate(conversation, parameters)
+        except BudgetExceededError:
+            raise  # SCRUM-484: nothing was sent; the caller shows the message
         except Exception as exc:  # never leak provider errors to callers
             kind, transient = _classify_provider_error(exc)
             logger.warning(

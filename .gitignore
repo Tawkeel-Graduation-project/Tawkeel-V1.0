@@ -52,7 +52,7 @@ node_modules/
 out/
 *.tsbuildinfo
 
-documents/
+/documents/
 # Saved legal chat answers (backend/.cache/rag_answers.json)
 .cache/
 

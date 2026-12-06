@@ -27,6 +27,7 @@ from services.intake.agent import (
 from services.intake.case_summary import fallback_summary, generate_case_summary
 from services.intake.validation import validation_audit, with_validation
 from services.llm.provider import BaseLLMProvider
+from services.llm.redaction.scope import in_scope, scope_for
 from services.llm.usage import CASE_SUMMARY, bind_usage
 from services.workflows.intake import IntakePhase
 from services.workflows.service import apply_transition, get_run
@@ -109,23 +110,32 @@ async def take_turn(
         raise IntakeTurnError("Intake has not started yet")
     opening_context = _client_chat_messages(run)
     context_messages = _context_messages(run)
+    # SCRUM-532: the chat's placeholders (the case's once there is one).
+    scope = scope_for(
+        case_id=getattr(run, "case_id", None),
+        conversation_id=getattr(run, "conversation_id", None),
+    )
     session.rollback()  # end the read transaction before the slow model call
 
-    outcome = await run_turn(
+    turn = run_turn(
         provider,
         current,
         client_message,
         opening_context=opening_context,
         max_questions=max_questions,
     )
+    outcome = await in_scope(scope, turn)
     if outcome.complete:
         # SCRUM-338: one more pass over the whole conversation writes the
         # summary. If the agent's model just failed, don't wait on it again.
         outcome.state = (
-            await generate_case_summary(
-                bind_usage(provider, purpose=CASE_SUMMARY),
-                outcome.state,
-                context_messages,
+            await in_scope(
+                scope,
+                generate_case_summary(
+                    bind_usage(provider, purpose=CASE_SUMMARY),
+                    outcome.state,
+                    context_messages,
+                ),
             )
             if outcome.model_ok
             else fallback_summary(

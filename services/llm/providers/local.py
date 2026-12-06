@@ -8,6 +8,7 @@ exponential backoff (or the server's ``Retry-After``) up to ``max_attempts``
 """
 
 import asyncio
+import contextvars
 import email.utils
 import json
 import logging
@@ -384,7 +385,9 @@ class LocalLLMProvider(BaseLLMProvider):
                 chunks.close()
                 _put(None)
 
-        worker_task = loop.run_in_executor(None, _worker)
+        worker_task = loop.run_in_executor(
+            None, contextvars.copy_context().run, _worker
+        )
 
         try:
             while True:

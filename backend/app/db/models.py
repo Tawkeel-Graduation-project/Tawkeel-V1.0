@@ -306,3 +306,43 @@ class LlmBudgetAlert(Base):
     spend_usd_micros: Mapped[int] = mapped_column(BigInteger)
     budget_usd_micros: Mapped[int] = mapped_column(BigInteger)
     fired_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class RedactionPlaceholder(Base):
+    """One placeholder of a conversation or case (SCRUM-532), e.g. "[شخص_1]"
+    for a client's name. Written by services.llm.redaction.store in its own
+    transaction. SCRUM-534 encrypts ``original_value`` (only through
+    ``store._seal``/``store._open``); SCRUM-560 deletes the rows of a
+    conversation/case by (scope_type, scope_id). No foreign key: scope_id
+    points at conversations or cases depending on scope_type."""
+
+    __tablename__ = "redaction_placeholders"
+    __table_args__ = (
+        CheckConstraint(
+            "scope_type IN ('conversation', 'case')",
+            name="ck_redaction_placeholders_scope_type",
+        ),
+        UniqueConstraint(
+            "scope_type",
+            "scope_id",
+            "placeholder",
+            name="uq_redaction_placeholders_placeholder",
+        ),
+        UniqueConstraint(
+            "scope_type",
+            "scope_id",
+            "entity_type",
+            "lookup_key",
+            name="uq_redaction_placeholders_value",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    scope_type: Mapped[str] = mapped_column(String(16))
+    scope_id: Mapped[uuid.UUID]
+    entity_type: Mapped[str] = mapped_column(String(32))
+    placeholder: Mapped[str] = mapped_column(String(64))
+    original_value: Mapped[str] = mapped_column(Text)
+    # SHA-256 hex of the normalised value (services.llm.redaction.normalize).
+    lookup_key: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())

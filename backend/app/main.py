@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
+from services.llm.outbound import register_outbound_filter
+from services.llm.redaction.outbound_filter import build_default_outbound_filter
 from services.llm.usage import configure_meter, get_meter
 
 from app.admin.router import router as admin_router
@@ -29,6 +31,9 @@ from app.tools.router import router as tools_router
 
 settings = get_settings()
 configure_logging(settings.log_level)
+# Register the outbound PII redaction filter at startup before lifespan checks
+# LLM config so provider=openai starts cleanly and never sends raw text (SCRUM-483).
+register_outbound_filter(build_default_outbound_filter())
 
 
 @asynccontextmanager

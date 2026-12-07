@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { getIntake, IntakeError, type Intake } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
 import { IntakeChat } from "./intake-chat";
+import { intakeStageNote } from "@/lib/intake/stage";
 import { IntakeStageBadge } from "./intake-stage-badge";
 import { SummaryReview } from "./summary-review";
 import { LawyerSelection } from "./lawyer-selection";
@@ -88,8 +89,8 @@ export function IntakeScreen({ id }: { id: string }) {
         <CardBody className="flex flex-wrap items-center gap-3">
           <span className="text-sm font-semibold text-foreground">المرحلة الحالية:</span>
           <IntakeStageBadge intake={intake} />
-          <span className="text-xs text-muted">
-            لن يُرسل أي شيء إلى محامٍ قبل أن تراجع الملخّص وتوافق عليه.
+          <span className="text-xs text-muted" data-stage-note>
+            {intakeStageNote(intake)}
           </span>
         </CardBody>
       </Card>

@@ -1,7 +1,7 @@
 import type { Tone } from "@/components/ui";
 import type { Intake } from "./api";
 import { intakePhaseLabel } from "./copy";
-import { REQUEST_STATUS_TONES, type RequestStatus } from "@/lib/requests/status";
+import { REQUEST_STATUS_MESSAGES, REQUEST_STATUS_TONES, type RequestStatus } from "@/lib/requests/status";
 
 /**
  * The stage shown on the request page (SCRUM-608).
@@ -35,4 +35,16 @@ export function intakeStage(intake: Pick<Intake, "phase" | "request">): IntakeSt
   }
   if (!intake.phase) return null;
   return { key: intake.phase, label: intakePhaseLabel[intake.phase], tone: "primary" };
+}
+
+/** Shown next to the stage until a request is sent. */
+export const BEFORE_SENDING_NOTE = "لن يُرسل أي شيء إلى محامٍ قبل أن تراجع الملخّص وتوافق عليه.";
+
+/**
+ * The short note next to the stage. Before sending it promises that nothing
+ * leaves without approval; once a request exists that promise is stale, so
+ * the note says what the request's status means instead.
+ */
+export function intakeStageNote(intake: Pick<Intake, "request">): string {
+  return intake.request ? REQUEST_STATUS_MESSAGES[intake.request.status] : BEFORE_SENDING_NOTE;
 }

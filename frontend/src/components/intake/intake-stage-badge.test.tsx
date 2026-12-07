@@ -2,7 +2,8 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Intake, SentRequest } from "@/lib/intake/api";
 import type { RequestStatus } from "@/lib/requests/status";
-import { intakeStage } from "@/lib/intake/stage";
+import { BEFORE_SENDING_NOTE, intakeStage, intakeStageNote } from "@/lib/intake/stage";
+import { REQUEST_STATUS_MESSAGES } from "@/lib/requests/status";
 import { IntakeStageBadge } from "./intake-stage-badge";
 
 /**
@@ -69,5 +70,19 @@ describe("intakeStage", () => {
     expect(intakeStage({ phase: "APPROVED", request: request("expired") })?.label).toBe(
       "انتهت مهلة رد المحامي",
     );
+  });
+});
+
+describe("intakeStageNote", () => {
+  it("promises nothing is sent before a request exists", () => {
+    expect(intakeStageNote({ request: null })).toBe(BEFORE_SENDING_NOTE);
+  });
+
+  it("drops the promise once the request is sent and follows its status", () => {
+    for (const status of ["sent", "accepted", "declined"] as const) {
+      const note = intakeStageNote({ request: request(status) });
+      expect(note).toBe(REQUEST_STATUS_MESSAGES[status]);
+      expect(note).not.toBe(BEFORE_SENDING_NOTE);
+    }
   });
 });

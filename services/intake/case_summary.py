@@ -16,6 +16,8 @@ As with the intake agent, the model only proposes and code decides:
   supporting quotes;
 - documents are also checked one by one against the client's words, so a
   real quote cannot carry an invented document (SCRUM-605);
+- "nothing more to add" messages are not evidence, and placeholder or
+  finish phrases («ليس لدي ما أضيفه», «لا يوجد») are never values (SCRUM-607);
 - niche and urgency must be valid keys, and text is length-bounded.
 
 If the model fails, a deterministic fallback keeps the turn-by-turn values.
@@ -35,6 +37,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from services.intake.agent import is_client_done
 from services.intake.evidence import quote_in_messages
 from services.intake.fields import (
     ALL_FIELDS,
@@ -44,7 +47,7 @@ from services.intake.fields import (
     IntakeField,
     Urgency,
 )
-from services.intake.grounding import ground_documents
+from services.intake.grounding import ground_documents, is_placeholder
 from services.intake.niches import NICHE_LABELS, parse_niche
 from services.llm.models import LLMMessage
 from services.llm.provider import BaseLLMProvider
@@ -196,13 +199,20 @@ def build_messages(
 
 
 def client_messages(intake: dict[str, Any], chat_messages: list[str]) -> list[str]:
-    """Everything the client wrote: legal chat questions and intake answers."""
+    """Everything the client wrote: legal chat questions and intake answers.
+
+    "Nothing more to add" messages (the «ليس لدي ما أضيفه» button, «خلاص»...)
+    are left out: they answer no question, so they can't be evidence for a
+    field (SCRUM-607).
+    """
     answers = [
         str(t.get("content") or "")
         for t in intake.get("turns", [])
         if t.get("role") == "client"
     ]
-    return [m for m in [*chat_messages, *answers] if m.strip()]
+    return [
+        m for m in [*chat_messages, *answers] if m.strip() and not is_client_done(m)
+    ]
 
 
 def _first(citation: dict[str, Any], *keys: str) -> str | None:
@@ -260,6 +270,9 @@ def _clean_value(f: IntakeField, raw: object) -> str | None:
     if not text or len(text) > SUMMARY_MAX_LENGTH[f] or "\x00" in text:
         return None
     if _UNKNOWN_VALUE.match(text):
+        return None
+    # "None", "nothing more to add" and the like are not values (SCRUM-607).
+    if is_placeholder(text) or is_client_done(text):
         return None
     return text
 

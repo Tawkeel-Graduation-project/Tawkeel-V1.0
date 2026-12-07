@@ -69,6 +69,13 @@ class Settings(BaseSettings):
     rag_chat_top_k: int = Field(default=3, ge=1, le=8)
     rag_chat_max_claims: int = Field(default=3, ge=1, le=10)
     rag_chat_source_chars: int = Field(default=1000, ge=200, le=10000)
+    # Follow-up questions (SCRUM-573): a message that leans on the earlier
+    # turns («وإذا كان العقد شفهي؟») is rewritten into a standalone question
+    # before retrieval, with one short model call (only for follow-ups). If
+    # the call fails or takes longer than the timeout, the earlier question
+    # and the follow-up are searched together.
+    rag_followup_rewrite: bool = Field(default=True)
+    rag_followup_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
     # Reuse saved answers for repeated questions (services/rag/answer_cache.py).
     # The file path is relative to where the backend is started; empty keeps
     # answers in memory only. rag_answer_cache_similarity: how close a reworded

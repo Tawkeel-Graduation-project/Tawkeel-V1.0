@@ -25,6 +25,7 @@ from app.db.models import Conversation, Message
 from services.llm.provider import BaseLLMProvider
 from services.rag.answer_cache import AnswerCache
 from services.rag.chain import MAX_QUESTION_CHARS, answer_question
+from services.rag.followup import CONTEXT_QUESTIONS, Turn, rewrite_followup
 from services.rag.presenter import (
     MESSAGES_AR,
     AssistantReply,
@@ -52,6 +53,10 @@ class RagSettings:
     # article cut to the parts closest to the question for the prompt.
     max_claims: int | None = None
     source_chars: int | None = None
+    # SCRUM-573: rewrite a follow-up into a standalone question before
+    # retrieval (services/rag/followup.py), giving the model this long.
+    rewrite_followups: bool = False
+    followup_timeout_seconds: float = 20.0
 
     @classmethod
     def for_chat(cls, settings: Any) -> RagSettings:
@@ -63,6 +68,8 @@ class RagSettings:
             repair=settings.rag_repair_answers,
             max_claims=settings.rag_chat_max_claims,
             source_chars=settings.rag_chat_source_chars,
+            rewrite_followups=settings.rag_followup_rewrite,
+            followup_timeout_seconds=settings.rag_followup_timeout_seconds,
         )
 
 
@@ -143,15 +150,46 @@ def clarified_question(
     return asked.content[:room] + tail
 
 
+def conversation_history(db: Session, conversation: Conversation) -> list[Turn]:
+    """The last exchanges of ``conversation``, oldest first (SCRUM-573).
+
+    Read before the new question is added, so it holds only earlier messages.
+    """
+    latest = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(Message.created_at.desc())
+        .limit(CONTEXT_QUESTIONS * 2)
+    )
+    turns = [
+        Turn(sender=m.sender, content=m.content)
+        for m in latest
+        if m.sender in ("user", "assistant")
+        and not (m.sender == "assistant" and m.content in _NOTICE_TEXTS)
+    ]
+    return list(reversed(turns))
+
+
+@dataclass(frozen=True)
+class _Started:
+    conversation_id: uuid.UUID
+    # The question with the clarification exchange, when it answers one.
+    clarified: str | None
+    # Earlier messages, for rewriting a follow-up (empty for a new chat).
+    history: list[Turn]
+
+
 def _start(
     db: Session, user_id: uuid.UUID, conversation: Conversation | None, question: str
-) -> tuple[uuid.UUID, str | None]:
+) -> _Started:
     """Create the conversation if needed and commit the client's question.
 
-    Returns the conversation id and, when the question answers a clarification
-    request, the combined question for the model (see ``clarified_question``).
+    Also returns, when the question answers a clarification request, the
+    combined question for the model (see ``clarified_question``), and
+    otherwise the earlier messages (see ``conversation_history``).
     """
     clarified = None
+    history: list[Turn] = []
     if conversation is None:
         conversation = Conversation(
             id=uuid.uuid4(), user_id=user_id, type=QA_CONVERSATION
@@ -160,9 +198,30 @@ def _start(
         db.flush()
     else:
         clarified = clarified_question(db, conversation, question)
+        if clarified is None:
+            history = conversation_history(db, conversation)
     db.add(Message(conversation_id=conversation.id, sender="user", content=question))
     db.commit()
-    return conversation.id, clarified
+    return _Started(conversation.id, clarified, history)
+
+
+async def _query(
+    started: _Started, question: str, provider: BaseLLMProvider, rag: RagSettings
+) -> str:
+    """What the chain answers: the clarified question, the standalone rewrite
+    of a follow-up (SCRUM-573), or the question itself."""
+    if started.clarified:
+        return started.clarified
+    if not rag.rewrite_followups or not started.history:
+        return question
+    result = await rewrite_followup(
+        question,
+        started.history,
+        provider=provider,
+        timeout_seconds=rag.followup_timeout_seconds,
+        max_chars=MAX_QUESTION_CHARS,
+    )
+    return result.query
 
 
 def _finish(db: Session, conversation_id: uuid.UUID, reply: AssistantReply) -> None:
@@ -194,9 +253,10 @@ async def ask(
     ``qa`` conversation. Never raises for model or retrieval failures: they
     become a reply the client can read. Returns (conversation id, reply).
     """
-    conversation_id, clarified = _start(db, user_id, conversation, question)
+    started = _start(db, user_id, conversation, question)
+    conversation_id, clarified = started.conversation_id, started.clarified
     outcome = await answer_question(
-        clarified or question,
+        await _query(started, question, provider, rag),
         embedder=embedder,
         retriever=PgVectorRetriever(db),
         provider=provider,
@@ -235,13 +295,15 @@ async def ask_stream(
     3. ``{"type": "reply", "reply": AssistantReply}`` at the end: the final
        answer with its citations, which replaces the sentences shown so far.
     """
-    conversation_id, clarified = _start(db, user_id, conversation, question)
+    started = _start(db, user_id, conversation, question)
+    conversation_id, clarified = started.conversation_id, started.clarified
     yield {"type": "started", "conversation_id": str(conversation_id)}
 
+    query = await _query(started, question, provider, rag)
     claims: asyncio.Queue[GroundedClaim] = asyncio.Queue()
     task = asyncio.create_task(
         answer_question(
-            clarified or question,
+            query,
             embedder=embedder,
             retriever=PgVectorRetriever(db),
             provider=provider,

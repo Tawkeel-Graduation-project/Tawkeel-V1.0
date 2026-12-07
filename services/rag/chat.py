@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Conversation, Message
 from services.llm.exceptions import LLMError
 from services.llm.provider import BaseLLMProvider
+from services.llm.redaction.scope import in_redaction_scope, redaction_context
 from services.rag.answer_cache import AnswerCache
 from services.rag.chain import MAX_QUESTION_CHARS, answer_question
 from services.rag.presenter import (
@@ -196,7 +197,7 @@ async def ask(
     become a reply the client can read. Returns (conversation id, reply).
     """
     conversation_id, clarified = _start(db, user_id, conversation, question)
-    outcome = await answer_question(
+    answering = answer_question(
         clarified or question,
         embedder=embedder,
         retriever=PgVectorRetriever(db),
@@ -211,6 +212,8 @@ async def ask(
         # One clarification at most: never ask again after the client clarified.
         allow_clarification=clarified is None,
     )
+    # SCRUM-532: this conversation's placeholders for every model call.
+    outcome = await in_redaction_scope("conversation", conversation_id, answering)
     reply = present_outcome(outcome)
     _finish(db, conversation_id, reply)
     return conversation_id, reply
@@ -275,7 +278,8 @@ async def ask_stream(
             on_claim=claims.put_nowait,
             cache=cache,
             allow_clarification=clarified is None,
-        )
+        ),
+        context=redaction_context("conversation", conversation_id),  # SCRUM-532
     )
 
     def claim_event(claim: GroundedClaim) -> dict[str, Any]:

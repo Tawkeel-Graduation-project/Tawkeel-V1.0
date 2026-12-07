@@ -1,0 +1,473 @@
+"""Placeholders out, real values back (SCRUM-532, SCRUM-533).
+
+``PlaceholderFilter`` is an ``OutboundFilter`` (``services.llm.outbound``):
+
+- ``prepare`` replaces every identifier in every message (system, user,
+  assistant) with its placeholder (``[شخص_1]``). The same value gets the same
+  placeholder in every turn of one conversation or case (``scope``); a value
+  mapped in an earlier turn is replaced even if the detector misses it now.
+- ``restore`` / ``restore_stream`` put the real values back in the reply.
+  Small changes by the model are accepted (spaces, Arabic-Indic digits,
+  fullwidth or missing brackets). A placeholder the conversation never had
+  becomes a neutral word ("الشخص"), so a placeholder is never shown.
+- Replies that are JSON (structured output, also streamed) get values
+  JSON-escaped inside strings, so a name with ``"``, ``\\`` or a newline
+  still parses to exactly that name.
+
+Nothing registers this filter at startup; that is the integration with the
+real detector (SCRUM-483)::
+
+    register_outbound_filter(build_placeholder_filter(detector))
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import uuid
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from services.llm.models import LLMMessage
+from services.llm.redaction.detector import Detector
+from services.llm.redaction.labels import (
+    LABELS,
+    EntityType,
+    entity_for_label,
+    neutral_word,
+    placeholder_for,
+)
+from services.llm.redaction.normalize import lookup_key, normalize, to_ascii_digits
+from services.llm.redaction.scope import RedactionScope, current_scope
+from services.llm.redaction.store import (
+    InMemoryPlaceholderStore,
+    PlaceholderStore,
+    SqlPlaceholderStore,
+    StoredPlaceholder,
+)
+
+logger = logging.getLogger(__name__)
+
+# --- what a placeholder looks like in the model's reply ------------------------
+
+_OPENS = "[［【"
+_CLOSES = "]］】"
+_DIGIT = "[0-9٠-٩۰-۹]"
+_HSPACE = " \t "
+_LABEL_RE = "|".join(
+    r"[ \t _]*".join(map(re.escape, entry.label.split("_")))
+    for entry in sorted(LABELS.values(), key=lambda e: -len(e.label))
+)
+_PLACEHOLDER = re.compile(
+    rf"(?:(?P<open>[{re.escape(_OPENS)}])[{_HSPACE}]*)?"
+    rf"(?P<label>{_LABEL_RE})"
+    rf"(?P<sep>[{_HSPACE}_ـ\-]*)"
+    rf"(?P<num>{_DIGIT}{{1,6}})(?!{_DIGIT})"
+    rf"(?:[{_HSPACE}]*(?P<close>[{re.escape(_CLOSES)}]))?"
+)
+_LABEL_PARTS = [entry.label.split("_") for entry in LABELS.values()]
+_LABEL_STARTS = frozenset(parts[0][0] for parts in _LABEL_PARTS)
+_TAIL = re.compile(rf"[{_HSPACE}_ـ\-]*(?:{_DIGIT}{{1,6}}[{_HSPACE}]*)?")
+_MAX_HELD = 64  # never hold back more than this while a placeholder may be split
+
+
+def _is_word(ch: str | None) -> bool:
+    return ch is not None and (ch.isalnum() or ch == "_")
+
+
+# One attached letter before a word ("وشخص_1", "بـشخص_1") still starts it.
+_PROCLITIC = re.compile(r"(?:^|[^\w])[وفبلك]ـ?$")
+
+
+def _starts_word(before: str) -> bool:
+    """``before``: up to 3 characters before the match ("" at the start)."""
+    return not _is_word(before[-1:] or None) or bool(_PROCLITIC.search(before))
+
+
+def _accepted(match: re.Match[str], before: str, after: str | None) -> bool:
+    """A match counts unless it has no bracket and isn't a clear ``label_N``."""
+    if match.group("open") or match.group("close"):
+        return True
+    sep = match.group("sep")
+    return (
+        bool(sep)
+        and set(sep) <= {"_", "ـ"}
+        and _starts_word(before)
+        and not _is_word(after)
+    )
+
+
+def _consume_label(text: str, parts: list[str]) -> int | None:
+    """Length of ``text`` taken by the label, -1 if ``text`` ends inside it,
+    None if it is not this label."""
+    i = 0
+    for k, part in enumerate(parts):
+        if k:
+            while i < len(text) and text[i] in _HSPACE + "_":
+                i += 1
+            if i == len(text):
+                return -1
+        for ch in part:
+            if i == len(text):
+                return -1
+            if text[i] != ch:
+                return None
+            i += 1
+    return i
+
+
+def _could_continue(tail: str) -> bool:
+    """Could ``tail`` (the end of the text so far) still become a placeholder?"""
+    rest = tail
+    if rest[0] in _OPENS:
+        rest = rest[1:].lstrip(_HSPACE)
+        if not rest:
+            return True
+    for parts in _LABEL_PARTS:
+        used = _consume_label(rest, parts)
+        if used == -1:
+            return True
+        if used is not None and _TAIL.fullmatch(rest[used:]):
+            return True
+    return False
+
+
+# --- restoring a reply (whole or streamed) -------------------------------------
+
+
+class _Restorer:
+    """Restores text fed in pieces; ``restore`` is one feed plus ``finish``.
+
+    Holds back only a tail that could still become a placeholder. Tracks
+    whether the reply is JSON and, if so, whether the text is inside a string.
+    """
+
+    def __init__(self, resolve: Callable[[EntityType, int, bool], str]) -> None:
+        self._resolve = resolve
+        self._buf = ""
+        self._mode: str | None = None  # "json" | "text"
+        self._in_string = False
+        self._escaped = False
+        self._before = ""  # the last characters already handled
+
+    def feed(self, piece: str) -> str:
+        self._buf += piece
+        if self._mode is None:
+            self._mode = _reply_mode(self._buf, final=False)
+            if self._mode is None:
+                return ""
+        return self._drain(final=False)
+
+    def finish(self) -> str:
+        if self._mode is None:
+            self._mode = _reply_mode(self._buf, final=True)
+        return self._drain(final=True)
+
+    def _held_from(self, buf: str) -> int:
+        for i in range(max(0, len(buf) - _MAX_HELD), len(buf)):
+            ch = buf[i]
+            if ch in _OPENS or (
+                ch in _LABEL_STARTS and _starts_word((self._before + buf[:i])[-3:])
+            ):
+                if _could_continue(buf[i:]):
+                    return i
+        return len(buf)
+
+    def _drain(self, *, final: bool) -> str:
+        buf = self._buf
+        limit = len(buf) if final else self._held_from(buf)
+        head = buf[:limit]
+        out: list[str] = []
+        pos = 0
+        for m in _PLACEHOLDER.finditer(head):
+            before = (self._before + head[: m.start()])[-3:]
+            after = buf[m.end()] if m.end() < len(buf) else None
+            if not _accepted(m, before, after):
+                continue
+            entity = entity_for_label(m.group("label"))
+            if entity is None:  # cannot happen: the regex only knows our labels
+                continue
+            self._emit(head[pos : m.start()], out)
+            number = int(to_ascii_digits(m.group("num")))
+            out.append(self._resolve(entity, number, self._json_string()))
+            self._escaped = False
+            pos = m.end()
+        self._emit(head[pos:], out)
+        if head:
+            self._before = (self._before + head)[-3:]
+        self._buf = buf[limit:]
+        return "".join(out)
+
+    def _json_string(self) -> bool:
+        return self._mode == "json" and self._in_string
+
+    def _emit(self, text: str, out: list[str]) -> None:
+        if not text:
+            return
+        out.append(text)
+        if self._mode != "json":
+            return
+        for ch in text:
+            if self._in_string:
+                if self._escaped:
+                    self._escaped = False
+                elif ch == "\\":
+                    self._escaped = True
+                elif ch == '"':
+                    self._in_string = False
+            elif ch == '"':
+                self._in_string = True
+
+
+_FENCE = re.compile(r"```[A-Za-z]*[ \t]*\r?\n")
+_JSON_AFTER_BRACKET = re.compile(r'[\s{\["\]\-0-9tfn]')
+
+
+def _reply_mode(buf: str, *, final: bool) -> str | None:
+    """ "json" when the reply is a JSON object/array (fenced or not), else
+    "text"; None while the first characters don't tell yet."""
+    s = buf.lstrip()
+    if s.startswith("```"):
+        fence = _FENCE.match(s)
+        if fence is None:
+            return "text" if final else None
+        s = s[fence.end() :].lstrip()
+    elif "```".startswith(s) and s and not final:
+        return None
+    if not s:
+        return "text" if final else None
+    if s[0] == "{":
+        return "json"
+    if s[0] == "[":
+        rest = s[1:].lstrip()
+        if not rest:
+            return "text" if final else None
+        # "[شخص_1] said ..." is text; '[{"a": 1}]' is JSON.
+        return "json" if _JSON_AFTER_BRACKET.match(rest[0]) else "text"
+    return "text"
+
+
+# --- finding values already mapped ---------------------------------------------
+
+_MARKS = "[ً-ٰٟـ]*"
+_LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
+_DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
+
+
+def _digit_class(d: str) -> str:
+    n = int(d)
+    return f"[{d}{chr(0x0660 + n)}{chr(0x06F0 + n)}]"
+
+
+def _char_pattern(ch: str) -> str:
+    if ch == " ":
+        # A space, newline, or the JSON escape of one (the value went out
+        # once inside a JSON reply and comes back in a repair prompt).
+        return r"(?:\s|\\[nrt])+"
+    if ch == '"':
+        return r'\\?"'
+    if ch == "\\":
+        return r"\\{1,2}"
+    if ch in "0123456789":
+        return _digit_class(ch)
+    return _LETTER_CLASSES.get(ch, re.escape(ch))
+
+
+def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | None:
+    norm = normalize(entity_type, value)
+    if not norm:
+        return None
+    if entity_type in _DIGIT_ONLY and norm.isdigit():
+        body = r"[ \t\-]*".join(_digit_class(d) for d in norm)
+        return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
+    body = _MARKS.join(_char_pattern(ch) for ch in norm) + _MARKS
+    # A word start, also after one attached letter ("وأحمد", "بـأحمد").
+    start = (
+        r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
+        if _is_word(norm[0])
+        else ""
+    )
+    end = r"(?![^\W_])" if _is_word(norm[-1]) else ""
+    flags = re.IGNORECASE if entity_type is EntityType.EMAIL else 0
+    return re.compile(start + body + end, flags)
+
+
+# --- the filter -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Hit:
+    start: int
+    end: int
+    entity_type: EntityType
+    placeholder: str | None  # known already; None: look it up by value
+    text: str
+
+
+@dataclass
+class PlaceholderCall:
+    """One redacted model call: ``messages`` to send, and how to restore."""
+
+    messages: list[LLMMessage]
+    values: dict[str, str] = field(repr=False)  # placeholder -> real value
+
+    def _resolve(self, entity_type: EntityType, number: int, in_json: bool) -> str:
+        value = self.values.get(placeholder_for(entity_type, number))
+        if value is None:
+            # Logged without any value: the model invented it or it is not ours.
+            logger.warning(
+                "Model wrote an unknown placeholder (%s #%d); shown as a neutral word",
+                entity_type.value,
+                number,
+            )
+            value = neutral_word(entity_type)
+        return json.dumps(value, ensure_ascii=False)[1:-1] if in_json else value
+
+    def restore(self, text: str) -> str:
+        restorer = _Restorer(self._resolve)
+        return restorer.feed(text) + restorer.finish()
+
+    def restore_stream(self, deltas: Iterator[str]) -> Iterator[str]:
+        restorer = _Restorer(self._resolve)
+        for delta in deltas:
+            text = restorer.feed(delta)
+            if text:
+                yield text
+        tail = restorer.finish()
+        if tail:
+            yield tail
+
+
+class PlaceholderFilter:
+    """``OutboundFilter`` that keeps one mapping per conversation/case."""
+
+    def __init__(self, detector: Detector, store: PlaceholderStore) -> None:
+        self._detector = detector
+        self._store = store
+
+    def prepare(self, messages: list[LLMMessage]) -> PlaceholderCall:
+        scope = current_scope()
+        store: PlaceholderStore = self._store
+        if scope is None:
+            # Still redacted, but nothing is stored: the mapping lives for
+            # this one call only.
+            logger.warning(
+                "LLM call without a redaction scope: placeholders are not kept "
+                "(wrap the call in services.llm.redaction.redaction_scope)"
+            )
+            scope = RedactionScope("conversation", uuid.uuid4())
+            store = InMemoryPlaceholderStore()
+
+        known: dict[str, StoredPlaceholder] = {
+            row.placeholder: row for row in store.load(scope)
+        }
+        detected = [
+            _non_overlapping(
+                [
+                    _Hit(
+                        s.start, s.end, s.entity_type, None, m.content[s.start : s.end]
+                    )
+                    for s in self._detector.detect(m.content)
+                    if 0 <= s.start < s.end <= len(m.content)
+                ]
+            )
+            for m in messages
+        ]
+
+        # New values first (numbered in reading order), so every message, in
+        # any role, uses one mapping.
+        for hits in detected:
+            for hit in hits:
+                key = lookup_key(hit.entity_type, hit.text)
+                if not any(
+                    r.entity_type is hit.entity_type and r.lookup_key == key
+                    for r in known.values()
+                ):
+                    row = store.get_or_create(scope, hit.entity_type, hit.text, key)
+                    known[row.placeholder] = row
+
+        patterns = [
+            (row, pattern)
+            for row in known.values()
+            if (pattern := _value_pattern(row.entity_type, row.value)) is not None
+        ]
+        by_key = {(r.entity_type, r.lookup_key): r.placeholder for r in known.values()}
+        redacted = [
+            m.model_copy(
+                update={"content": _redact(m.content, spans, patterns, by_key)}
+            )
+            for m, spans in zip(messages, detected, strict=True)
+        ]
+        return PlaceholderCall(
+            redacted, {row.placeholder: row.value for row in known.values()}
+        )
+
+
+def _non_overlapping(hits: list[_Hit]) -> list[_Hit]:
+    """Where hits overlap the longest wins; in text order."""
+    chosen: list[_Hit] = []
+    for hit in sorted(hits, key=lambda h: (-(h.end - h.start), h.start)):
+        if all(hit.end <= c.start or hit.start >= c.end for c in chosen):
+            chosen.append(hit)
+    return sorted(chosen, key=lambda h: h.start)
+
+
+def _redact(
+    text: str,
+    spans: list[_Hit],
+    patterns: list[tuple[StoredPlaceholder, re.Pattern[str]]],
+    by_key: dict[tuple[EntityType, str], str],
+) -> str:
+    hits = list(spans)
+    for row, pattern in patterns:
+        hits += [
+            _Hit(m.start(), m.end(), row.entity_type, row.placeholder, m.group())
+            for m in pattern.finditer(text)
+            if m.end() > m.start()
+        ]
+    chosen = _non_overlapping(hits)
+
+    out: list[str] = []
+    pos = 0
+    for hit in chosen:
+        out.append(_defuse(text[pos : hit.start]))
+        out.append(
+            hit.placeholder
+            or by_key[(hit.entity_type, lookup_key(hit.entity_type, hit.text))]
+        )
+        pos = hit.end
+    out.append(_defuse(text[pos:]))
+    return "".join(out)
+
+
+def _defuse(text: str) -> str:
+    """Placeholder-like text the client typed becomes the neutral word, so the
+    model never sees a placeholder we did not make."""
+
+    def swap(m: re.Match[str]) -> str:
+        before = text[max(0, m.start() - 3) : m.start()]
+        after = text[m.end()] if m.end() < len(text) else None
+        entity = entity_for_label(m.group("label"))
+        if entity is None or not _accepted(m, before, after):
+            return m.group()
+        return neutral_word(entity)
+
+    return _PLACEHOLDER.sub(swap, text)
+
+
+def build_placeholder_filter(
+    detector: Detector,
+    session_factory: Callable[[], Any] | None = None,
+    *,
+    store: PlaceholderStore | None = None,
+) -> PlaceholderFilter:
+    """The filter with the database store (the app's sessions by default)."""
+    if store is None:
+        if session_factory is None:
+            from app.db.session import get_session_factory
+
+            session_factory = get_session_factory()
+        store = SqlPlaceholderStore(session_factory)
+    return PlaceholderFilter(detector, store)

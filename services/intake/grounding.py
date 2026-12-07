@@ -17,6 +17,9 @@ Format checks alone let all of that in, so invented values skipped questions.
 - numbers in the value must appear in the client's words (and are enough on
   their own: "في حدود ٥٠٠٠" -> "5000 جنيه");
 - facts (the model's own summary of the story) need a message with real words;
+- documents are checked one by one (``ground_documents``): apart from words
+  naming the kind of paper («وثيقة», «صورة»...), every real word of a
+  document must be the client's (SCRUM-605);
 - other text must share at least one real word with the client's words
   (a city or budget the client never mentioned has none).
 
@@ -162,6 +165,10 @@ def grounded(field: IntakeField, value: str, said: list[str]) -> bool:
         # The model summarises the story in its own words, so shared words are
         # not required; the client must have said something real, though.
         return bool(_words(text))
+    if field is IntakeField.DOCUMENTS:
+        # At least one document must be the client's; the agent then keeps
+        # only those (``ground_documents``).
+        return ground_documents(value, text) is not None
     if _DIGITS.search(normalize_for_match(value)):
         return True  # every number in it is the client's ("٥٠٠٠" -> "5000 جنيه")
     return _shares_a_word(value, text)
@@ -190,6 +197,59 @@ _MEETING_WORDS = re.compile(
     r"الجمعة|الجمعه|صباح|الصبح|مساء|بالليل|الظهر|العصر|الساعة|الساعه|أي وقت|"
     r"اي وقت|أي يوم|اي يوم|ويك ?اند|إجازة|اجازة)"
 )
+
+
+# --- one document at a time (SCRUM-605, SCRUM-442 walkthrough) -------------------
+#
+# The summary listed «وثيقة إجازة العمل السنوية»: a document the client never
+# mentioned. Their story said «اجازة», and ``grounded`` needs only one shared
+# word, so the whole invented document passed. Each document is now checked on
+# its own: the model may add words that only say what kind of paper it is
+# («وثيقة», «صورة»...), but every other real word must be the client's.
+
+_DOC_TYPE_WORDS = frozenset(
+    normalize_for_match(w)
+    for w in (
+        "وثيقة وثيقه وثائق شهادة شهاده شهادات خطاب خطابات جواب ورقة ورقه ورق "
+        "أوراق اوراق مستند مستندات صورة صوره صور نسخة نسخه نسخ"
+    ).split()
+)
+# Prefixes a word can carry: «والشهادة», «بالخطاب», «وصورة».
+_PREFIX = re.compile(r"^(?:و|ب|ف|ل)?(?:ال)?")
+
+
+def _is_doc_type(word: str) -> bool:
+    return word in _DOC_TYPE_WORDS or _PREFIX.sub("", word, count=1) in _DOC_TYPE_WORDS
+
+
+def _word_said(word: str, said_words: set[str]) -> bool:
+    """``word`` is one of the client's words (prefixes and suffixes allowed)."""
+    return any(word == s or word in s or s in word for s in said_words)
+
+
+def document_grounded(document: str, said: str) -> bool:
+    """One document (a part of the documents field) is in the client's words.
+
+    Every real word must be the client's, except words naming the kind of
+    paper; a document named by such words alone needs one of them said.
+    """
+    if not _numbers_supported(document, said):
+        return False
+    said_words = _words(said)
+    words = _words(document)
+    named = {w for w in words if not _is_doc_type(w)}
+    if named:
+        return all(_word_said(w, said_words) for w in named)
+    return any(_word_said(w, said_words) for w in words)
+
+
+def ground_documents(value: str, said: str) -> str | None:
+    """``value`` with only the documents the client mentioned, or None if none."""
+    parts = [p.strip() for p in _PART_SPLIT.split(value) if p.strip()]
+    kept = [p for p in parts if document_grounded(p, said)]
+    if len(kept) == len(parts):
+        return value
+    return "، ".join(kept) or None
 
 
 def keep_in_field(field: IntakeField, value: str) -> str | None:

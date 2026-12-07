@@ -51,7 +51,12 @@ from services.intake.fields import (
     IntakeField,
     Urgency,
 )
-from services.intake.grounding import STATED_URGENCY, grounded, keep_in_field
+from services.intake.grounding import (
+    STATED_URGENCY,
+    ground_documents,
+    grounded,
+    keep_in_field,
+)
 from services.intake.niches import NICHE_LABELS, Niche, parse_niche
 from services.intake.places import city_from_words
 from services.intake.prompts import build_messages
@@ -443,6 +448,15 @@ def _apply_proposal(
             if in_field != value:
                 dropped.append(f"trimmed:{f.value}")
                 value = in_field
+            if f is IntakeField.DOCUMENTS:
+                # Only the documents the client mentioned (SCRUM-605).
+                mentioned = ground_documents(value, said_text)
+                if mentioned is None:
+                    dropped.append(f"ungrounded:{f.value}")
+                    continue
+                if mentioned != value:
+                    dropped.append(f"ungrounded_part:{f.value}")
+                    value = mentioned
         if f is IntakeField.NICHE and value == Niche.UNSURE.value:
             # Unclear niche stays missing so the client is shown the list,
             # unless they were already asked to choose.

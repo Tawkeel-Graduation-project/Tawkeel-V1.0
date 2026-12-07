@@ -14,6 +14,8 @@ As with the intake agent, the model only proposes and code decides:
   the turn-by-turn value is kept and nothing is invented;
 - a provided value is never dropped, and nothing becomes "provided" without
   supporting quotes;
+- documents are also checked one by one against the client's words, so a
+  real quote cannot carry an invented document (SCRUM-605);
 - niche and urgency must be valid keys, and text is length-bounded.
 
 If the model fails, a deterministic fallback keeps the turn-by-turn values.
@@ -42,6 +44,7 @@ from services.intake.fields import (
     IntakeField,
     Urgency,
 )
+from services.intake.grounding import ground_documents
 from services.intake.niches import NICHE_LABELS, parse_niche
 from services.llm.models import LLMMessage
 from services.llm.provider import BaseLLMProvider
@@ -337,6 +340,15 @@ def apply_proposal(
         value = _clean_value(f, proposed.value)
         if proposed.value is not None and value is None:
             overrides.append(f"invalid_value:{f.value}")
+        if f is IntakeField.DOCUMENTS and value is not None:
+            # A real quote does not make every listed document real: keep only
+            # the documents the client mentioned (SCRUM-605).
+            mentioned = ground_documents(value, " ".join(sources))
+            if mentioned is None:
+                overrides.append(f"ungrounded:{f.value}")
+            elif mentioned != value:
+                overrides.append(f"ungrounded_part:{f.value}")
+            value = mentioned
 
         provided = draft["status"] == FieldStatus.PROVIDED.value
         if value is not None and supported:

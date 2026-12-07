@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { MessagesSquare, Send, FileText, ChevronRight } from "lucide-react";
 import Link from "next/link";
-import { ButtonLink, Card, CardBody, CardHeader, DirectionalIcon, EmptyState, LegalDisclaimer } from "@/components/ui";
+import { ButtonLink, Card, DirectionalIcon, LegalDisclaimer } from "@/components/ui";
 import { Hero } from "@/components/hero";
+import { RecentRequestsCard } from "@/components/requests/recent-requests-card";
 
 export const metadata: Metadata = { title: "الرئيسية" };
 
@@ -69,16 +70,7 @@ export default function ClientHome() {
 
       <LegalDisclaimer className="mt-6" />
 
-      <Card className="mt-6">
-        <CardHeader title="طلباتك الأخيرة" description="حالة الطلبات التي أرسلتها إلى المحامين" />
-        <CardBody className="p-0">
-          <EmptyState
-            title="لا توجد طلبات بعد"
-            description="عندما ترسل طلبًا إلى محامٍ سيظهر هنا مع حالته."
-            action={<ButtonLink href="/client/requests">اطلب محاميًا</ButtonLink>}
-          />
-        </CardBody>
-      </Card>
+      <RecentRequestsCard />
     </>
   );
 }

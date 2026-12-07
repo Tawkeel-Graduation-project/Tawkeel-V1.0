@@ -35,6 +35,20 @@ class Settings(BaseSettings):
     login_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_max_tracked_keys: int = Field(default=10_000, ge=1, le=10_000)
 
+    # Guest abuse protection & CAPTCHA (SCRUM-491, SCRUM-555)
+    turnstile_enabled: bool = Field(default=False)
+    turnstile_secret_key: SecretStr | None = Field(default=None)
+    turnstile_verify_url: str = Field(
+        default="https://challenges.cloudflare.com/turnstile/v0/siteverify"
+    )
+    turnstile_expected_hostname: str | None = Field(default=None)
+    guest_session_ip_limit: int = Field(default=10, ge=1, le=1000)
+    guest_session_device_limit: int = Field(default=5, ge=1, le=1000)
+    guest_ai_ip_limit: int = Field(default=30, ge=1, le=1000)
+    guest_ai_device_limit: int = Field(default=20, ge=1, le=1000)
+    guest_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
+    guest_session_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+
     # LLM provider settings (online vs local)
     llm_provider: str = Field(default="mock")
     llm_model: str = Field(default="tawkeel-legal-v1")

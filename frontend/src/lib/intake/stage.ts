@@ -1,0 +1,38 @@
+import type { Tone } from "@/components/ui";
+import type { Intake } from "./api";
+import { intakePhaseLabel } from "./copy";
+import { REQUEST_STATUS_TONES, type RequestStatus } from "@/lib/requests/status";
+
+/**
+ * The stage shown on the request page (SCRUM-608).
+ *
+ * Before anything is sent it follows the intake phase (collecting →
+ * reviewing → approved). Once the approved summary is sent, the phase stays
+ * APPROVED, so from then on the latest request's status decides the stage:
+ * sent → accepted / declined. After a decline the client can send to another
+ * lawyer; the new request becomes the latest one and the stage is "sent" again.
+ */
+export interface IntakeStage {
+  /** Intake phase, or `request:<status>` once a request exists. */
+  key: string;
+  label: string;
+  tone: Tone;
+}
+
+export const REQUEST_STAGE_LABELS: Record<RequestStatus, string> = {
+  sent: "أُرسل الطلب إلى المحامي",
+  pending: "أُرسل الطلب إلى المحامي",
+  accepted: "قبل المحامي الطلب",
+  declined: "اعتذر المحامي عن الطلب",
+  expired: "انتهت مهلة رد المحامي",
+  cancelled: "أُلغي الطلب",
+};
+
+export function intakeStage(intake: Pick<Intake, "phase" | "request">): IntakeStage | null {
+  if (intake.request) {
+    const status = intake.request.status;
+    return { key: `request:${status}`, label: REQUEST_STAGE_LABELS[status], tone: REQUEST_STATUS_TONES[status] };
+  }
+  if (!intake.phase) return null;
+  return { key: intake.phase, label: intakePhaseLabel[intake.phase], tone: "primary" };
+}

@@ -11,9 +11,9 @@ keeping the normalised text in the clear.
 
 from __future__ import annotations
 
-import hashlib
 import re
 
+from services.llm.redaction.crypto import hmac_lookup_key
 from services.llm.redaction.labels import EntityType
 
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
@@ -39,11 +39,5 @@ def normalize(entity_type: EntityType, value: str) -> str:
 
 
 def lookup_key(entity_type: EntityType, value: str) -> str:
-    """SHA-256 of the normalised value, hex (64 chars).
-
-    SCRUM-534 should make this an HMAC with a server-side key: phone numbers
-    and national IDs have few possible values, so a plain hash of one can be
-    found by trying them all. Changing it here changes it everywhere; existing
-    rows then need their key recomputed (or the table emptied).
-    """
-    return hashlib.sha256(normalize(entity_type, value).encode("utf-8")).hexdigest()
+    """HMAC-SHA256 of the normalised value with a server-side key (SCRUM-534)."""
+    return hmac_lookup_key(entity_type.value, normalize(entity_type, value))

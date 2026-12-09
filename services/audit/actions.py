@@ -58,6 +58,9 @@ class AuditAction(StrEnum):
     # A lawyer changed weekly slots or time off; counts only (SCRUM-378)
     AVAILABILITY_UPDATED = "availability.updated"
 
+    # The user deleted their data; row counts only (SCRUM-560)
+    USER_DATA_DELETED = "user.data_deleted"
+
 
 # Actions that may be logged by the system actor (UUID zero)
 SYSTEM_ACTIONS = frozenset(

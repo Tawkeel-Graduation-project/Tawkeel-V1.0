@@ -35,6 +35,9 @@ class User(Base):
     email: Mapped[str] = mapped_column(unique=True)
     password_hash: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    # Set when the user deleted their data (SCRUM-560): the row is a tombstone
+    # (anonymized, cannot sign in) kept so consents and audit events stay valid.
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class LawyerProfile(Base):

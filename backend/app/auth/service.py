@@ -75,7 +75,7 @@ def authenticate_user(db: Session, data: UserLogin) -> User:
     """
     email = normalize_email(data.email, allow_special_use=True)
     user = db.scalar(select(User).where(User.email == email))
-    if user is None:
+    if user is None or user.deleted_at is not None:  # tombstone (SCRUM-560)
         verify_dummy_password(data.password)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

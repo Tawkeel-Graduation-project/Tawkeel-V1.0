@@ -45,7 +45,8 @@ def get_current_user(
         raise credentials_exception
 
     user = db.scalar(select(User).where(User.id == user_id))
-    if user is None:
+    # A deleted user's tokens all stop working here, in every worker (SCRUM-560).
+    if user is None or user.deleted_at is not None:
         raise credentials_exception
 
     return user

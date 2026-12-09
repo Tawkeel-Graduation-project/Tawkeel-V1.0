@@ -14,6 +14,7 @@ from services.llm.outbound import register_outbound_filter
 from services.llm.redaction.outbound_filter import build_default_outbound_filter
 from services.llm.usage import configure_meter, get_meter
 
+from app.account.router import router as account_router
 from app.admin.router import router as admin_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
@@ -132,13 +133,15 @@ async def sensitive_validation_exception_handler(
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-# Everything except /auth, /legal, /me/consents and /health needs the current
-# terms and privacy consents (SCRUM-558).
+# Everything except /auth, /guest, /legal, /me/consents, /me/delete-data and
+# /health needs the current terms and privacy consents (SCRUM-558).
 CONSENTED = [Depends(require_consent)]
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
 app.include_router(guest_router, prefix="/guest", tags=["guest"])
 app.include_router(legal_router, prefix="/legal", tags=["legal"])
 app.include_router(consents_router, prefix="/me", tags=["legal"])
+# No consent needed to delete your data (SCRUM-560).
+app.include_router(account_router, prefix="/me", tags=["account"])
 for router, prefix in (
     (audit_router, "audit"),
     (retrieval_router, "retrieval"),

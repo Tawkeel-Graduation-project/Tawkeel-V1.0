@@ -1,4 +1,8 @@
-"""Tests for encrypted verification storage & purge (SCRUM-497/547/556/557/561)."""
+"""Tests for encrypted verification storage & purge (SCRUM-497/547/556/557).
+
+Deleting a user's data (SCRUM-560/561) is tested against a real database in
+test_data_deletion_integration.py.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +14,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from services.lawyers.profile import set_verified
-from services.security.deletion import delete_user_personal_data
 from services.security.verification_storage import (
     EncryptedVerificationStore,
     VerificationStorageError,
@@ -137,32 +140,3 @@ def test_set_verified_records_decision_metadata_and_purges_images(
     assert updated.bar_card_number == "BAR-12345"
     assert not store.exists(profile_id, "id_card")
     assert not store.exists(profile_id, "selfie")
-
-
-def test_delete_user_personal_data_covers_redaction_placeholders(
-    tmp_path: Path,
-) -> None:
-    user_id = uuid.uuid4()
-    profile_id = uuid.uuid4()
-    conv_id = uuid.uuid4()
-    case_id = uuid.uuid4()
-    store = EncryptedVerificationStore(
-        root=tmp_path,
-        secret="verification-storage-secret-32chars",
-    )
-    store.save(profile_id, "id_card", b"id-bytes")
-
-    db = MagicMock()
-    db.scalars.side_effect = [
-        SimpleNamespace(all=lambda: [conv_id]),  # conversations
-        SimpleNamespace(all=lambda: []),  # requests
-        SimpleNamespace(all=lambda: [case_id]),  # cases
-    ]
-    db.scalar.return_value = LawyerProfile(id=profile_id, user_id=user_id)
-    db.execute.return_value.rowcount = 1
-
-    counts = delete_user_personal_data(db, user_id=user_id, verification_store=store)
-    assert counts["redaction_placeholders"] == 2
-    assert counts["verification_files"] == 1
-    assert counts["users"] == 1
-    assert not store.exists(profile_id, "id_card")

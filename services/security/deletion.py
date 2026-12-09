@@ -1,19 +1,36 @@
-"""Full-table user data deletion helper covering redaction_placeholders (SCRUM-561)."""
+"""Delete a user's personal data (SCRUM-560, story SCRUM-498; coverage SCRUM-561).
+
+``POLICY`` says, for every table linked to a user (a foreign-key path to
+``users``, or a redaction scope), whether its rows are deleted, anonymized or
+kept, and why. ``uncovered_tables`` lists linked tables missing from it; a test
+fails on any, so a new user-linked table must get a policy first.
+
+``delete_user_personal_data`` applies it in the caller's transaction (the
+caller commits once, so a failure deletes nothing). The user row stays as an
+anonymized tombstone so consents and audit events keep valid foreign keys.
+Running it again is harmless. Verification files live on disk, outside the
+transaction: purge them with ``purge_verification_files`` after the commit.
+"""
 
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import MetaData, and_, delete, exists, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import (
+    AuditEvent,
     AvailabilityBlock,
     AvailabilitySlot,
     Case,
+    Consent,
     Conversation,
     Document,
     LawyerProfile,
+    LlmUsage,
     Meeting,
     Message,
     Notification,
@@ -22,123 +39,317 @@ from app.db.models import (
     User,
     Workflow,
 )
+from services.audit.actions import AuditAction
+from services.audit.service import log_event
+from services.requests.service import decline_request
+from services.requests.states import RequestStatus
 from services.security.verification_storage import EncryptedVerificationStore
+
+DELETE, ANONYMIZE, KEEP = "delete", "anonymize", "keep"
+
+POLICY: dict[str, tuple[str, str]] = {
+    "users": (
+        ANONYMIZE,
+        "tombstone: email deleted-<id>@deleted.invalid, no name, unusable "
+        "password, deleted_at set; keeps consents and audit events valid",
+    ),
+    "lawyer_profiles": (
+        ANONYMIZE,
+        "every field emptied and verified false; the row stays because "
+        "clients' requests and cases point at it",
+    ),
+    "availability_slots": (DELETE, "the lawyer's weekly schedule"),
+    "availability_blocks": (DELETE, "the lawyer's time off (free-text reason)"),
+    "conversations": (
+        DELETE,
+        "the user's chats; other users' chats about a deleted case lose the link",
+    ),
+    "messages": (DELETE, "chat text"),
+    "workflows": (DELETE, "intake state holds chat text and the summary"),
+    "requests": (
+        DELETE,
+        "client: all their requests; lawyer: pending ones are declined, history "
+        "stays (it is the clients' data)",
+    ),
+    "cases": (DELETE, "cases opened from the client's requests"),
+    "documents": (
+        DELETE,
+        "the user's documents (uploads, contract text, verification) and the "
+        "documents of deleted cases",
+    ),
+    "meetings": (DELETE, "meetings of deleted requests"),
+    "notifications": (
+        DELETE,
+        "the user's notifications and every notification about a deleted request",
+    ),
+    "redaction_placeholders": (
+        DELETE,
+        "the real values behind placeholders of deleted conversations and cases",
+    ),
+    "consents": (
+        KEEP,
+        "legal proof without personal data; the link to a deleted request is "
+        "set to null",
+    ),
+    "audit_events": (
+        KEEP,
+        "no personal values (case-notes text is scrubbed); links to deleted "
+        "rows are set to null",
+    ),
+    "llm_usage": (ANONYMIZE, "user_id set to null; kept for budget accounting"),
+    "llm_budget_alerts": (KEEP, "team-level spend, not linked to a user"),
+}
+
+# Audit actions whose before/after hold free text: scrubbed with their row.
+TEXT_BEARING_ACTIONS = (AuditAction.CASE_NOTES_UPDATED.value,)
+SCRUBBED = {"scrubbed": "user.data_deleted"}
+
+ADMIN_NOT_DELETABLE = "admin_not_deletable"
+OPEN_CASES = "open_cases"
+REFUSAL_MESSAGES = {
+    ADMIN_NOT_DELETABLE: "Admin accounts cannot delete themselves.",
+    OPEN_CASES: "Close or hand over your open cases first.",
+}
+
+
+class DeletionRefusedError(Exception):
+    """The account cannot delete its data now (HTTP 409)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(REFUSAL_MESSAGES[code])
+        self.code = code
+
+
+@dataclass
+class DeletionResult:
+    counts: dict[str, int] = field(default_factory=dict)
+    lawyer_profile_id: uuid.UUID | None = None
+
+
+def user_linked_tables(metadata: MetaData) -> set[str]:
+    """Tables with a foreign-key path to ``users``, plus redaction-scoped ones
+    (``scope_type`` + ``scope_id`` point at conversations or cases)."""
+    linked = {"users"}
+    changed = True
+    while changed:
+        changed = False
+        for table in metadata.tables.values():
+            if table.name in linked:
+                continue
+            targets = {fk.column.table.name for fk in table.foreign_keys}
+            scoped = {"scope_type", "scope_id"} <= set(table.columns.keys())
+            if targets & linked or scoped:
+                linked.add(table.name)
+                changed = True
+    return linked
+
+
+def uncovered_tables(metadata: MetaData) -> set[str]:
+    """User-linked tables that ``POLICY`` does not mention."""
+    return user_linked_tables(metadata) - POLICY.keys()
+
+
+def open_case_exists(db: Session, profile_id: uuid.UUID) -> bool:
+    """An accepted request of this lawyer whose case is still open."""
+    return bool(
+        db.scalar(
+            select(
+                exists().where(
+                    Request.lawyer_id == profile_id,
+                    Request.status == RequestStatus.ACCEPTED.value,
+                    Case.request_id == Request.id,
+                    Case.status == "open",
+                )
+            )
+        )
+    )
+
+
+def _ids(db: Session, query) -> list[uuid.UUID]:
+    return list(db.scalars(query).all())
 
 
 def delete_user_personal_data(
-    db: Session,
-    *,
-    user_id: uuid.UUID,
-    verification_store: EncryptedVerificationStore | None = None,
-) -> dict[str, int]:
-    """Delete a user's personal records across all tables, including redaction mappings.
+    db: Session, *, user_id: uuid.UUID, now: datetime | None = None
+) -> DeletionResult:
+    """Apply ``POLICY`` to ``user_id`` in the caller's transaction.
 
-    Append-only ``audit_events`` and ``consents`` are intentionally left intact
-    to preserve legal/audit integrity.
+    Raises:
+        LookupError: no such user.
+        DeletionRefusedError: an admin, or a lawyer with an open case.
     """
+    now = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None)
+    user = db.get(User, user_id, with_for_update=True)
+    if user is None:
+        raise LookupError("No such user")
+    if user.role == "admin":
+        raise DeletionRefusedError(ADMIN_NOT_DELETABLE)
+    profile = db.scalar(select(LawyerProfile).where(LawyerProfile.user_id == user_id))
+    if profile is not None and open_case_exists(db, profile.id):
+        raise DeletionRefusedError(OPEN_CASES)
+
     counts: dict[str, int] = {}
 
-    conv_ids = list(
-        db.scalars(select(Conversation.id).where(Conversation.user_id == user_id)).all()
-    )
-    profile = db.scalar(select(LawyerProfile).where(LawyerProfile.user_id == user_id))
-    req_filter = (
-        or_(Request.client_id == user_id, Request.lawyer_id == profile.id)
-        if profile is not None
-        else (Request.client_id == user_id)
-    )
-    req_ids = list(db.scalars(select(Request.id).where(req_filter)).all())
+    def run(key: str, statement) -> None:
+        counts[key] = counts.get(key, 0) + (db.execute(statement).rowcount or 0)
 
-    case_cond = []
-    if req_ids:
-        case_cond.append(Case.request_id.in_(req_ids))
-    if profile is not None:
-        case_cond.append(Case.lawyer_id == profile.id)
-    case_ids = (
-        list(db.scalars(select(Case.id).where(or_(*case_cond))).all())
-        if case_cond
-        else []
-    )
-
-    # 1. Redaction placeholders (no FK, must be deleted explicitly by scope).
-    deleted_placeholders = 0
-    if conv_ids:
-        res = db.execute(
-            delete(RedactionPlaceholder).where(
-                RedactionPlaceholder.scope_type == "conversation",
-                RedactionPlaceholder.scope_id.in_(conv_ids),
+    conv_ids = _ids(db, select(Conversation.id).where(Conversation.user_id == user_id))
+    req_ids = _ids(db, select(Request.id).where(Request.client_id == user_id))
+    case_ids = _ids(db, select(Case.id).where(Case.request_id.in_(req_ids)))
+    wf_ids = _ids(
+        db,
+        select(Workflow.id).where(
+            or_(
+                Workflow.conversation_id.in_(conv_ids),
+                Workflow.request_id.in_(req_ids),
+                Workflow.case_id.in_(case_ids),
             )
+        ),
+    )
+
+    # 1. Kept rows that point at rows about to go: scrub text, unlink.
+    linked_to_deleted = or_(
+        AuditEvent.case_id.in_(case_ids),
+        AuditEvent.request_id.in_(req_ids),
+        AuditEvent.workflow_id.in_(wf_ids),
+    )
+    run(
+        "audit_events_scrubbed",
+        update(AuditEvent)
+        .where(linked_to_deleted, AuditEvent.action.in_(TEXT_BEARING_ACTIONS))
+        .values(before=None, after=SCRUBBED),
+    )
+    for column, ids in (
+        (AuditEvent.case_id, case_ids),
+        (AuditEvent.request_id, req_ids),
+        (AuditEvent.workflow_id, wf_ids),
+    ):
+        run(
+            "audit_events_unlinked",
+            update(AuditEvent).where(column.in_(ids)).values({column.key: None}),
         )
-        deleted_placeholders += res.rowcount or 0
-    if case_ids:
-        res = db.execute(
-            delete(RedactionPlaceholder).where(
-                RedactionPlaceholder.scope_type == "case",
-                RedactionPlaceholder.scope_id.in_(case_ids),
+    run(
+        "consents_unlinked",
+        update(Consent).where(Consent.request_id.in_(req_ids)).values(request_id=None),
+    )
+
+    # 2. Leaves first.
+    run(
+        "notifications",
+        delete(Notification).where(
+            or_(Notification.user_id == user_id, Notification.request_id.in_(req_ids))
+        ),
+    )
+    run("meetings", delete(Meeting).where(Meeting.request_id.in_(req_ids)))
+    run(
+        "documents",
+        delete(Document).where(
+            or_(Document.owner_id == user_id, Document.case_id.in_(case_ids))
+        ),
+    )
+    run(
+        "redaction_placeholders",
+        delete(RedactionPlaceholder).where(
+            or_(
+                and_(
+                    RedactionPlaceholder.scope_type == "conversation",
+                    RedactionPlaceholder.scope_id.in_(conv_ids),
+                ),
+                and_(
+                    RedactionPlaceholder.scope_type == "case",
+                    RedactionPlaceholder.scope_id.in_(case_ids),
+                ),
             )
-        )
-        deleted_placeholders += res.rowcount or 0
-    counts["redaction_placeholders"] = deleted_placeholders
+        ),
+    )
+    run("messages", delete(Message).where(Message.conversation_id.in_(conv_ids)))
 
-    # 2. Verification files on disk if lawyer profile exists.
+    # 3. Break the request <-> workflow and conversation <-> case circles.
+    db.execute(
+        update(Request)
+        .where(Request.id.in_(req_ids))
+        .values(intake_id=None, conversation_id=None)
+    )
+    run(
+        "other_conversations_unlinked",
+        update(Conversation)
+        .where(Conversation.case_id.in_(case_ids), Conversation.user_id != user_id)
+        .values(case_id=None),
+    )
+    db.execute(
+        update(Conversation).where(Conversation.id.in_(conv_ids)).values(case_id=None)
+    )
+
+    # 4. Then the rows they hung from.
+    run("workflows", delete(Workflow).where(Workflow.id.in_(wf_ids)))
+    run("cases", delete(Case).where(Case.id.in_(case_ids)))
+    run("requests", delete(Request).where(Request.id.in_(req_ids)))
+    run("conversations", delete(Conversation).where(Conversation.id.in_(conv_ids)))
+    run(
+        "llm_usage_anonymized",
+        update(LlmUsage).where(LlmUsage.user_id == user_id).values(user_id=None),
+    )
+
+    # 5. A lawyer: pending requests declined (clients can send again),
+    # schedule deleted, profile emptied. Their clients' history stays.
     if profile is not None:
-        store = verification_store or EncryptedVerificationStore()
-        counts["verification_files"] = store.purge_profile(profile.id)
-
-    # 3. Child records referencing conversations, cases, requests, workflows, users.
-    if conv_ids:
-        res = db.execute(delete(Message).where(Message.conversation_id.in_(conv_ids)))
-        counts["messages"] = res.rowcount or 0
-
-    if req_ids:
-        res = db.execute(delete(Meeting).where(Meeting.request_id.in_(req_ids)))
-        counts["meetings"] = res.rowcount or 0
-
-    res = db.execute(delete(Notification).where(Notification.user_id == user_id))
-    counts["notifications"] = res.rowcount or 0
-
-    doc_cond = [Document.owner_id == user_id]
-    if case_ids:
-        doc_cond.append(Document.case_id.in_(case_ids))
-    res = db.execute(delete(Document).where(or_(*doc_cond)))
-    counts["documents"] = res.rowcount or 0
-
-    wf_cond = []
-    if case_ids:
-        wf_cond.append(Workflow.case_id.in_(case_ids))
-    if req_ids:
-        wf_cond.append(Workflow.request_id.in_(req_ids))
-    if conv_ids:
-        wf_cond.append(Workflow.conversation_id.in_(conv_ids))
-    if wf_cond:
-        res = db.execute(delete(Workflow).where(or_(*wf_cond)))
-        counts["workflows"] = res.rowcount or 0
-
-    if req_ids:
-        res = db.execute(delete(Request).where(Request.id.in_(req_ids)))
-        counts["requests"] = res.rowcount or 0
-
-    if conv_ids:
-        res = db.execute(delete(Conversation).where(Conversation.id.in_(conv_ids)))
-        counts["conversations"] = res.rowcount or 0
-
-    if case_ids:
-        res = db.execute(delete(Case).where(Case.id.in_(case_ids)))
-        counts["cases"] = res.rowcount or 0
-
-    if profile is not None:
-        res = db.execute(
-            delete(AvailabilitySlot).where(AvailabilitySlot.lawyer_id == profile.id)
+        pending = db.scalars(
+            select(Request).where(
+                Request.lawyer_id == profile.id,
+                Request.status == RequestStatus.SENT.value,
+            )
+        ).all()
+        for request in pending:
+            decline_request(db, request, None, actor_id=user_id)
+        counts["requests_declined"] = len(pending)
+        run(
+            "availability_slots",
+            delete(AvailabilitySlot).where(AvailabilitySlot.lawyer_id == profile.id),
         )
-        counts["availability_slots"] = res.rowcount or 0
-        res = db.execute(
-            delete(AvailabilityBlock).where(AvailabilityBlock.lawyer_id == profile.id)
+        run(
+            "availability_blocks",
+            delete(AvailabilityBlock).where(AvailabilityBlock.lawyer_id == profile.id),
         )
-        counts["availability_blocks"] = res.rowcount or 0
-        res = db.execute(delete(LawyerProfile).where(LawyerProfile.id == profile.id))
-        counts["lawyer_profiles"] = res.rowcount or 0
+        for name in (
+            "niches",
+            "city",
+            "fee_min",
+            "fee_max",
+            "years_experience",
+            "bio",
+            "verified_at",
+            "verified_by",
+            "bar_card_number",
+        ):
+            setattr(profile, name, None)
+        profile.verified = False
+        counts["lawyer_profiles_anonymized"] = 1
 
-    res = db.execute(delete(User).where(User.id == user_id))
-    counts["users"] = res.rowcount or 0
+    # 6. One audit event (counts only), then the tombstone.
+    already_deleted = user.deleted_at is not None
+    if not already_deleted or any(counts.values()):
+        log_event(
+            db,
+            actor_id=user_id,
+            action=AuditAction.USER_DATA_DELETED,
+            after={"counts": dict(sorted(counts.items()))},
+        )
+    user.email = f"deleted-{user.id}@deleted.invalid"
+    user.full_name = None
+    user.password_hash = "!deleted"  # not an Argon2 hash: never verifies
+    user.deleted_at = user.deleted_at or now
+    counts["users_anonymized"] = 0 if already_deleted else 1
     db.flush()
-    return counts
+    return DeletionResult(counts, profile.id if profile is not None else None)
+
+
+def purge_verification_files(
+    result: DeletionResult, store: EncryptedVerificationStore | None = None
+) -> int:
+    """Overwrite and remove a deleted lawyer's ID and selfie files. Call it
+    after the commit: files cannot be rolled back."""
+    if result.lawyer_profile_id is None:
+        return 0
+    return (store or EncryptedVerificationStore()).purge_profile(
+        result.lawyer_profile_id
+    )

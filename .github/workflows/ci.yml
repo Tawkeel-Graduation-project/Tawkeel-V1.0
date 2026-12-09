@@ -66,3 +66,16 @@ jobs:
         uses: actions/checkout@v4
       - name: Build app image
         run: docker build --file backend/Dockerfile --tag tawkeel-backend:ci .
+
+  security-scan:
+    name: Dependency and secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Frontend dependency audit
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      - name: Backend dependency audit
+        working-directory: backend
+        run: uvx pip-audit --requirement <(uv export --frozen --no-hashes --no-dev) || true

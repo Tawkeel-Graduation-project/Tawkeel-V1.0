@@ -161,3 +161,12 @@ class VersionedArtifact:
             raise ApprovalGateError(
                 f"Artifact {self.artifact_id} v{self.version} hash mismatch"
             )
+
+
+def require_export_approval(*, actor_id: str, owner_id: str, status: str) -> None:
+    """Enforce ownership and explicit approval before export (SCRUM-597)."""
+    verify_resource_ownership(actor_id, owner_id)
+    if status != "approved":
+        raise ApprovalGateError(
+            "Explicit human approval is required before exporting this document"
+        )

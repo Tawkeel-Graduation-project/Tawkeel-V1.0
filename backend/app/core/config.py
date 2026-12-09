@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     login_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_max_tracked_keys: int = Field(default=10_000, ge=1, le=10_000)
 
+    # AI endpoint rate limiting (SCRUM-520)
+    ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)
+    ai_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
     # LLM provider settings (online vs local)
     llm_provider: str = Field(default="mock")
     llm_model: str = Field(default="tawkeel-legal-v1")

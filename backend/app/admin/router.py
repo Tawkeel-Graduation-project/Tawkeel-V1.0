@@ -5,7 +5,7 @@ import uuid
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from services.lawyers.profile import (
     ADMIN_LIST_DEFAULT_LIMIT,
     ADMIN_LIST_MAX_LIMIT,
@@ -16,6 +16,10 @@ from services.lawyers.profile import (
 )
 from services.llm.report import ReportRangeError, daily_usage, month_status
 from services.llm.usage import get_meter, micros_to_usd
+from services.security.verification_storage import (
+    EncryptedVerificationStore,
+    VerificationDocKind,
+)
 from sqlalchemy.orm import Session
 
 from app.admin.schemas import (
@@ -84,6 +88,24 @@ def unverify_lawyer(
     """Hide the lawyer from clients and block new requests. Existing requests
     and cases are unchanged."""
     return _set_verified(db, profile_id, False, admin)
+
+
+@router.get("/lawyers/{profile_id}/verification-docs/{doc_kind}")
+def get_verification_document(
+    profile_id: uuid.UUID,
+    doc_kind: VerificationDocKind,
+    _admin: User = Depends(require_admin),
+) -> Response:
+    """Admin-only decrypted access to verification ID/selfie before decision."""
+    store = EncryptedVerificationStore()
+    try:
+        content = store.load(profile_id, doc_kind)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Verification document not found",
+        ) from exc
+    return Response(content=content, media_type="application/octet-stream")
 
 
 # --- LLM usage (SCRUM-484) ------------------------------------------------------

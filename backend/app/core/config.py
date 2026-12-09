@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
     openai_total_deadline_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
     llm_allow_unredacted: bool = Field(default=False)
+    verification_storage_dir: str = Field(default=".verification_docs")
 
     # Spending guard (SCRUM-484). Prices per model in USD per 1M tokens, as
     # JSON: LLM_PRICES='{"gpt-4o-mini": {"input_per_1m_usd": 0.15,

@@ -49,6 +49,9 @@ class LawyerProfile(Base):
     years_experience: Mapped[int | None]
     bio: Mapped[str | None] = mapped_column(Text)
     verified: Mapped[bool] = mapped_column(default=False)
+    verified_at: Mapped[datetime | None] = mapped_column(default=None)
+    verified_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    bar_card_number: Mapped[str | None] = mapped_column(String(64), default=None)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

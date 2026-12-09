@@ -8,6 +8,7 @@ Only verified lawyers are listed to clients and can receive new requests
 """
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -17,6 +18,10 @@ from app.db.models import LawyerProfile, User
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.niches import SELECTABLE_NICHES
+from services.security.verification_storage import (
+    EncryptedVerificationStore,
+    purge_lawyer_verification_images,
+)
 
 NICHE_KEYS: tuple[str, ...] = tuple(n.value for n in SELECTABLE_NICHES)
 MAX_NICHES = 10
@@ -137,6 +142,14 @@ def set_verified(
                 "Profile is incomplete; missing: " + ", ".join(missing)
             )
     profile.verified = verified
+    profile.verified_at = datetime.now(UTC).replace(tzinfo=None)
+    profile.verified_by = actor_id
+    purge_lawyer_verification_images(
+        db,
+        profile_id=profile.id,
+        user_id=user.id,
+        store=EncryptedVerificationStore(),
+    )
     log_event(
         db,
         actor_id=actor_id,

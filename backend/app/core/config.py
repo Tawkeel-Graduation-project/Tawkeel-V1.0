@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     llm_allow_unredacted: bool = Field(default=False)
     redaction_encryption_key: SecretStr | None = Field(default=None)
     redaction_hmac_key: SecretStr | None = Field(default=None)
+    verification_storage_dir: str = Field(default=".verification_docs")
 
     # Spending guard (SCRUM-484). Prices per model in USD per 1M tokens, as
     # JSON: LLM_PRICES='{"gpt-4o-mini": {"input_per_1m_usd": 0.15,

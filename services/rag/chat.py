@@ -22,7 +22,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Conversation, Message
+from services.llm.exceptions import LLMError
 from services.llm.provider import BaseLLMProvider
+from services.llm.redaction.scope import in_redaction_scope, redaction_context
 from services.rag.answer_cache import AnswerCache
 from services.rag.chain import MAX_QUESTION_CHARS, answer_question
 from services.rag.presenter import (
@@ -195,7 +197,7 @@ async def ask(
     become a reply the client can read. Returns (conversation id, reply).
     """
     conversation_id, clarified = _start(db, user_id, conversation, question)
-    outcome = await answer_question(
+    answering = answer_question(
         clarified or question,
         embedder=embedder,
         retriever=PgVectorRetriever(db),
@@ -210,9 +212,28 @@ async def ask(
         # One clarification at most: never ask again after the client clarified.
         allow_clarification=clarified is None,
     )
+    # SCRUM-532: this conversation's placeholders for every model call.
+    outcome = await in_redaction_scope("conversation", conversation_id, answering)
     reply = present_outcome(outcome)
     _finish(db, conversation_id, reply)
     return conversation_id, reply
+
+
+def stream_error_event(exc: BaseException) -> dict[str, Any]:
+    """The last event of a stream that failed: a short Arabic message only.
+
+    ``{"type": "error", "error": {"code", "message_ar", "retryable"}}``; the
+    raw error never reaches the client.
+    """
+    known = exc if isinstance(exc, LLMError) else LLMError()
+    return {
+        "type": "error",
+        "error": {
+            "code": known.code,
+            "message_ar": known.message_ar,
+            "retryable": known.retryable,
+        },
+    }
 
 
 async def ask_stream(
@@ -234,6 +255,9 @@ async def ask_stream(
        once for a saved answer); none for a refusal or a failure;
     3. ``{"type": "reply", "reply": AssistantReply}`` at the end: the final
        answer with its citations, which replaces the sentences shown so far.
+
+    Model failures end in a ``reply`` with a notice. Anything that still
+    escapes is turned by the endpoint into ``stream_error_event``.
     """
     conversation_id, clarified = _start(db, user_id, conversation, question)
     yield {"type": "started", "conversation_id": str(conversation_id)}
@@ -254,7 +278,8 @@ async def ask_stream(
             on_claim=claims.put_nowait,
             cache=cache,
             allow_clarification=clarified is None,
-        )
+        ),
+        context=redaction_context("conversation", conversation_id),  # SCRUM-532
     )
 
     def claim_event(claim: GroundedClaim) -> dict[str, Any]:

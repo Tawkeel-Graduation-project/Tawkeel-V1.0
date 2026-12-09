@@ -141,14 +141,16 @@ async def test_provider_unavailable_retried_once_then_falls_back() -> None:
 
 
 @pytest.mark.anyio
-async def test_timeout_is_classified_and_retried_once() -> None:
+async def test_timeout_is_classified_and_not_retried() -> None:
+    # SCRUM-526: retrying a timeout would double the wait.
     timeout = ProviderUnavailableError("timed out")
     timeout.__cause__ = urllib.error.URLError(TimeoutError("timed out"))
-    provider = _provider(timeout, TimeoutError("again"))
+    provider = _provider(timeout, VALID_ANSWER)
 
     result = await _run(provider)
 
-    assert result.failure == FailureKind.TIMEOUT and result.attempts == 2
+    assert result.failure == FailureKind.TIMEOUT and result.attempts == 1
+    assert len(provider.recorded_calls) == 1
 
 
 @pytest.mark.anyio

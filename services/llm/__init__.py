@@ -10,7 +10,11 @@ from services.llm.exceptions import (
     LLMError,
     LLMProviderError,
     ModelNotFoundError,
+    OutboundBlockedError,
     OutputValidationError,
+    ProviderAuthError,
+    ProviderRateLimitedError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
 )
 from services.llm.factory import (
@@ -26,9 +30,15 @@ from services.llm.models import (
     MessageRole,
     TokenUsage,
 )
+from services.llm.outbound import (
+    OutboundCall,
+    OutboundFilter,
+    register_outbound_filter,
+)
 from services.llm.provider import BaseLLMProvider
 from services.llm.providers.local import LocalLLMProvider
 from services.llm.providers.mock import MockLLMProvider
+from services.llm.providers.openai import OpenAIProvider
 from services.llm.structured import (
     FailureKind,
     StructuredResult,
@@ -64,7 +74,14 @@ __all__ = [
     "MessageRole",
     "MockLLMProvider",
     "ModelNotFoundError",
+    "OpenAIProvider",
+    "OutboundBlockedError",
+    "OutboundCall",
+    "OutboundFilter",
     "OutputValidationError",
+    "ProviderAuthError",
+    "ProviderRateLimitedError",
+    "ProviderTimeoutError",
     "ProviderUnavailableError",
     "StructuredResult",
     "TokenUsage",
@@ -77,6 +94,7 @@ __all__ = [
     "generate_structured",
     "get_llm_provider",
     "list_available_providers",
+    "register_outbound_filter",
     "register_provider",
     "run_trial",
     "run_trial_suite",

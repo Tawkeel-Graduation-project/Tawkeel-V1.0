@@ -1,13 +1,26 @@
 """Pydantic schemas for lawyer portal endpoints."""
 
+import unicodedata
 import uuid
-from typing import Any
+from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from services.lawyers.profile import (
+    BIO_MAX,
+    CITY_MAX,
+    FEE_MAX,
+    FULL_NAME_MAX,
+    FULL_NAME_MIN,
+    MAX_NICHES,
+    NICHE_KEYS,
+    YEARS_MAX,
+)
 from services.requests.service import DECLINE_REASON_MAX_LENGTH
 from services.requests.states import RequestStatus
 
+from app.client.schemas import LawyerSummaryResponse
 from app.core.timestamps import UTCDateTime
+from app.db.models import LawyerProfile, User
 
 
 class LawyerRequestResponse(BaseModel):
@@ -92,3 +105,90 @@ class UpdateCaseNotesRequest(BaseModel):
     """Payload for updating notes on a case."""
 
     notes: str
+
+
+# --- Lawyer profile (SCRUM-350) ----------------------------------------------
+
+
+class LawyerProfileResponse(LawyerSummaryResponse):
+    """The lawyer's own profile: the card clients see, plus ``verified``."""
+
+    verified: bool
+
+    @classmethod
+    def of(cls, profile: LawyerProfile, user: User, **extra: Any) -> Self:
+        return cls(
+            id=profile.id,
+            full_name=user.full_name,
+            niches=profile.niches or [],
+            city=profile.city,
+            fee_min=profile.fee_min,
+            fee_max=profile.fee_max,
+            years_experience=profile.years_experience,
+            bio=profile.bio,
+            verified=profile.verified,
+            **extra,
+        )
+
+
+def _text(value: str, field: str, max_len: int, *, single_line: bool) -> str:
+    value = value.strip()
+    if "\x00" in value or (
+        single_line and any(unicodedata.category(c) == "Cc" for c in value)
+    ):
+        raise ValueError(f"{field} contains an invalid character")
+    if len(value) > max_len:
+        raise ValueError(f"{field} must be at most {max_len} characters")
+    return value
+
+
+class UpdateLawyerProfileRequest(BaseModel):
+    """Partial update: only the fields sent change. ``null`` clears an optional
+    field; ``full_name`` and ``niches`` can't be cleared. ``verified`` and any
+    other field are rejected (422)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str | None = None
+    niches: list[str] | None = Field(default=None, min_length=1, max_length=MAX_NICHES)
+    city: str | None = None
+    fee_min: int | None = Field(default=None, ge=0, le=FEE_MAX, strict=True)
+    fee_max: int | None = Field(default=None, ge=0, le=FEE_MAX, strict=True)
+    years_experience: int | None = Field(default=None, ge=0, le=YEARS_MAX, strict=True)
+    bio: str | None = None
+
+    @field_validator("full_name")
+    @classmethod
+    def _full_name(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("full_name can't be cleared")
+        value = _text(value, "full_name", FULL_NAME_MAX, single_line=True)
+        if len(value) < FULL_NAME_MIN:
+            raise ValueError(f"full_name must be at least {FULL_NAME_MIN} characters")
+        return value
+
+    @field_validator("niches")
+    @classmethod
+    def _niches(cls, value: list[str] | None) -> list[str]:
+        if value is None:
+            raise ValueError("niches can't be cleared")
+        unknown = [v for v in value if v not in NICHE_KEYS]
+        if unknown:
+            raise ValueError(f"unknown niche keys; allowed: {', '.join(NICHE_KEYS)}")
+        if len(set(value)) != len(value):
+            raise ValueError("niches must not repeat")
+        return value
+
+    @field_validator("city")
+    @classmethod
+    def _city(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _text(value, "city", CITY_MAX, single_line=True) or None
+
+    @field_validator("bio")
+    @classmethod
+    def _bio(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _text(value, "bio", BIO_MAX, single_line=False) or None

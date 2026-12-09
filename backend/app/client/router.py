@@ -1,6 +1,7 @@
 """FastAPI router for client endpoints with strict RBAC and ownership isolation."""
 
 import json
+import logging
 import uuid
 from collections.abc import Sequence
 from datetime import timedelta
@@ -8,6 +9,8 @@ from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
+from services.availability.service import weekly_slots_by_lawyer
+from services.availability.slots import WeeklySlot
 from services.intake.service import IntakeTurnError, close_if_abandoned, take_turn
 from services.intake.summary import (
     SummaryConflictError,
@@ -15,10 +18,19 @@ from services.intake.summary import (
     approve_summary,
     update_summary,
 )
+from services.legal.registry import StaleVersionError
+from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
+from services.llm.usage import CHAT, INTAKE, bind_usage, check_budget
 from services.rag.answer_cache import AnswerCache
-from services.rag.chat import QA_CONVERSATION, RagSettings, ask, ask_stream
+from services.rag.chat import (
+    QA_CONVERSATION,
+    RagSettings,
+    ask,
+    ask_stream,
+    stream_error_event,
+)
 from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
@@ -46,16 +58,17 @@ from app.auth.ownership import (
     verify_conversation_ownership,
     verify_request_ownership,
 )
+from app.availability.schemas import WeeklySlotBody
 from app.client.schemas import (
     ApproveSummaryRequest,
     ChatRequest,
     ChatResponse,
     ClientCaseResponse,
     ClientConversationResponse,
+    ClientLawyerResponse,
     ClientRequestResponse,
     IntakeResponse,
     IntakeTurnRequest,
-    LawyerSummaryResponse,
     SendRequestBody,
     SentRequestResponse,
     StartIntakeRequest,
@@ -66,6 +79,7 @@ from app.db.models import Case, Conversation, Request, User, Workflow
 from app.db.session import get_db
 
 router = APIRouter(dependencies=[Depends(require_client)])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/requests", response_model=list[ClientRequestResponse])
@@ -105,11 +119,14 @@ def get_client_request(
     return _with_lawyer_names(db, [req])[0]
 
 
-@router.get("/lawyers", response_model=list[LawyerSummaryResponse])
-def list_client_lawyers(db: Session = Depends(get_db)) -> list[LawyerSummaryResponse]:
-    """Verified lawyers the client can send a request to (SCRUM-344)."""
+@router.get("/lawyers", response_model=list[ClientLawyerResponse])
+def list_client_lawyers(db: Session = Depends(get_db)) -> list[ClientLawyerResponse]:
+    """Verified lawyers the client can send a request to (SCRUM-344), with
+    their weekly slots (SCRUM-378; Africa/Cairo local times, no blocks)."""
+    lawyers = list_verified_lawyers(db)
+    slots = weekly_slots_by_lawyer(db, [profile.id for profile, _ in lawyers])
     return [
-        LawyerSummaryResponse(
+        ClientLawyerResponse(
             id=profile.id,
             full_name=user.full_name,
             niches=profile.niches or [],
@@ -118,8 +135,9 @@ def list_client_lawyers(db: Session = Depends(get_db)) -> list[LawyerSummaryResp
             fee_max=profile.fee_max,
             years_experience=profile.years_experience,
             bio=profile.bio,
+            availability=[WeeklySlotBody.of(s) for s in slots.get(profile.id, [])],
         )
-        for profile, user in list_verified_lawyers(db)
+        for profile, user in lawyers
     ]
 
 
@@ -364,25 +382,43 @@ async def ask_legal_assistant_stream(
     and checked, then ``reply`` (same reply as ``POST /client/chat``, with the
     citations). Same
     checks and errors as ``POST /client/chat``, raised before streaming.
+    A failure after streaming started ends the stream with one ``error``
+    event (``services.rag.chat.stream_error_event``) instead of cutting it.
     """
     conversation = _chat_conversation(db, payload, current_user)
+    try:  # SCRUM-484: before the question is saved
+        check_budget(user_id=current_user.id, purpose=CHAT)
+    except BudgetExceededError as exc:
+        return _ndjson(_single_event(stream_error_event(exc)))
     events = ask_stream(
         db,
         user_id=current_user.id,
         conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=provider,
+        provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
         rag=_rag_settings(settings),
         cache=cache,
     )
 
     async def lines():
-        async for event in events:
-            yield json.dumps(event, ensure_ascii=False) + "\n"
+        try:
+            async for event in events:
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        except Exception as exc:  # the response has started: no HTTP error now
+            logger.exception("Chat stream failed (%s)", type(exc).__name__)
+            yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
 
+    return _ndjson(lines())
+
+
+async def _single_event(event: dict):
+    yield json.dumps(event, ensure_ascii=False) + "\n"
+
+
+def _ndjson(lines) -> StreamingResponse:
     return StreamingResponse(
-        lines(),
+        lines,
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -407,13 +443,17 @@ async def ask_legal_assistant(
     403/404 for a conversation that isn't the client's; 422 if it is not a
     legal Q&A conversation.
     """
+    conversation = _chat_conversation(db, payload, current_user)
+    # SCRUM-484: 503 budget_exceeded / 429 user_limit_reached (app.main
+    # handler) before the question is saved.
+    check_budget(user_id=current_user.id, purpose=CHAT)
     conversation_id, reply = await ask(
         db,
         user_id=current_user.id,
-        conversation=_chat_conversation(db, payload, current_user),
+        conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=provider,
+        provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
         rag=_rag_settings(settings),
         cache=cache,
     )
@@ -454,10 +494,13 @@ async def take_client_intake_turn(
             status_code=status.HTTP_409_CONFLICT,
             detail="Intake was closed after inactivity",
         )
+    # SCRUM-484: refused before the turn starts, so the intake is unchanged
+    # (503 budget_exceeded / 429 user_limit_reached, app.main handler).
+    check_budget(user_id=current_user.id, purpose=INTAKE)
     try:
         run, _ = await take_turn(
             db,
-            provider,
+            bind_usage(provider, user_id=current_user.id, purpose=INTAKE),
             intake_id,
             actor_id=current_user.id,
             client_message=payload.content,
@@ -478,6 +521,15 @@ def _summary_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=code, detail=str(exc))
 
 
+def _preferred_times(
+    payload: UpdateSummaryRequest | ApproveSummaryRequest,
+) -> list[WeeklySlot] | None:
+    """None when the key was left out; null and [] both mean "none"."""
+    if "preferred_times_structured" not in payload.model_fields_set:
+        return None
+    return [s.to_slot() for s in payload.preferred_times_structured or []]
+
+
 @router.patch("/intakes/{intake_id}/summary", response_model=IntakeResponse)
 def update_client_intake_summary(
     intake_id: uuid.UUID,
@@ -492,12 +544,25 @@ def update_client_intake_summary(
     """
     _owned_intake(db, intake_id, current_user)
     try:
-        run = update_summary(db, intake_id, payload.fields, actor_id=current_user.id)
+        run = update_summary(
+            db,
+            intake_id,
+            payload.fields,
+            actor_id=current_user.id,
+            preferred_times=_preferred_times(payload),
+        )
     except (SummaryConflictError, SummaryValidationError) as exc:
         raise _summary_http_error(exc) from exc
     db.commit()
     db.refresh(run)
     return _intake_response(db, run)
+
+
+def _stale(exc: StaleVersionError) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"code": "stale_version", "versions": exc.versions},
+    )
 
 
 @router.post("/intakes/{intake_id}/approve", response_model=IntakeResponse)
@@ -514,7 +579,16 @@ def approve_client_intake_summary(
     """
     _owned_intake(db, intake_id, current_user)
     try:
-        run = approve_summary(db, intake_id, payload.fields, actor_id=current_user.id)
+        run = approve_summary(
+            db,
+            intake_id,
+            payload.fields,
+            actor_id=current_user.id,
+            share_summary_version=payload.share_summary_version,
+            preferred_times=_preferred_times(payload) or [],
+        )
+    except StaleVersionError as exc:
+        raise _stale(exc) from exc
     except (SummaryConflictError, SummaryValidationError) as exc:
         raise _summary_http_error(exc) from exc
     db.commit()
@@ -542,7 +616,15 @@ def send_client_intake(
     """
     _owned_intake(db, intake_id, current_user)
     try:
-        req = send_request(db, intake_id, payload.lawyer_id, actor_id=current_user.id)
+        req = send_request(
+            db,
+            intake_id,
+            payload.lawyer_id,
+            actor_id=current_user.id,
+            share_summary_version=payload.share_summary_version,
+        )
+    except StaleVersionError as exc:
+        raise _stale(exc) from exc
     except LawyerUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)

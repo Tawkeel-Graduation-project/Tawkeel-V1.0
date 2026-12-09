@@ -1,10 +1,11 @@
 """Environment-backed application settings."""
 
 import sys
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -12,6 +13,13 @@ if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
 JWT_ALGORITHM = "HS256"
+
+
+class ModelPrice(BaseModel):
+    """USD per one million tokens."""
+
+    input_per_1m_usd: Decimal = Field(ge=0)
+    output_per_1m_usd: Decimal = Field(ge=0)
 
 
 class Settings(BaseSettings):
@@ -37,6 +45,35 @@ class Settings(BaseSettings):
     # answer can make up to 3 calls (repair + transient retry): ~6 min worst case,
     # so the HTTP endpoint should set its own overall deadline.
     llm_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
+    # Attempts per model call on 429/5xx/network/timeout (1 = no retry), with
+    # exponential backoff from llm_retry_backoff_seconds. Applies to openai;
+    # a local model keeps one attempt.
+    llm_max_attempts: int = Field(default=3, ge=1, le=6)
+    llm_retry_backoff_seconds: float = Field(default=0.5, ge=0.0, le=30.0)
+    # LLM_PROVIDER=openai (SCRUM-526). Client text is only sent through a
+    # registered redaction filter (services.llm.outbound); the override below
+    # sends it unredacted and is for local development only.
+    openai_api_key: SecretStr | None = Field(default=None)
+    openai_model: str | None = Field(default=None)  # required for openai
+    openai_api_base: str = Field(default="https://api.openai.com")
+    # Per attempt, and for the whole call across all attempts and waits.
+    openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
+    openai_total_deadline_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
+    llm_allow_unredacted: bool = Field(default=False)
+    redaction_encryption_key: SecretStr | None = Field(default=None)
+    redaction_hmac_key: SecretStr | None = Field(default=None)
+
+    # Spending guard (SCRUM-484). Prices per model in USD per 1M tokens, as
+    # JSON: LLM_PRICES='{"gpt-4o-mini": {"input_per_1m_usd": 0.15,
+    # "output_per_1m_usd": 0.6}}'. An openai model without a price, or openai
+    # without a monthly budget, refuses to start (the cap could not work).
+    llm_prices: dict[str, ModelPrice] = Field(default_factory=dict)
+    # Team cap per calendar month (Africa/Cairo). 0 = no cap (local/mock only).
+    llm_monthly_budget_usd: Decimal = Field(default=Decimal(0), ge=0, decimal_places=6)
+    # Tokens per user (or guest session) per Cairo day. 0 = off.
+    llm_user_daily_token_limit: int = Field(default=0, ge=0)
+    # Optional Slack/Discord-compatible webhook for the 80% / 100% alerts.
+    budget_alert_webhook_url: SecretStr | None = Field(default=None)
 
     # RAG answer chain. rag_top_k is bounded by the retrieval limit (50); at most
     # 8 sources reach the model. rag_max_distance is a cosine distance (0 to 2);
@@ -116,6 +153,20 @@ class Settings(BaseSettings):
             raise ValueError(
                 "JWT_SECRET_KEY must contain at least 8 distinct characters"
             )
+        return v
+
+    @field_validator("redaction_encryption_key", "redaction_hmac_key")
+    @classmethod
+    def validate_redaction_secret(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is None:
+            return None
+        secret = v.get_secret_value()
+        if not secret:
+            return None
+        if secret.startswith("replace_with"):
+            raise ValueError("Redaction key must not be a placeholder value")
+        if len(secret.strip()) < 32:
+            raise ValueError("Redaction key must be at least 32 characters long")
         return v
 
     @field_validator("llm_provider")

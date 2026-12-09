@@ -16,6 +16,9 @@ class AuditAction(StrEnum):
     # AI tool invocations within agentic workflows
     AI_TOOL_CALL = "ai.tool_call"
 
+    # Outbound LLM PII redaction (SCRUM-483): records kinds only, never values
+    LLM_PII_REDACTED = "llm.pii_redacted"
+
     # Human approval lifecycle
     APPROVAL_REQUESTED = "approval.requested"
     APPROVAL_APPROVED = "approval.approved"
@@ -45,11 +48,22 @@ class AuditAction(StrEnum):
     # Client stopped answering the intake agent (SCRUM-337)
     INTAKE_ABANDONED = "intake.abandoned"
 
+    # Lawyer edited their profile; field names only (SCRUM-350)
+    PROFILE_UPDATED = "profile.updated"
+
+    # An admin verified / unverified a lawyer (SCRUM-350)
+    LAWYER_VERIFIED = "lawyer.verified"
+    LAWYER_UNVERIFIED = "lawyer.unverified"
+
+    # A lawyer changed weekly slots or time off; counts only (SCRUM-378)
+    AVAILABILITY_UPDATED = "availability.updated"
+
 
 # Actions that may be logged by the system actor (UUID zero)
 SYSTEM_ACTIONS = frozenset(
     {
         AuditAction.REQUEST_EXPIRED,
+        AuditAction.LLM_PII_REDACTED,
     }
 )
 

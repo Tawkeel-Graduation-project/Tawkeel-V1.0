@@ -250,6 +250,7 @@ def test_detail_has_the_approved_snapshot_and_nothing_else(api, db) -> None:
         "fields",
         "overview",
         "cited_articles",
+        "preferred_times_structured",  # SCRUM-378
         "approved_at",
         "approved_by",
         "consent_id",

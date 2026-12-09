@@ -7,6 +7,7 @@ import os
 from datetime import datetime, time
 
 from argon2 import PasswordHasher
+from services.legal.consent import missing_account_consents, record_consent
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -19,7 +20,7 @@ from app.db.models import (
 
 DEMO_PASSWORD = "Demo12345!"  # fake password, demo accounts only
 
-# weekday: 0 = Sunday ... 6 = Saturday
+# weekday: 0 = Monday ... 6 = Sunday (SCRUM-378); local Africa/Cairo times
 USERS = [
     {
         "full_name": "Demo Admin",
@@ -49,7 +50,7 @@ USERS = [
             "bio": "Labor and civil disputes.",
             "verified": True,
         },
-        "slots": [(0, time(10), time(14)), (2, time(10), time(14))],
+        "slots": [(1, time(10), time(14)), (6, time(10), time(14))],
     },
     {
         "full_name": "Esraa Alaa",
@@ -64,7 +65,7 @@ USERS = [
             "bio": "Family and personal status cases.",
             "verified": True,
         },
-        "slots": [(1, time(12), time(17)), (3, time(12), time(17))],
+        "slots": [(0, time(12), time(17)), (2, time(12), time(17))],
     },
     {
         "full_name": "Noura shousha",
@@ -79,7 +80,7 @@ USERS = [
             "bio": "Commercial contracts and real estate.",
             "verified": True,
         },
-        "slots": [(0, time(9), time(13)), (4, time(9), time(13))],
+        "slots": [(3, time(9), time(13)), (6, time(9), time(13))],
     },
     {
         "full_name": "Omar shaheen",
@@ -94,7 +95,7 @@ USERS = [
             "bio": "Criminal defense.",
             "verified": False,  # not yet verified by the admin
         },
-        "slots": [(2, time(15), time(19)), (4, time(15), time(19))],
+        "slots": [(1, time(15), time(19)), (3, time(15), time(19))],
     },
 ]
 
@@ -106,6 +107,13 @@ def get_engine():
     return create_engine(url)
 
 
+def _ensure_consents(session: Session, user: User) -> None:
+    """Demo accounts accept the current terms and privacy (SCRUM-558), so they
+    can log in and use the app. Real users accept them at /auth/register."""
+    for doc in missing_account_consents(session, user.id):
+        record_consent(session, user.id, doc)
+
+
 def seed(session: Session) -> int:
     hasher = PasswordHasher()
     created = 0
@@ -113,6 +121,7 @@ def seed(session: Session) -> int:
     for data in USERS:
         exists = session.scalar(select(User).where(User.email == data["email"]))
         if exists:
+            _ensure_consents(session, exists)
             continue
 
         user = User(
@@ -149,6 +158,7 @@ def seed(session: Session) -> int:
                 )
             )
 
+        _ensure_consents(session, user)
         created += 1
 
     session.commit()

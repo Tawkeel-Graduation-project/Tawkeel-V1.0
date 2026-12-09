@@ -1,16 +1,32 @@
-"""Local LLM provider supporting Ollama and OpenAI-compatible endpoints."""
+"""Local LLM provider supporting Ollama and OpenAI-compatible endpoints.
+
+Also the shared OpenAI-compatible HTTP client: ``OpenAIProvider`` subclasses it
+(SCRUM-526). Errors are mapped to domain exceptions in one place
+(``_map_error``); transient ones (429, 5xx, network, timeout) are retried with
+exponential backoff (or the server's ``Retry-After``) up to ``max_attempts``
+(1 for a local model by default), within ``total_deadline`` seconds if set.
+"""
 
 import asyncio
+import contextvars
+import email.utils
 import json
+import logging
 import threading
+import time
 import urllib.error
 import urllib.request
-from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import UTC, datetime
+from typing import Any, TypeVar
 
 from services.llm.exceptions import (
+    InvalidPromptError,
     LLMProviderError,
     ModelNotFoundError,
+    ProviderAuthError,
+    ProviderRateLimitedError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
 )
 from services.llm.models import (
@@ -22,9 +38,47 @@ from services.llm.models import (
 )
 from services.llm.provider import BaseLLMProvider
 
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or isinstance(
+        getattr(exc, "reason", None), TimeoutError
+    )
+
+
+def _is_retryable(exc: OSError) -> bool:
+    """429, 5xx and network errors/timeouts; never other 4xx (401, 400, ...)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return True
+
+
+def _retry_after(exc: OSError) -> float | None:
+    """Seconds asked for by ``Retry-After`` on a 429/503 (seconds or HTTP date)."""
+    if not isinstance(exc, urllib.error.HTTPError) or exc.code not in (429, 503):
+        return None
+    value = (exc.headers.get("Retry-After") if exc.headers else None) or ""
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+
 
 class LocalLLMProvider(BaseLLMProvider):
     """Communicates with local Ollama or OpenAI-compatible inference daemons."""
+
+    # How errors name the server, and whether they quote its error body.
+    _label = "local LLM provider"
+    _error_detail = True
 
     def __init__(
         self,
@@ -33,12 +87,18 @@ class LocalLLMProvider(BaseLLMProvider):
         api_key: str | None = None,
         timeout: float = 120.0,
         provider_name: str = "local",
+        max_attempts: int = 1,
+        retry_backoff: float = 0.5,
+        total_deadline: float | None = None,
     ) -> None:
         self._model_name = model_name
         self.api_base = api_base.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
         self._provider_name = provider_name
+        self.max_attempts = max(1, max_attempts)
+        self.retry_backoff = retry_backoff
+        self.total_deadline = total_deadline
 
     @property
     def name(self) -> str:
@@ -53,6 +113,12 @@ class LocalLLMProvider(BaseLLMProvider):
             return f"{self.api_base}/chat/completions"
         return f"{self.api_base}/v1/chat/completions"
 
+    def _auth_headers(self) -> dict[str, str]:
+        headers = {"User-Agent": "Tawkeel-LLM-Local/1.0"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
     def _build_request(
         self, payload: dict[str, Any], stream: bool = False
     ) -> urllib.request.Request:
@@ -61,13 +127,96 @@ class LocalLLMProvider(BaseLLMProvider):
         headers = {
             "Content-Type": "application/json",
             "Accept": "text/event-stream" if stream else "application/json",
-            "User-Agent": "Tawkeel-LLM-Local/1.0",
+            **self._auth_headers(),
         }
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
         return urllib.request.Request(
             self._chat_url(), data=data, headers=headers, method="POST"
         )
+
+    def _map_error(self, exc: OSError) -> LLMProviderError | InvalidPromptError:
+        """The domain exception for an HTTP or network failure."""
+        if isinstance(exc, urllib.error.HTTPError):
+            code = exc.code
+            if code == 404:
+                return ModelNotFoundError(
+                    f"Model '{self._model_name}' not found at "
+                    f"{self.api_base} (HTTP 404)"
+                )
+            if code in (401, 403):
+                return ProviderAuthError(
+                    f"{self._label} rejected the credentials (HTTP {code})"
+                )
+            if code == 429:
+                return ProviderRateLimitedError(f"{self._label}: HTTP 429")
+            detail = ""
+            if self._error_detail:
+                body = exc.read().decode("utf-8", errors="replace")
+                detail = f" - {body}"
+            message = f"{self._label} error: HTTP {code} {exc.reason}{detail}"
+            if code >= 500:
+                return ProviderUnavailableError(message)
+            return InvalidPromptError(message)  # 400, 422...: the request itself
+        if _is_timeout(exc):
+            return ProviderTimeoutError(
+                f"{self._label} at {self.api_base} timed out after {self.timeout:g}s"
+            )
+        return ProviderUnavailableError(
+            f"Could not connect to {self._label} at {self.api_base}: {exc}"
+        )
+
+    def _with_retries(self, call: Callable[[], T]) -> T:
+        """Run ``call``; retry transient failures with backoff.
+
+        With ``total_deadline``, a new attempt starts only if it can finish
+        (wait + ``timeout``) before the deadline; otherwise the call fails now:
+        ``rate_limited`` if the server's Retry-After is the reason, else timeout.
+        """
+        deadline = (
+            time.monotonic() + self.total_deadline
+            if self.total_deadline is not None
+            else None
+        )
+        attempt = 1
+        while True:
+            try:
+                return call()
+            except OSError as exc:  # HTTPError, URLError, timeouts, resets
+                error = self._map_error(exc)
+                if attempt >= self.max_attempts or not _is_retryable(exc):
+                    raise error from exc
+                retry_after = _retry_after(exc)
+                delay = (
+                    retry_after
+                    if retry_after is not None
+                    else self.retry_backoff * 2 ** (attempt - 1)
+                )
+                if (
+                    deadline is not None
+                    and time.monotonic() + delay + self.timeout > deadline
+                ):
+                    if retry_after is not None:
+                        raise ProviderRateLimitedError(
+                            f"{self._label}: Retry-After {retry_after:g}s does not "
+                            "fit in the deadline"
+                        ) from exc
+                    raise ProviderTimeoutError(
+                        f"{self._label}: no time left for another attempt within "
+                        f"{self.total_deadline:g}s"
+                    ) from exc
+                logger.warning(
+                    "%s call failed (%s), retry %d/%d in %.1fs",
+                    self._label,
+                    type(error).__name__,
+                    attempt,
+                    self.max_attempts - 1,
+                    delay,
+                )
+                time.sleep(delay)
+                attempt += 1
+
+    def _read(self, req: urllib.request.Request) -> bytes:
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return resp.read()
 
     def _build_payload(
         self,
@@ -101,41 +250,22 @@ class LocalLLMProvider(BaseLLMProvider):
         payload = self._build_payload(messages, parameters)
         req = self._build_request(payload, stream=False)
 
+        raw = self._with_retries(lambda: self._read(req))
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise ModelNotFoundError(
-                    f"Model '{self._model_name}' not found at "
-                    f"{self.api_base} (HTTP 404)"
-                ) from exc
-            error_body = exc.read().decode("utf-8", errors="replace")
-            raise LLMProviderError(
-                f"Local LLM provider error: HTTP {exc.code} {exc.reason} - {error_body}"
-            ) from exc
-        except (
-            urllib.error.URLError,
-            ConnectionError,
-            TimeoutError,
-            OSError,
-        ) as exc:
-            raise ProviderUnavailableError(
-                f"Could not connect to local LLM provider at {self.api_base}: {exc}"
-            ) from exc
+            body = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise LLMProviderError(
-                "Local LLM provider returned a malformed (non-JSON) response body"
+                f"{self._label} returned a malformed (non-JSON) response body"
             ) from exc
 
         if not isinstance(body, dict):
             raise LLMProviderError(
-                "Local LLM provider returned an unexpected response body"
+                f"{self._label} returned an unexpected response body"
             )
 
         choices = body.get("choices", [])
         if not choices:
-            raise LLMProviderError("No choices returned from local LLM provider")
+            raise LLMProviderError(f"No choices returned from {self._label}")
 
         choice = choices[0]
         content = choice.get("message", {}).get("content", "")
@@ -171,33 +301,17 @@ class LocalLLMProvider(BaseLLMProvider):
         payload = self._build_payload(messages, parameters)
         req = self._build_request(payload, stream=True)
 
-        try:
-            resp = urllib.request.urlopen(req, timeout=self.timeout)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise ModelNotFoundError(
-                    f"Model '{self._model_name}' not found at "
-                    f"{self.api_base} (HTTP 404)"
-                ) from exc
-            error_body = exc.read().decode("utf-8", errors="replace")
-            raise LLMProviderError(
-                f"Local LLM stream HTTP error: {exc.code} {exc.reason} - {error_body}"
-            ) from exc
-        except (
-            urllib.error.URLError,
-            ConnectionError,
-            TimeoutError,
-            OSError,
-        ) as exc:
-            raise ProviderUnavailableError(
-                f"Could not connect to local LLM provider at {self.api_base}: {exc}"
-            ) from exc
+        # Only opening the stream is retried: once text was shown, a retry
+        # would repeat it.
+        resp = self._with_retries(
+            lambda: urllib.request.urlopen(req, timeout=self.timeout)
+        )
 
         finish_reason: str | None = None
         usage: TokenUsage | None = None
 
         with resp:
-            for raw_line in resp:
+            for raw_line in self._lines(resp):
                 line = raw_line.decode("utf-8").strip()
                 if not line or line.startswith(":"):
                     continue
@@ -237,6 +351,13 @@ class LocalLLMProvider(BaseLLMProvider):
             usage=usage,
         )
 
+    def _lines(self, resp: Any) -> Iterator[bytes]:
+        """The response lines; a broken connection becomes a domain error."""
+        try:
+            yield from resp
+        except OSError as exc:
+            raise self._map_error(exc) from exc
+
     async def astream(
         self,
         messages: list[LLMMessage],
@@ -264,7 +385,9 @@ class LocalLLMProvider(BaseLLMProvider):
                 chunks.close()
                 _put(None)
 
-        worker_task = loop.run_in_executor(None, _worker)
+        worker_task = loop.run_in_executor(
+            None, contextvars.copy_context().run, _worker
+        )
 
         try:
             while True:
@@ -282,9 +405,7 @@ class LocalLLMProvider(BaseLLMProvider):
         def _check() -> bool:
             try:
                 url = f"{self.api_base}/v1/models"
-                req = urllib.request.Request(
-                    url, headers={"User-Agent": "Tawkeel-LLM/1.0"}
-                )
+                req = urllib.request.Request(url, headers=self._auth_headers())
                 with urllib.request.urlopen(req, timeout=3.0) as resp:
                     return resp.status in (200, 204)
             except Exception:

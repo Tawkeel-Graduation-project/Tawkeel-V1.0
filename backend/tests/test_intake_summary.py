@@ -20,6 +20,7 @@ from services.intake.summary import (
     get_approved_summary,
     update_summary,
 )
+from services.legal.registry import CURRENT, get_text
 from services.llm.providers.mock import MockLLMProvider
 from services.workflows.intake import PHASE_TRANSITIONS, IntakePhase, can_advance_phase
 from services.workflows.service import apply_transition
@@ -248,7 +249,9 @@ def test_approve_freezes_snapshot_records_consent_and_audit(db: Mock) -> None:
     (consent,) = added(db, Consent)
     assert consent.type == "share_summary"
     assert consent.user_id == actor
-    assert consent.document_version == svc.SHARE_SUMMARY_CONSENT_VERSION
+    # SCRUM-558: the registry's current text, not a placeholder.
+    assert consent.document_version == CURRENT["share_summary"]
+    assert consent.document_sha256 == get_text("share_summary").sha256
     snapshot = r.state["summary"]
     assert snapshot["fields"] == r.state["intake"]["fields"]
     assert snapshot["approved_by"] == str(actor)

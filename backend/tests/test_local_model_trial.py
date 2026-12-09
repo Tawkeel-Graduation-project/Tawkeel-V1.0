@@ -16,7 +16,9 @@ from services.llm.trial import (
     run_trial_suite,
 )
 
+from app.auth.dependencies import get_current_user
 from app.core.config import Settings
+from app.db.models import User
 from app.llm.router import get_provider
 from app.main import app
 
@@ -221,9 +223,19 @@ def test_simulated_local_provider_legal_knowledge() -> None:
 
 
 # --- FastAPI /llm Endpoints Integration Tests --------------------------------
+# /llm/* is admin only since SCRUM-526; access rules: test_openai_provider.py.
 
 
-def test_llm_health_endpoint() -> None:
+@pytest.fixture
+def as_admin():
+    app.dependency_overrides[get_current_user] = lambda: User(
+        email="admin@example.com", role="admin", password_hash="x"
+    )
+    yield
+    app.dependency_overrides.clear()
+
+
+def test_llm_health_endpoint(as_admin) -> None:
     client = TestClient(app)
     resp = client.get("/llm/health")
     assert resp.status_code == 200
@@ -233,7 +245,7 @@ def test_llm_health_endpoint() -> None:
     assert "healthy" in data
 
 
-def test_llm_trial_endpoint_success() -> None:
+def test_llm_trial_endpoint_success(as_admin) -> None:
     client = TestClient(app)
     # Ensure default dependency returns mock provider
     app.dependency_overrides[get_provider] = lambda: MockLLMProvider(
@@ -257,10 +269,10 @@ def test_llm_trial_endpoint_success() -> None:
         assert data["metrics"]["total_latency_ms"] >= 0.0
         assert data["metrics"]["tokens_per_second"] > 0.0
     finally:
-        app.dependency_overrides.clear()
+        app.dependency_overrides.pop(get_provider, None)
 
 
-def test_llm_trial_suite_endpoint_success() -> None:
+def test_llm_trial_suite_endpoint_success(as_admin) -> None:
     client = TestClient(app)
     app.dependency_overrides[get_provider] = lambda: MockLLMProvider(
         model_name="mock-suite"
@@ -273,4 +285,4 @@ def test_llm_trial_suite_endpoint_success() -> None:
         assert len(data) == len(DEFAULT_LEGAL_TRIAL_PROMPTS)
         assert all(item["success"] is True for item in data)
     finally:
-        app.dependency_overrides.clear()
+        app.dependency_overrides.pop(get_provider, None)

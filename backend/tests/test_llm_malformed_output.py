@@ -342,15 +342,17 @@ async def test_repair_echoes_placeholder_for_empty_output() -> None:
 
 
 @pytest.mark.anyio
-async def test_timeout_then_success() -> None:
+async def test_timeout_falls_back_without_another_wait() -> None:
+    # SCRUM-526: a timeout already used the provider's whole budget.
     result, provider = await _run(TimeoutError("read timed out"), VALID)
 
-    assert result.ok and result.attempts == 2 and len(provider.recorded_calls) == 2
+    assert result.failure == FailureKind.TIMEOUT and result.attempts == 1
+    assert len(provider.recorded_calls) == 1
 
 
 @pytest.mark.anyio
-async def test_timeout_twice_falls_back() -> None:
-    result, provider = await _run(TimeoutError("t1"), TimeoutError("t2"), VALID)
+async def test_timeout_after_a_bad_answer_falls_back() -> None:
+    result, provider = await _run("not json", TimeoutError("t2"), VALID)
 
     assert result.failure == FailureKind.TIMEOUT and result.attempts == 2
     assert len(provider.recorded_calls) == 2

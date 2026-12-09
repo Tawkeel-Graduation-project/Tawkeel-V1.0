@@ -5,12 +5,14 @@ from pgvector.sqlalchemy import Vector
 from services.requests.states import RequestStatus
 from sqlalchemy import (
     ARRAY,
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -55,7 +57,8 @@ class AvailabilitySlot(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     lawyer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lawyer_profiles.id"))
-    weekday: Mapped[int]  # 0 = Sunday ... 6 = Saturday
+    weekday: Mapped[int]  # 0 = Monday ... 6 = Sunday (SCRUM-378)
+    # Local Africa/Cairo wall-clock times, not UTC (services.availability.slots).
     start_time: Mapped[time]
     end_time: Mapped[time]
 
@@ -210,6 +213,9 @@ class Consent(Base):
     request_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("requests.id"))
     type: Mapped[str]  # terms | privacy | share_summary
     document_version: Mapped[str]
+    # SHA-256 of the exact text accepted (SCRUM-558); None for older rows.
+    document_sha256: Mapped[str | None] = mapped_column(String(64))
+    # Naive UTC, like the rest of the schema. Rows are never updated (trigger).
     consented_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -236,3 +242,107 @@ class LegalChunk(Base):
     text: Mapped[str] = mapped_column(Text)
     url: Mapped[str | None]
     embedding: Mapped[list[float] | None] = mapped_column(Vector(1024))
+
+
+# --- LLM spending guard (SCRUM-484) ---------------------------------------------
+
+LLM_USAGE_PURPOSE_CHECK = (
+    "purpose IN ('chat', 'intake', 'case_summary', 'trial', 'other')"
+)
+
+
+class LlmUsage(Base):
+    """One row per provider call (services.llm.usage). Written in its own
+    transaction, so it is kept even if the request's transaction rolls back."""
+
+    __tablename__ = "llm_usage"
+    __table_args__ = (
+        CheckConstraint(LLM_USAGE_PURPOSE_CHECK, name="ck_llm_usage_purpose"),
+        CheckConstraint(
+            "outcome IN ('ok', 'error', 'cut')", name="ck_llm_usage_outcome"
+        ),
+        Index("ix_llm_usage_user_id_created_at", "user_id", "created_at"),
+        Index(
+            "ix_llm_usage_guest_session_id_created_at",
+            "guest_session_id",
+            "created_at",
+            postgresql_where=text("guest_session_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # Kept when the user is deleted: the money was spent either way.
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    guest_session_id: Mapped[str | None] = mapped_column(String(64))
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(100))
+    purpose: Mapped[str] = mapped_column(String(20))
+    prompt_tokens: Mapped[int]
+    completion_tokens: Mapped[int]
+    total_tokens: Mapped[int]
+    cost_usd_micros: Mapped[int] = mapped_column(BigInteger)
+    # True when the provider never reported usage (stream cut off, timeout):
+    # the tokens are an estimate.
+    estimated: Mapped[bool] = mapped_column(default=False, server_default="false")
+    outcome: Mapped[str] = mapped_column(String(8), server_default="ok")
+    # Naive UTC, like the other timestamp columns; set by the meter's clock.
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
+
+
+class LlmBudgetAlert(Base):
+    """One row per (month, threshold) alert that fired; the unique key makes
+    firing idempotent across requests and processes."""
+
+    __tablename__ = "llm_budget_alerts"
+    __table_args__ = (
+        UniqueConstraint("month", "threshold", name="uq_llm_budget_alerts_month"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    month: Mapped[str] = mapped_column(String(7))  # "2026-12", Africa/Cairo
+    threshold: Mapped[int]  # percent: 80 or 100
+    spend_usd_micros: Mapped[int] = mapped_column(BigInteger)
+    budget_usd_micros: Mapped[int] = mapped_column(BigInteger)
+    fired_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class RedactionPlaceholder(Base):
+    """One placeholder of a conversation or case (SCRUM-532), e.g. "[شخص_1]"
+    for a client's name. Written by services.llm.redaction.store in its own
+    transaction. SCRUM-534 encrypts ``original_value`` (only through
+    ``store._seal``/``store._open``); SCRUM-560 deletes the rows of a
+    conversation/case by (scope_type, scope_id). No foreign key: scope_id
+    points at conversations or cases depending on scope_type."""
+
+    __tablename__ = "redaction_placeholders"
+    __table_args__ = (
+        CheckConstraint(
+            "scope_type IN ('conversation', 'case')",
+            name="ck_redaction_placeholders_scope_type",
+        ),
+        UniqueConstraint(
+            "scope_type",
+            "scope_id",
+            "placeholder",
+            name="uq_redaction_placeholders_placeholder",
+        ),
+        UniqueConstraint(
+            "scope_type",
+            "scope_id",
+            "entity_type",
+            "lookup_key",
+            name="uq_redaction_placeholders_value",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    scope_type: Mapped[str] = mapped_column(String(16))
+    scope_id: Mapped[uuid.UUID]
+    entity_type: Mapped[str] = mapped_column(String(32))
+    placeholder: Mapped[str] = mapped_column(String(64))
+    original_value: Mapped[str] = mapped_column(Text)
+    # SHA-256 hex of the normalised value (services.llm.redaction.normalize).
+    lookup_key: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())

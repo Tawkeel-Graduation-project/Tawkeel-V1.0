@@ -6,6 +6,9 @@ from collections.abc import Sequence
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
+from services.availability import service as availability
+from services.availability.slots import SlotValidationError
+from services.lawyers.profile import ProfileValidationError, update_profile
 from services.requests.inbox import (
     INBOX_DEFAULT_LIMIT,
     INBOX_MAX_LIMIT,
@@ -27,14 +30,23 @@ from app.auth.ownership import (
     verify_conversation_ownership,
     verify_request_ownership,
 )
+from app.availability.schemas import (
+    AvailabilityResponse,
+    AvailabilitySlotResponse,
+    BlockResponse,
+    CreateBlockRequest,
+    ReplaceSlotsRequest,
+)
 from app.db.models import Case, Conversation, LawyerProfile, Request, User
 from app.db.session import get_db
 from app.lawyer.schemas import (
     DeclineRequestBody,
     LawyerCaseResponse,
     LawyerConversationResponse,
+    LawyerProfileResponse,
     LawyerRequestResponse,
     UpdateCaseNotesRequest,
+    UpdateLawyerProfileRequest,
 )
 
 router = APIRouter(dependencies=[Depends(require_lawyer)])
@@ -49,6 +61,145 @@ def _get_lawyer_profile(db: Session, user: User) -> LawyerProfile:
             detail="Lawyer profile not found for authenticated user",
         )
     return profile
+
+
+@router.get("/profile", response_model=LawyerProfileResponse)
+def get_own_profile(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+) -> LawyerProfileResponse:
+    """The signed-in lawyer's profile (SCRUM-350)."""
+    return LawyerProfileResponse.of(_get_lawyer_profile(db, current_user), current_user)
+
+
+@router.patch("/profile", response_model=LawyerProfileResponse)
+def update_own_profile(
+    payload: UpdateLawyerProfileRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+) -> LawyerProfileResponse:
+    """Change some profile fields; returns the whole profile (SCRUM-350).
+
+    422 for an invalid value, an unknown field (``verified`` included), or
+    ``fee_min`` above ``fee_max`` after the update.
+    """
+    profile = _get_lawyer_profile(db, current_user)
+    try:
+        update_profile(
+            db, profile, current_user, payload.model_dump(exclude_unset=True)
+        )
+    except ProfileValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    db.commit()
+    db.refresh(profile)
+    db.refresh(current_user)
+    return LawyerProfileResponse.of(profile, current_user)
+
+
+# --- availability (SCRUM-378) ------------------------------------------------
+
+
+def _block(block) -> BlockResponse:
+    return BlockResponse(
+        id=block.id, start_at=block.starts_at, end_at=block.ends_at, reason=block.reason
+    )
+
+
+def _availability(db: Session, profile: LawyerProfile) -> AvailabilityResponse:
+    return AvailabilityResponse(
+        slots=[
+            AvailabilitySlotResponse(
+                id=s.id,
+                weekday=s.weekday,
+                start=s.start_time.strftime("%H:%M"),
+                end=s.end_time.strftime("%H:%M"),
+            )
+            for s in availability.weekly_slots(db, profile.id)
+        ],
+        blocks=[_block(b) for b in availability.blocks(db, profile.id)],
+    )
+
+
+def _unprocessable(exc: Exception) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+    )
+
+
+@router.get("/availability", response_model=AvailabilityResponse)
+def get_own_availability(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+) -> AvailabilityResponse:
+    """Weekly slots (local Africa/Cairo times, weekday 0 = Monday) and time off."""
+    return _availability(db, _get_lawyer_profile(db, current_user))
+
+
+@router.put("/availability/slots", response_model=AvailabilityResponse)
+def replace_own_slots(
+    payload: ReplaceSlotsRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+) -> AvailabilityResponse:
+    """Replace the whole weekly set in one transaction. 422 if any slot is
+    invalid (start >= end, not on 15 minutes, overlap, more than 50); the old
+    set is then left as it was."""
+    profile = _get_lawyer_profile(db, current_user)
+    try:
+        slots = [s.to_slot() for s in payload.slots]
+        availability.replace_slots(db, profile, slots, actor_id=current_user.id)
+    except SlotValidationError as exc:
+        raise _unprocessable(exc) from exc
+    db.commit()
+    return _availability(db, profile)
+
+
+@router.post(
+    "/availability/blocks",
+    response_model=BlockResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_own_block(
+    payload: CreateBlockRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+) -> BlockResponse:
+    """Add time off (end after start, at most a year ahead)."""
+    profile = _get_lawyer_profile(db, current_user)
+    try:
+        block = availability.add_block(
+            db,
+            profile,
+            payload.start_at,
+            payload.end_at,
+            payload.reason,
+            actor_id=current_user.id,
+        )
+    except availability.BlockValidationError as exc:
+        raise _unprocessable(exc) from exc
+    db.commit()
+    return _block(block)
+
+
+@router.delete(
+    "/availability/blocks/{block_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+def delete_own_block(
+    block_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+) -> None:
+    """Remove one of the lawyer's own blocks (404 unknown, 403 someone else's)."""
+    profile = _get_lawyer_profile(db, current_user)
+    try:
+        availability.delete_block(db, profile, block_id, actor_id=current_user.id)
+    except availability.BlockNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except availability.BlockForbiddenError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    db.commit()
 
 
 @router.get("/requests", response_model=list[LawyerRequestResponse])

@@ -5,12 +5,15 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from services.availability.slots import MAX_SLOTS
 from services.intake.agent import new_intake_state
 from services.intake.fields import ALL_FIELDS
+from services.intake.summary import PREFERRED_TIMES_KEY
 from services.rag.chain import MAX_QUESTION_CHARS as CHAT_MAX_QUESTION_CHARS
 from services.rag.presenter import AssistantReply
 from services.requests.states import RequestStatus
 
+from app.availability.schemas import WeeklySlotBody
 from app.core.timestamps import UTCDateTime
 
 
@@ -49,10 +52,19 @@ class LawyerSummaryResponse(BaseModel):
     bio: str | None
 
 
+class ClientLawyerResponse(LawyerSummaryResponse):
+    """``GET /client/lawyers``: plus the lawyer's weekly slots (SCRUM-378), for
+    matching and scheduling later. Never time-off blocks or their reasons."""
+
+    availability: list[WeeklySlotBody]
+
+
 class SendRequestBody(BaseModel):
     """Send the approved summary to a lawyer; the server supplies the summary."""
 
     lawyer_id: uuid.UUID
+    # SCRUM-558: as in ApproveSummaryRequest; each send is its own consent.
+    share_summary_version: str | None = Field(default=None, max_length=64)
 
 
 class SentRequestResponse(BaseModel):
@@ -218,6 +230,9 @@ class IntakeResponse(BaseModel):
     exit_reason: str | None = None
     # SCRUM-338: set once intake ends; None while it is still running.
     case_summary: IntakeCaseSummary | None = None
+    # SCRUM-378: the client's preferred times as weekly slots (Africa/Cairo
+    # local times, weekday 0 = Monday); the free-text field stays in ``fields``.
+    preferred_times_structured: list[WeeklySlotBody] = Field(default_factory=list)
     # SCRUM-339: field (or "overview") -> why it should be reviewed. Shown to
     # the client only; never part of what a lawyer receives.
     summary_flags: dict[str, list[IntakeSummaryFlag]] = Field(default_factory=dict)
@@ -261,6 +276,9 @@ class IntakeResponse(BaseModel):
             complete=bool(intake.get("complete")),
             exit_reason=intake.get("exit_reason"),
             case_summary=_case_summary(intake),
+            preferred_times_structured=[
+                WeeklySlotBody(**slot) for slot in intake.get(PREFERRED_TIMES_KEY) or []
+            ],
             summary_flags={
                 key: [
                     IntakeSummaryFlag(issue=f["issue"], detail=f.get("detail"))
@@ -335,7 +353,12 @@ MAX_APPROVE_FIELDS = 100
 class UpdateSummaryRequest(BaseModel):
     """Edit some summary fields (or ``overview``) while in SUMMARY_REVIEW."""
 
-    fields: SummaryFields = Field(max_length=len(ALL_FIELDS) + 1)
+    fields: SummaryFields = Field(default_factory=dict, max_length=len(ALL_FIELDS) + 1)
+    # SCRUM-378: replaces the stored structured preferred times; omitted leaves
+    # them as they are, null or [] clears them. Same rules as lawyer slots.
+    preferred_times_structured: list[WeeklySlotBody] | None = Field(
+        default=None, max_length=MAX_SLOTS
+    )
 
 
 class ApproveSummaryRequest(BaseModel):
@@ -345,3 +368,11 @@ class ApproveSummaryRequest(BaseModel):
     # Only compared with the stored summary: extra keys are a mismatch (409),
     # so the cap here just bounds the payload.
     fields: SummaryFields = Field(max_length=MAX_APPROVE_FIELDS)
+    # SCRUM-558: the share_summary consent text shown (GET /legal/share_summary).
+    # Omitted: the current one is recorded. Stale: 409 stale_version.
+    share_summary_version: str | None = Field(default=None, max_length=64)
+    # SCRUM-378: the structured preferred times the client saw; compared like
+    # ``fields`` (omitted counts as none), 409 if they differ from the stored.
+    preferred_times_structured: list[WeeklySlotBody] | None = Field(
+        default=None, max_length=MAX_SLOTS
+    )

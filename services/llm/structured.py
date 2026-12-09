@@ -10,8 +10,10 @@ Retry policy:
 
 - Invalid output (bad JSON, schema mismatch, semantic errors): up to
   ``max_attempts`` model calls in total (default 2: the original plus one repair).
-- Transient provider errors (``ProviderUnavailableError``, timeouts): one retry
-  after a short backoff, shared across the whole call.
+- Transient provider errors (``ProviderUnavailableError``): one retry after a
+  short backoff, shared across the whole call. Not for timeouts or rate limits
+  (SCRUM-526): the provider already waited and retried within its deadline,
+  so another round would only double the wait.
 - Configuration errors (``LLMConfigurationError``, ``ModelNotFoundError``,
   ``InvalidPromptError``): no retry.
 """
@@ -31,11 +33,14 @@ from typing import Any, Generic, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from services.llm.exceptions import (
+    BudgetExceededError,
     InvalidPromptError,
     LLMConfigurationError,
     LLMError,
     ModelNotFoundError,
     OutputValidationError,
+    ProviderRateLimitedError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
 )
 from services.llm.models import LLMMessage, LLMParameters, MessageRole
@@ -286,8 +291,10 @@ def _classify_provider_error(exc: BaseException) -> tuple[FailureKind, bool]:
     """Map a provider exception to (failure kind, whether it is worth retrying)."""
     if isinstance(exc, (LLMConfigurationError, ModelNotFoundError, InvalidPromptError)):
         return FailureKind.CONFIGURATION_ERROR, False
-    if _is_timeout(exc):
-        return FailureKind.TIMEOUT, True
+    if isinstance(exc, ProviderTimeoutError) or _is_timeout(exc):
+        return FailureKind.TIMEOUT, False
+    if isinstance(exc, ProviderRateLimitedError):
+        return FailureKind.PROVIDER_UNAVAILABLE, False
     if isinstance(exc, ProviderUnavailableError):
         return FailureKind.PROVIDER_UNAVAILABLE, True
     # Other provider failures (HTTP errors, malformed bodies, unexpected bugs)
@@ -308,7 +315,9 @@ async def generate_structured(
     """Ask ``provider`` for JSON matching ``schema`` and return a typed result.
 
     Never raises for model or provider failures: it returns
-    ``StructuredResult.fallback`` with a ``FailureKind`` instead.
+    ``StructuredResult.fallback`` with a ``FailureKind`` instead. Only
+    ``BudgetExceededError`` (SCRUM-484) is raised: the spending guard refused
+    the call before anything was sent.
     """
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
@@ -324,6 +333,8 @@ async def generate_structured(
         calls += 1
         try:
             response = await provider.agenerate(conversation, parameters)
+        except BudgetExceededError:
+            raise  # SCRUM-484: nothing was sent; the caller shows the message
         except Exception as exc:  # never leak provider errors to callers
             kind, transient = _classify_provider_error(exc)
             logger.warning(

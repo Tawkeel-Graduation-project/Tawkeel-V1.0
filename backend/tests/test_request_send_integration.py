@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from services.intake.agent import new_intake_state
 from services.intake.summary import approve_summary, get_approved_summary
@@ -108,7 +109,7 @@ def _lawyer(db: Session, verified: bool = True, name: str = "أ. محامٍ") ->
     user = _user(db, role="lawyer", name=name)
     profile = LawyerProfile(
         user_id=user.id,
-        niches=["labor", "family"],
+        niches=["labor", "civil"],
         city="طنطا",
         fee_min=500,
         fee_max=1500,
@@ -221,12 +222,13 @@ def test_lawyers_list_shows_only_verified_lawyers(api, db) -> None:
     assert by_id[str(verified.id)] == {
         "id": str(verified.id),
         "full_name": "أ. سارة",
-        "niches": ["labor", "family"],
+        "niches": ["labor", "civil"],
         "city": "طنطا",
         "fee_min": 500,
         "fee_max": 1500,
         "years_experience": 7,
         "bio": "محامٍ عمالي",
+        "availability": [],  # SCRUM-378: weekly slots, none set here
     }
 
     act_as(_user(db, role="lawyer"))
@@ -529,10 +531,13 @@ def test_migration_down_up_down_up(test_engine, monkeypatch) -> None:
         fks = {f["name"] for f in insp.get_foreign_keys("requests")}
         return columns, indexes, fks
 
+    # At head; later migrations (SCRUM-350) are walked down and up too.
+    head = ScriptDirectory.from_config(config).get_current_head()
     with test_engine.connect() as conn:
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == (
-            MIGRATION
-        )
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == head
+    assert MIGRATION in {
+        r.revision for r in ScriptDirectory.from_config(config).walk_revisions()
+    }
     try:
         for _ in range(2):
             command.downgrade(config, PREVIOUS)

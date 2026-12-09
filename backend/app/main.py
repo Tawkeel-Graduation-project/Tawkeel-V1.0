@@ -3,12 +3,18 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from services.llm.exceptions import BudgetExceededError
+from services.llm.factory import get_llm_provider
+from services.llm.outbound import register_outbound_filter
+from services.llm.redaction.outbound_filter import build_default_outbound_filter
+from services.llm.usage import configure_meter, get_meter
 
+from app.admin.router import router as admin_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.client.router import router as client_router
@@ -16,16 +22,28 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.warmup import start_warmup
 from app.lawyer.router import router as lawyer_router
+from app.legal.dependencies import require_consent
+from app.legal.router import consents_router, legal_router
+from app.llm.metering import build_meter
 from app.llm.router import router as llm_router
 from app.retrieval.router import router as retrieval_router
 from app.tools.router import router as tools_router
 
 settings = get_settings()
 configure_logging(settings.log_level)
+# Register the outbound PII redaction filter at startup before lifespan checks
+# LLM config so provider=openai starts cleanly and never sends raw text (SCRUM-483).
+register_outbound_filter(build_default_outbound_filter())
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Fail now, not at the first question: a missing OPENAI_API_KEY or no
+    # redaction filter for an online provider is a configuration error, and
+    # so is an online model without a price or a monthly budget (SCRUM-484).
+    provider = get_llm_provider(settings)
+    configure_meter(build_meter(settings))
+    get_meter().require_configured(provider.name, provider.model_name)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)
@@ -45,13 +63,43 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(BudgetExceededError)
+async def budget_exceeded_handler(_request: Request, exc: BudgetExceededError):
+    """SCRUM-484: 503 ``budget_exceeded`` (the team's month is used up) or 429
+    ``user_limit_reached`` (this user's day), with a short Arabic message."""
+    headers = {}
+    if exc.retry_after_seconds:
+        headers["Retry-After"] = str(exc.retry_after_seconds)
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={
+            "detail": {
+                "code": exc.code,
+                "message_ar": exc.message_ar,
+                "retryable": exc.retryable,
+            }
+        },
+        headers=headers,
+    )
+
+
 @app.exception_handler(RequestValidationError)
 async def sensitive_validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
     """Redact submitted values from client, lawyer, auth, and retrieval errors."""
     if not request.url.path.startswith(
-        ("/audit/", "/auth/", "/retrieval/", "/client/", "/lawyer/", "/tools/", "/llm/")
+        (
+            "/audit/",
+            "/auth/",
+            "/retrieval/",
+            "/client/",
+            "/lawyer/",
+            "/tools/",
+            "/llm/",
+            "/admin/",
+            "/me/",
+        )
     ):
         return await request_validation_exception_handler(request, exc)
 
@@ -62,13 +110,24 @@ async def sensitive_validation_exception_handler(
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-app.include_router(audit_router, prefix="/audit", tags=["audit"])
+# Everything except /auth, /legal, /me/consents and /health needs the current
+# terms and privacy consents (SCRUM-558).
+CONSENTED = [Depends(require_consent)]
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
-app.include_router(retrieval_router, prefix="/retrieval", tags=["retrieval"])
-app.include_router(client_router, prefix="/client", tags=["client"])
-app.include_router(lawyer_router, prefix="/lawyer", tags=["lawyer"])
-app.include_router(tools_router, prefix="/tools", tags=["tools"])
-app.include_router(llm_router, prefix="/llm", tags=["llm"])
+app.include_router(legal_router, prefix="/legal", tags=["legal"])
+app.include_router(consents_router, prefix="/me", tags=["legal"])
+for router, prefix in (
+    (audit_router, "audit"),
+    (retrieval_router, "retrieval"),
+    (client_router, "client"),
+    (lawyer_router, "lawyer"),
+    (tools_router, "tools"),
+    (llm_router, "llm"),
+    (admin_router, "admin"),
+):
+    app.include_router(
+        router, prefix=f"/{prefix}", tags=[prefix], dependencies=CONSENTED
+    )
 
 
 @app.get("/health")

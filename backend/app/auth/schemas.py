@@ -19,6 +19,12 @@ class UserRegister(BaseModel):
     password: str = Field(min_length=8, max_length=MAX_PASSWORD_LENGTH, repr=False)
     full_name: str = Field(min_length=1, max_length=200)
     role: Literal["client", "lawyer"]
+    # SCRUM-558: two separate, explicit consents, and the versions the user
+    # was shown (GET /legal/terms, /legal/privacy). Missing or false: 422.
+    accept_terms: Literal[True]
+    accept_privacy: Literal[True]
+    terms_version: str = Field(min_length=1, max_length=64)
+    privacy_version: str = Field(min_length=1, max_length=64)
 
     @field_validator("email", mode="before")
     @classmethod
@@ -73,3 +79,10 @@ class UserResponse(BaseModel):
     created_at: UTCDateTime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class MeResponse(UserResponse):
+    """``/auth/me``: plus which documents (terms, privacy) the user must accept
+    before using the app; empty when nothing is missing."""
+
+    consent_required: list[str]

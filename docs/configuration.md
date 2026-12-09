@@ -15,9 +15,17 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | Maximum in-memory IP and email keys per process; bounded from 1 to 10000 |
 | `APP_ENV` | `development` | Runtime environment name |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
-| `LLM_PROVIDER` | `mock` | `mock`, or `ollama` / `local` for an Ollama or other OpenAI-compatible server |
+| `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
 | `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
 | `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |
+| `LLM_TIMEOUT_SECONDS` | `120` | Per call to a local model |
+| `LLM_MAX_ATTEMPTS` / `LLM_RETRY_BACKOFF_SECONDS` | `3` / `0.5` | `openai` only: tries on 429, 5xx, network errors and timeouts (never on 400/401), waiting 0.5 s, 1 s, … or the server's `Retry-After` |
+| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` (the app refuses to start without it). Never logged or returned |
+| `OPENAI_MODEL` | Required with `openai` | OpenAI model name; the app refuses to start without it |
+| `OPENAI_API_BASE` | `https://api.openai.com` | OpenAI URL |
+| `OPENAI_TIMEOUT_SECONDS` | `30` | Per attempt |
+| `OPENAI_TOTAL_DEADLINE_SECONDS` | `60` | Whole call, all attempts and waits. An attempt that can't finish in time is not started (timeout), and a `Retry-After` that doesn't fit fails at once (rate limited) |
+| `LLM_ALLOW_UNREDACTED` | `false` | **Development only.** With `openai`, client text must pass a redaction filter; with none registered the app refuses to start. `true` sends text unredacted and logs a warning |
 | `EMBEDDING_MODEL` | `snowflake-arctic-embed2` | Ollama embedding model (1024 dimensions) |
 | `EMBEDDING_API_BASE` | `LLM_API_BASE` | Embedding server URL |
 | `RAG_CHAT_TOP_K` | `3` | Articles the chat reads per question |

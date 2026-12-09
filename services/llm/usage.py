@@ -64,8 +64,9 @@ CHAT = "chat"
 INTAKE = "intake"
 CASE_SUMMARY = "case_summary"
 TRIAL = "trial"
+EVAL = "eval"  # offline evaluation runs (scripts/eval_*.py, SCRUM-429)
 OTHER = "other"
-PURPOSES = (CHAT, INTAKE, CASE_SUMMARY, TRIAL, OTHER)
+PURPOSES = (CHAT, INTAKE, CASE_SUMMARY, TRIAL, EVAL, OTHER)
 
 CAIRO = ZoneInfo("Africa/Cairo")
 ALERT_THRESHOLDS = (80, 100)

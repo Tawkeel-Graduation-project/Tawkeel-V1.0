@@ -34,6 +34,19 @@ The model only reads the client's messages and extracts fields; the code chooses
 
 `LLM_PROVIDER=openai` with `OPENAI_API_KEY` and `OPENAI_MODEL` switches the assistant, the intake agent and case preparation to OpenAI; nothing else changes, and embeddings stay local. Client text must never leave unredacted: every OpenAI call passes through one outbound filter (`services/llm/outbound.py`, filled in by SCRUM-483). Until a filter is registered the app refuses to start with `openai`, unless `LLM_ALLOW_UNREDACTED=true` (development only). Failures (timeout, rate limit, server error) are retried within `OPENAI_TOTAL_DEADLINE_SECONDS` (60 s), then shown as a short Arabic message; the raw error never reaches the client. `/llm/health` and `/llm/trial*` are for admins only.
 
+## Evaluating the intake agent
+
+`backend/scripts/eval_intake.py` (SCRUM-429) replays the client turns of `backend/data/eval/intake_test_set.jsonl` through the real intake agent, summary and summary checks, then scores required-field completeness, factual preservation, unsupported-information rate and flag precision/recall. The exact rules are in the script's docstring. Calls are metered as purpose `eval`. With `openai` they go through the same redaction filter as the app, and the spend is recorded in the database's usage ledger. Run from `backend/`; it writes `predictions.jsonl` and `results.json` and prints a Markdown table. The exit code is 0 even when scores are low, and 2 for invalid input.
+
+```bash
+LLM_PROVIDER=mock uv run python scripts/eval_intake.py --out eval_out/mock     # pipeline check, numbers meaningless
+LLM_PROVIDER=local LLM_MODEL=qwen2.5:7b uv run python scripts/eval_intake.py --out eval_out/local
+LLM_PROVIDER=openai uv run python scripts/eval_intake.py --out eval_out/openai  # needs OPENAI_*, LLM_PRICES, budget, DB
+uv run python scripts/eval_intake.py --mode score --predictions eval_out/local/predictions.jsonl --out eval_out/rescored
+```
+
+Add `--judge` to also ask the configured model whether free-text values state the same fact; its result is reported separately.
+
 ## Known limitations
 
 The corpus is Labour Law No. 12 of 2003 (replaced by Law No. 14 of 2025); a CPU-only machine answers in 25–30 s; the small 3B model sometimes refuses questions the articles do answer; uploaded documents are not stored or read yet (SCRUM-270); and sending client text to an online model needs redaction (SCRUM-483) and a legal review under Egypt's Personal Data Protection Law, so production runs locally.

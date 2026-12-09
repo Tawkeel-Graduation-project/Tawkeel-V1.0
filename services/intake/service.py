@@ -27,7 +27,7 @@ from services.intake.agent import (
 from services.intake.case_summary import fallback_summary, generate_case_summary
 from services.intake.validation import validation_audit, with_validation
 from services.llm.provider import BaseLLMProvider
-from services.llm.redaction.scope import in_scope, scope_for
+from services.llm.redaction.scope import RedactionScope, in_scope, scope_for
 from services.llm.usage import CASE_SUMMARY, bind_usage
 from services.workflows.intake import IntakePhase
 from services.workflows.service import apply_transition, get_run
@@ -90,6 +90,51 @@ def _ensure_open(run: Workflow) -> None:
         raise IntakeTurnError("Intake is already complete")
 
 
+async def advance_intake(
+    provider: BaseLLMProvider,
+    current: dict[str, Any],
+    client_message: str | None,
+    *,
+    opening_context: list[str],
+    context_messages: list[dict[str, Any]],
+    scope: RedactionScope | None,
+    max_questions: int = MAX_AGENT_QUESTIONS,
+    summary_provider: BaseLLMProvider | None = None,
+) -> TurnOutcome:
+    """One intake turn without the database: the agent's turn and, once intake
+    is complete, the summary (SCRUM-338) and its validation (SCRUM-339). Model
+    calls run in the redaction ``scope``. ``take_turn`` and the intake
+    evaluation (scripts/eval_intake.py) both go through here."""
+    turn = run_turn(
+        provider,
+        current,
+        client_message,
+        opening_context=opening_context,
+        max_questions=max_questions,
+    )
+    outcome = await in_scope(scope, turn)
+    if outcome.complete:
+        # One more pass over the whole conversation writes the summary. If the
+        # agent's model just failed, don't wait on it again.
+        outcome.state = (
+            await in_scope(
+                scope,
+                generate_case_summary(
+                    summary_provider or bind_usage(provider, purpose=CASE_SUMMARY),
+                    outcome.state,
+                    context_messages,
+                ),
+            )
+            if outcome.model_ok
+            else fallback_summary(
+                outcome.state, context_messages, reason="model_unavailable"
+            )
+        )
+        # Check every value against what the client said.
+        outcome.state = with_validation(outcome.state, context_messages)
+    return outcome
+
+
 async def take_turn(
     session: Session,
     provider: BaseLLMProvider,
@@ -117,33 +162,15 @@ async def take_turn(
     )
     session.rollback()  # end the read transaction before the slow model call
 
-    turn = run_turn(
+    outcome = await advance_intake(
         provider,
         current,
         client_message,
         opening_context=opening_context,
+        context_messages=context_messages,
+        scope=scope,
         max_questions=max_questions,
     )
-    outcome = await in_scope(scope, turn)
-    if outcome.complete:
-        # SCRUM-338: one more pass over the whole conversation writes the
-        # summary. If the agent's model just failed, don't wait on it again.
-        outcome.state = (
-            await in_scope(
-                scope,
-                generate_case_summary(
-                    bind_usage(provider, purpose=CASE_SUMMARY),
-                    outcome.state,
-                    context_messages,
-                ),
-            )
-            if outcome.model_ok
-            else fallback_summary(
-                outcome.state, context_messages, reason="model_unavailable"
-            )
-        )
-        # SCRUM-339: check every value against what the client said.
-        outcome.state = with_validation(outcome.state, context_messages)
 
     run = get_run(session, run_id, lock=True)
     try:

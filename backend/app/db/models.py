@@ -253,7 +253,7 @@ class LegalChunk(Base):
 # --- LLM spending guard (SCRUM-484) ---------------------------------------------
 
 LLM_USAGE_PURPOSE_CHECK = (
-    "purpose IN ('chat', 'intake', 'case_summary', 'trial', 'other')"
+    "purpose IN ('chat', 'intake', 'case_summary', 'trial', 'eval', 'other')"
 )
 
 

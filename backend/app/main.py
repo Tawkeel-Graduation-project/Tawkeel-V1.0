@@ -21,6 +21,7 @@ from app.client.router import router as client_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.warmup import start_warmup
+from app.guest.router import router as guest_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
 from app.legal.router import consents_router, legal_router
@@ -119,6 +120,7 @@ async def sensitive_validation_exception_handler(
             "/llm/",
             "/admin/",
             "/me/",
+            "/guest/",
         )
     ):
         return await request_validation_exception_handler(request, exc)
@@ -134,6 +136,7 @@ async def sensitive_validation_exception_handler(
 # terms and privacy consents (SCRUM-558).
 CONSENTED = [Depends(require_consent)]
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
+app.include_router(guest_router, prefix="/guest", tags=["guest"])
 app.include_router(legal_router, prefix="/legal", tags=["legal"])
 app.include_router(consents_router, prefix="/me", tags=["legal"])
 for router, prefix in (

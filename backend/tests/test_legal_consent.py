@@ -47,7 +47,7 @@ REGISTER = {
 MISSING = ["terms", "privacy"]
 # app.client re-exports its APIRouter as ``router``, hiding the module.
 CLIENT_ROUTER = importlib.import_module("app.client.router")
-EXEMPT_PREFIXES = ("/auth/", "/legal/", "/me/consents", "/health")
+EXEMPT_PREFIXES = ("/auth/", "/guest/", "/legal/", "/me/consents", "/health")
 
 
 def _user(role: str = "client") -> User:

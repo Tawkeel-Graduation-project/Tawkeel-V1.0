@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from app.auth.ai_rate_limit import enforce_ai_rate_limit
 from app.auth.dependencies import get_current_user
 from app.auth.ownership import verify_case_ownership
 from app.db.models import User
@@ -17,7 +18,11 @@ from app.retrieval.schemas import (
 router = APIRouter()
 
 
-@router.post("/search", response_model=RetrievalResponse)
+@router.post(
+    "/search",
+    response_model=RetrievalResponse,
+    dependencies=[Depends(enforce_ai_rate_limit)],
+)
 def retrieve_legal_chunks(
     payload: RetrievalRequest,
     db: Session = Depends(get_db),

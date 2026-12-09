@@ -10,6 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
+from services.llm.outbound import register_outbound_filter
+from services.llm.redaction.outbound_filter import build_default_outbound_filter
 from services.llm.usage import configure_meter, get_meter
 
 from app.admin.router import router as admin_router
@@ -30,6 +32,9 @@ from app.tools.router import router as tools_router
 
 settings = get_settings()
 configure_logging(settings.log_level)
+# Register the outbound PII redaction filter at startup before lifespan checks
+# LLM config so provider=openai starts cleanly and never sends raw text (SCRUM-483).
+register_outbound_filter(build_default_outbound_filter())
 
 
 @asynccontextmanager
@@ -57,6 +62,26 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    """Attach baseline HTTP security headers to every response (SCRUM-520)."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+    )
+    response.headers.setdefault(
+        "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+    )
+    if settings.app_env.strip().lower() == "production":
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
 
 
 @app.exception_handler(BudgetExceededError)

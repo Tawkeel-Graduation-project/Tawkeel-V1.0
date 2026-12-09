@@ -16,6 +16,9 @@ class AuditAction(StrEnum):
     # AI tool invocations within agentic workflows
     AI_TOOL_CALL = "ai.tool_call"
 
+    # Outbound LLM PII redaction (SCRUM-483): records kinds only, never values
+    LLM_PII_REDACTED = "llm.pii_redacted"
+
     # Human approval lifecycle
     APPROVAL_REQUESTED = "approval.requested"
     APPROVAL_APPROVED = "approval.approved"
@@ -60,6 +63,7 @@ class AuditAction(StrEnum):
 SYSTEM_ACTIONS = frozenset(
     {
         AuditAction.REQUEST_EXPIRED,
+        AuditAction.LLM_PII_REDACTED,
     }
 )
 

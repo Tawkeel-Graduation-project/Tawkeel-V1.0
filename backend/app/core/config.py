@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     guest_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     guest_session_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
 
+    # AI endpoint rate limiting (SCRUM-520)
+    ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)
+    ai_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
     # LLM provider settings (online vs local)
     llm_provider: str = Field(default="mock")
     llm_model: str = Field(default="tawkeel-legal-v1")
@@ -74,6 +77,8 @@ class Settings(BaseSettings):
     openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
     openai_total_deadline_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
     llm_allow_unredacted: bool = Field(default=False)
+    redaction_encryption_key: SecretStr | None = Field(default=None)
+    redaction_hmac_key: SecretStr | None = Field(default=None)
 
     # Spending guard (SCRUM-484). Prices per model in USD per 1M tokens, as
     # JSON: LLM_PRICES='{"gpt-4o-mini": {"input_per_1m_usd": 0.15,
@@ -165,6 +170,20 @@ class Settings(BaseSettings):
             raise ValueError(
                 "JWT_SECRET_KEY must contain at least 8 distinct characters"
             )
+        return v
+
+    @field_validator("redaction_encryption_key", "redaction_hmac_key")
+    @classmethod
+    def validate_redaction_secret(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is None:
+            return None
+        secret = v.get_secret_value()
+        if not secret:
+            return None
+        if secret.startswith("replace_with"):
+            raise ValueError("Redaction key must not be a placeholder value")
+        if len(secret.strip()) < 32:
+            raise ValueError("Redaction key must be at least 32 characters long")
         return v
 
     @field_validator("llm_provider")

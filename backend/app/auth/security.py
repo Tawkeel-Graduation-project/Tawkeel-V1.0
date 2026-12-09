@@ -1,7 +1,9 @@
 """Cryptographic security utilities for password hashing and JWT management."""
 
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import Any
 
 import jwt
@@ -97,9 +99,56 @@ def decode_access_token(
         else settings.jwt_secret_key.get_secret_value()
     )
 
-    return jwt.decode(
+    payload = jwt.decode(
         token,
         secret,
         algorithms=[JWT_ALGORITHM],
         options={"require": ["exp", "sub", "iat"]},
     )
+    jti = payload.get("jti")
+    if jti and is_token_revoked(str(jti)):
+        raise jwt.InvalidTokenError("Token has been revoked")
+    return payload
+
+
+class TokenRevocationStore:
+    """Bounded in-memory JTI revocation registry (SCRUM-569)."""
+
+    def __init__(self, *, max_entries: int = 10_000) -> None:
+        self._revoked: dict[str, float] = {}
+        self._max_entries = max_entries
+        self._lock = Lock()
+
+    def revoke(self, jti: str, *, exp: float | None = None) -> None:
+        now = time.time()
+        expiry = exp if exp is not None else now + 86400
+        with self._lock:
+            self._purge_expired(now)
+            if len(self._revoked) >= self._max_entries:
+                oldest = min(self._revoked, key=lambda k: self._revoked[k])
+                self._revoked.pop(oldest, None)
+            self._revoked[jti] = expiry
+
+    def is_revoked(self, jti: str) -> bool:
+        now = time.time()
+        with self._lock:
+            self._purge_expired(now)
+            return jti in self._revoked
+
+    def _purge_expired(self, now: float) -> None:
+        expired = [k for k, v in self._revoked.items() if v <= now]
+        for k in expired:
+            self._revoked.pop(k, None)
+
+
+_revocation_store = TokenRevocationStore()
+
+
+def revoke_token(jti: str, *, exp: float | None = None) -> None:
+    """Revoke a token JTI until its expiration timestamp."""
+    _revocation_store.revoke(jti, exp=exp)
+
+
+def is_token_revoked(jti: str) -> bool:
+    """Return True if ``jti`` has been revoked."""
+    return _revocation_store.is_revoked(jti)

@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from services.llm.redaction.crypto import open_value, seal_value
 from services.llm.redaction.labels import EntityType, placeholder_for
 from services.llm.redaction.scope import RedactionScope
 
@@ -59,13 +60,13 @@ class PlaceholderStore(Protocol):
 
 
 def _seal(value: str) -> str:
-    """The value as stored in ``original_value``. SCRUM-534: encrypt here."""
-    return value
+    """Encrypt ``original_value`` before storing in PostgreSQL (SCRUM-534)."""
+    return seal_value(value)
 
 
 def _open(stored: str) -> str:
-    """The value from ``original_value``. SCRUM-534: decrypt here."""
-    return stored
+    """Decrypt ``original_value`` read from PostgreSQL (SCRUM-534)."""
+    return open_value(stored)
 
 
 # --- stores ---------------------------------------------------------------------

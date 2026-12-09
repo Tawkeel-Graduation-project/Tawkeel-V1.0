@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,31 @@ DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MiB
 
 _PDF_MAGIC = b"%PDF-"
 _DOCX_MAGIC = b"PK\x03\x04"
+_EICAR_SIGNATURE = (
+    b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+)
+_EXECUTABLE_MAGICS: tuple[bytes, ...] = (
+    b"MZ",  # Windows PE/EXE/DLL
+    b"\x7fELF",  # Linux ELF
+    b"\xfe\xed\xfa\xce",  # Mach-O
+    b"\xfe\xed\xfa\xcf",
+    b"\xca\xfe\xba\xbe",
+)
+
+MalwareScanner = Callable[[bytes], bool]
+
+
+def scan_bytes_for_malware(
+    content: bytes, *, scanner: MalwareScanner | None = None
+) -> None:
+    """Reject known malware signatures, disguised executables, or scanner hits."""
+    if _EICAR_SIGNATURE in content:
+        raise DocumentSecurityError("Uploaded file failed malware check")
+    for magic in _EXECUTABLE_MAGICS:
+        if content.startswith(magic):
+            raise DocumentSecurityError("Executable content is not allowed")
+    if scanner is not None and not scanner(content):
+        raise DocumentSecurityError("Uploaded file failed malware check")
 
 
 class DocumentSecurityError(ValueError):
@@ -36,6 +62,7 @@ def validate_uploaded_file(
     content: bytes,
     *,
     max_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    malware_scanner: MalwareScanner | None = None,
 ) -> ValidatedDocument:
     """Validate filename, extension, size, and magic bytes for V1 uploads.
 
@@ -65,6 +92,8 @@ def validate_uploaded_file(
             content.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise DocumentSecurityError("TXT file must be valid UTF-8") from exc
+
+    scan_bytes_for_malware(content, scanner=malware_scanner)
 
     return ValidatedDocument(
         filename=filename,

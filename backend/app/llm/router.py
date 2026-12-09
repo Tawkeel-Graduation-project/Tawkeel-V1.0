@@ -12,6 +12,7 @@ from services.llm.trial import (
 )
 from services.llm.usage import TRIAL, bind_usage, check_budget
 
+from app.auth.ai_rate_limit import enforce_ai_rate_limit
 from app.auth.dependencies import require_admin
 from app.core.config import Settings, get_settings
 from app.db.models import User
@@ -122,7 +123,11 @@ async def check_llm_health(
     )
 
 
-@router.post("/trial", response_model=TrialResponse)
+@router.post(
+    "/trial",
+    response_model=TrialResponse,
+    dependencies=[Depends(enforce_ai_rate_limit)],
+)
 async def trial_model_endpoint(
     payload: TrialRequest,
     provider: BaseLLMProvider = Depends(get_provider),
@@ -154,7 +159,11 @@ async def trial_model_endpoint(
     return _to_trial_response(res)
 
 
-@router.post("/trial/suite", response_model=list[TrialResponse])
+@router.post(
+    "/trial/suite",
+    response_model=list[TrialResponse],
+    dependencies=[Depends(enforce_ai_rate_limit)],
+)
 async def trial_suite_endpoint(
     streaming: bool = True,
     provider: BaseLLMProvider = Depends(get_provider),

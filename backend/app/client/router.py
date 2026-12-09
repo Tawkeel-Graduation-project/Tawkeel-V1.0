@@ -52,6 +52,7 @@ from services.workflows.states import WorkflowKind
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth.ai_rate_limit import enforce_ai_rate_limit
 from app.auth.dependencies import require_client
 from app.auth.ownership import (
     verify_case_ownership,
@@ -202,6 +203,7 @@ def get_client_conversation(
     response_model=IntakeResponse,
     status_code=status.HTTP_201_CREATED,
     responses={200: {"description": "An intake is already active for this chat"}},
+    dependencies=[Depends(enforce_ai_rate_limit)],
 )
 def start_client_intake(
     payload: StartIntakeRequest,
@@ -365,7 +367,7 @@ def get_answer_cache(settings: Settings = Depends(get_settings)) -> AnswerCache 
     )
 
 
-@router.post("/chat/stream")
+@router.post("/chat/stream", dependencies=[Depends(enforce_ai_rate_limit)])
 async def ask_legal_assistant_stream(
     payload: ChatRequest,
     db: Session = Depends(get_db),
@@ -424,7 +426,11 @@ def _ndjson(lines) -> StreamingResponse:
     )
 
 
-@router.post("/chat", response_model=ChatResponse)
+@router.post(
+    "/chat",
+    response_model=ChatResponse,
+    dependencies=[Depends(enforce_ai_rate_limit)],
+)
 async def ask_legal_assistant(
     payload: ChatRequest,
     db: Session = Depends(get_db),
@@ -465,7 +471,11 @@ def get_intake_provider(settings: Settings = Depends(get_settings)) -> BaseLLMPr
     return get_llm_provider(settings)
 
 
-@router.post("/intakes/{intake_id}/turns", response_model=IntakeResponse)
+@router.post(
+    "/intakes/{intake_id}/turns",
+    response_model=IntakeResponse,
+    dependencies=[Depends(enforce_ai_rate_limit)],
+)
 async def take_client_intake_turn(
     intake_id: uuid.UUID,
     payload: IntakeTurnRequest,

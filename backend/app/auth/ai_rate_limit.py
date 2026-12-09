@@ -1,0 +1,90 @@
+"""Per-user and per-IP rate limiting for all AI endpoints (SCRUM-520)."""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
+from functools import lru_cache
+from threading import Lock
+from typing import Callable
+
+from fastapi import Depends, HTTPException, Request, status
+
+from app.core.config import get_settings
+
+
+@dataclass
+class _WindowState:
+    timestamps: deque[float] = field(default_factory=deque)
+
+
+class AIRateLimiter:
+    """Thread-safe bounded sliding-window rate limiter for AI endpoints."""
+
+    def __init__(
+        self,
+        *,
+        max_requests: int = 30,
+        window_seconds: int = 60,
+        max_tracked_keys: int = 10_000,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self.max_tracked_keys = max_tracked_keys
+        self._clock = clock
+        self._entries: OrderedDict[str, _WindowState] = OrderedDict()
+        self._lock = Lock()
+
+    def check(self, key: str) -> int | None:
+        """Record one request for ``key``; return Retry-After seconds if limited."""
+        now = self._clock()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            state = self._entries.get(key)
+            if state is None:
+                if len(self._entries) >= self.max_tracked_keys:
+                    self._entries.popitem(last=False)
+                state = _WindowState()
+                self._entries[key] = state
+            else:
+                self._entries.move_to_end(key)
+
+            while state.timestamps and state.timestamps[0] <= cutoff:
+                state.timestamps.popleft()
+
+            if len(state.timestamps) >= self.max_requests:
+                return max(
+                    1, math.ceil(state.timestamps[0] + self.window_seconds - now)
+                )
+
+            state.timestamps.append(now)
+            return None
+
+
+@lru_cache
+def get_ai_rate_limiter() -> AIRateLimiter:
+    s = get_settings()
+    return AIRateLimiter(
+        max_requests=s.ai_rate_limit_max_requests,
+        window_seconds=s.ai_rate_limit_window_seconds,
+    )
+
+
+def enforce_ai_rate_limit(
+    request: Request,
+    limiter: AIRateLimiter = Depends(get_ai_rate_limiter),
+) -> None:
+    """FastAPI dependency enforcing rate limits on every AI endpoint."""
+    ip = request.client.host if request.client else "unknown"
+    auth = request.headers.get("authorization", "")
+    key = f"ai:auth:{hash(auth)}" if auth else f"ai:ip:{ip}"
+    retry_after = limiter.check(key)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="AI rate limit exceeded",
+            headers={"Retry-After": str(retry_after)},
+        )

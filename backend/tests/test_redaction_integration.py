@@ -22,6 +22,7 @@ from services.llm.redaction import (
     redaction_scope,
 )
 from services.llm.redaction.normalize import lookup_key
+from services.llm.redaction.store import _open
 from sqlalchemy import create_engine, delete, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -116,7 +117,9 @@ def test_mapping_is_stored_and_reused_across_turns_and_filters(sessions) -> None
         ("conversation", "phone", "[هاتف_1]"),
     ]
     by_placeholder = {r.placeholder: r for r in stored}
-    assert by_placeholder["[شخص_1]"].original_value == NAME
+    assert by_placeholder["[شخص_1]"].original_value != NAME
+    assert NAME not in by_placeholder["[شخص_1]"].original_value
+    assert _open(by_placeholder["[شخص_1]"].original_value) == NAME
     assert by_placeholder["[شخص_1]"].lookup_key == lookup_key(EntityType.PERSON, NAME)
     assert all(r.lookup_key != r.original_value for r in stored)
 

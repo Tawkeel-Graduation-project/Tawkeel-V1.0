@@ -29,12 +29,14 @@ import {
   type SentRequest,
 } from "@/lib/intake/api";
 import { toRequestStatus, type RequestStatus } from "@/lib/requests/status";
+import { noticeConsentRequired } from "@/lib/legal/api";
 
 export type LawyerErrorCode =
   | "unauthorized"
   | "no_profile"
   | "not_found"
   | "already_answered"
+  | "consent_required"
   | "network"
   | "unknown";
 
@@ -49,6 +51,7 @@ export const lawyerErrorCopy: Record<LawyerErrorCode, string> = {
   no_profile: "لا يوجد ملف محامٍ مرتبط بحسابك بعد، لذلك لا يمكن عرض الطلبات.",
   not_found: "لم يتم العثور على هذا الطلب، أو أنه ليس موجهاً إليك.",
   already_answered: "تم الرد على هذا الطلب بالفعل، أو لم يعد متاحاً. حدّث الصفحة لرؤية حالته الآن.",
+  consent_required: "يجب الموافقة على الشروط المحدّثة أولاً. بعد الموافقة، أعد المحاولة.",
   network: "تعذّر الاتصال بالخادم. تحقّق من اتصالك بالإنترنت ثم أعد المحاولة.",
   unknown: "حدث خطأ غير متوقع. يرجى المحاولة مرة أخرى.",
 };
@@ -179,7 +182,10 @@ async function callJson(
   } catch {
     throw new LawyerApiError("network");
   }
-  if (!res.ok) throw new LawyerApiError(errors[res.status] ?? "unknown");
+  if (!res.ok) {
+    if (await noticeConsentRequired(res)) throw new LawyerApiError("consent_required");
+    throw new LawyerApiError(errors[res.status] ?? "unknown");
+  }
   return res.json();
 }
 

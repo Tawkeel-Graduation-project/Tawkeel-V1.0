@@ -139,7 +139,16 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "POST",
         "/auth/register",
         201,
-        sends=("email", "password", "full_name", "role"),
+        sends=(
+            "email",
+            "password",
+            "full_name",
+            "role",
+            "accept_terms",
+            "accept_privacy",
+            "terms_version",
+            "privacy_version",
+        ),
     ),
     Call(
         "auth/api.ts",
@@ -155,6 +164,28 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "/auth/me",
         200,
         reads=("id", "email", "full_name", "role"),
+    ),
+    # --- legal texts and consents (lib/legal/api.ts, SCRUM-559) -------------
+    Call(
+        "legal/api.ts",
+        "GET",
+        "/auth/me",
+        200,
+        reads=("consent_required",),
+    ),
+    Call(
+        "legal/api.ts",
+        "GET",
+        "/legal/{doc}",
+        200,
+        reads=("doc", "version", "text"),
+    ),
+    Call(
+        "legal/api.ts",
+        "POST",
+        "/me/consents",
+        201,
+        sends=("type", "version"),
     ),
     # --- legal assistant (lib/chat/api.ts) ----------------------------------
     Call(
@@ -210,7 +241,7 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "POST",
         "/client/intakes/{intake_id}/approve",
         200,
-        sends=("confirmed", "fields"),
+        sends=("confirmed", "fields", "share_summary_version"),
         reads=_INTAKE_READS,
     ),
     Call(
@@ -235,7 +266,7 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "POST",
         "/client/intakes/{intake_id}/send",
         201,
-        sends=("lawyer_id",),
+        sends=("lawyer_id", "share_summary_version"),
     ),
     Call(
         "intake/api.ts",
@@ -407,6 +438,19 @@ def test_backend_accepts_body_fields_frontend_sends(call: Call) -> None:
     assert not missing, f"{call.source} sends {missing} to {_call_id(call)}"
 
 
+@pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.sends], ids=_call_id)
+def test_frontend_sends_every_required_body_field(call: Call) -> None:
+    """A field the backend requires but the frontend never sends is a 422 on
+    every call (SCRUM-559: sign-up broke when register gained the consents)."""
+    schema = _json_schema(_operation(call)["requestBody"])
+    assert schema is not None
+    required = {f for v in _variants(schema) for f in v.get("required", [])}
+    missing = sorted(required - set(call.sends))
+    assert not missing, (
+        f"{call.source} never sends required {missing} to {_call_id(call)}"
+    )
+
+
 @pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.query], ids=_call_id)
 def test_backend_accepts_query_params_frontend_sends(call: Call) -> None:
     accepted = {
@@ -432,7 +476,7 @@ def test_response_has_fields_frontend_reads(call: Call) -> None:
 # A string or template literal starting with an API path, optionally after
 # ${API_URL}; the path ends at the closing quote or the query string.
 _PATH_LITERAL = re.compile(
-    r"[`\"](?:\$\{API_URL\})?(/(?:auth|client|lawyer|audit|retrieval)/[^`\"?\s]*)"
+    r"[`\"](?:\$\{API_URL\})?(/(?:auth|client|lawyer|audit|retrieval|legal|me)/[^`\"?\s]*)"
 )
 
 

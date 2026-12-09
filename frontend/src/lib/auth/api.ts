@@ -4,12 +4,17 @@
  * When NEXT_PUBLIC_API_URL is set, requests go to the FastAPI backend
  * (backend/app/auth):
  *
- *   POST {API}/auth/register  { email, password, full_name, role }
- *     201 -> user (no token)   409 -> email already registered
+ *   POST {API}/auth/register  { email, password, full_name, role,
+ *                              accept_terms: true, accept_privacy: true,
+ *                              terms_version, privacy_version }
+ *     201 -> user (no token)   409 -> email already registered, or
+ *     { detail: { code: "stale_version" } } when the terms or privacy notice
+ *     changed after the form loaded them (SCRUM-558/559)
  *   POST {API}/auth/login     { email, password }
  *     200 -> { access_token, token_type, expires_in }
  *     401 -> wrong email or password   422 -> not an email   429 -> too many tries
  *   GET  {API}/auth/me        (Bearer token) -> { id, email, full_name, role }
+ *     (and consent_required, read by lib/legal/api.ts)
  *
  * Registering signs the user in right after. The backend signs in by email
  * only, so a phone number is refused there (the mock accepts both).
@@ -18,6 +23,7 @@
  * NEXT_PUBLIC_API_URL a browser-only mock answers instead, so the screens can
  * be demoed before the backend exists. The mock is NOT secure.
  */
+import { errorCode } from "@/lib/legal/api";
 import type { Role, SessionUser } from "./types";
 
 export interface Session {
@@ -33,6 +39,9 @@ export interface RegisterInput {
   phone?: string;
   password: string;
   role: Role;
+  /** The versions of the texts the user was shown and accepted (GET /legal/…). */
+  termsVersion: string;
+  privacyVersion: string;
 }
 
 export interface LoginInput {
@@ -46,6 +55,7 @@ export type AuthErrorCode =
   | "invalid_email"
   | "phone_not_supported"
   | "rate_limited"
+  | "stale_version"
   | "network"
   | "unknown";
 
@@ -92,7 +102,10 @@ async function request(
   } catch {
     throw new AuthError("network");
   }
-  if (!res.ok) throw new AuthError(errors[res.status] ?? "unknown");
+  if (!res.ok) {
+    if ((await errorCode(res)) === "stale_version") throw new AuthError("stale_version");
+    throw new AuthError(errors[res.status] ?? "unknown");
+  }
   return res.json();
 }
 
@@ -138,6 +151,11 @@ const real = {
           password: input.password,
           full_name: input.name,
           role: input.role,
+          // Two separate, explicit consents (the form checks both boxes).
+          accept_terms: true,
+          accept_privacy: true,
+          terms_version: input.termsVersion,
+          privacy_version: input.privacyVersion,
         }),
       },
       // 422: the backend refused the address (strict email rules: no "_"

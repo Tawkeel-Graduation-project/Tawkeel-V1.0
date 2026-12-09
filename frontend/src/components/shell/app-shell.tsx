@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { LogOut, Menu, X } from "lucide-react";
 import { Badge, Button } from "@/components/ui";
+import { ConsentGate } from "@/components/legal/consent-gate";
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/lib/auth/auth-context";
 import { roleLabel, type Role } from "@/lib/auth/types";
@@ -64,7 +65,7 @@ function ShellFrame({ role, children }: { role: Role; children: React.ReactNode 
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar role={role} onOpenMenu={() => setDrawerOpen(true)} />
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 lg:py-8">
-          {children}
+          <ConsentGate>{children}</ConsentGate>
         </main>
       </div>
     </div>

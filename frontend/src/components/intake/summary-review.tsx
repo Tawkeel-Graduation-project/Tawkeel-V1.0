@@ -245,8 +245,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
             <fieldset className="space-y-2 sm:col-span-2">
               <legend className="text-sm font-medium">الأوقات المناسبة لك كل أسبوع (اختياري)</legend>
               <p className="text-xs text-muted">
-                اختر الأيام والساعات التي تناسبك لمقابلة المحامي، بتوقيت القاهرة. تساعدنا في ترشيح محامٍ متاح في
-                وقتك.
+                اختر الأيام والساعات التي تناسبك لمقابلة المحامي، بتوقيت القاهرة. يراها المحامي مع ملخص طلبك.
               </p>
               <WeeklySlotsEditor
                 value={draftTimes}

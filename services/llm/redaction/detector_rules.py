@@ -21,10 +21,10 @@ _NATIONAL_ID_RE = re.compile(
     r"(?!\d)"
 )
 
-# Egyptian mobile numbers: domestic 01[0125]xxxxxxxx or explicit +20/0020 prefix.
+# Egyptian mobile numbers: 010/011/012/015 + 8 digits, optional +20 / 0020 / 20.
 _PHONE_RE = re.compile(
     r"(?<!\d)"
-    r"(?:(?:\+|00)20[\s-]?0?1[0125](?:[\s-]?\d){8}|01[0125](?:[\s-]?\d){8})"
+    r"(?:(?:\+|00)?20[\s-]?)?0?1[0125](?:[\s-]?\d){8}"
     r"(?!\d)"
 )
 
@@ -47,14 +47,14 @@ _HONORIFIC_PERSON_RE = re.compile(
     r"(?<!\w)"
     r"(?:السيد|السيدة|الأستاذ|الأستاذة|أ\.|Mr\.?|Mrs\.?|Ms\.?|Dr\.?)"
     r"(?:\s*/\s*|\s*:\s*|\s+)"
-    r"(?P<name>[A-Za-z\u0621-\u064A]{2,}(?:\s+[A-Za-z\u0621-\u064A]{2,}){1,3})"
+    r"(?P<name>[A-Za-z\u0621-\u064A]{2,}(?:\s+[A-Za-z\u0621-\u064A]{2,}){0,3})"
 )
 
 _ROLE_PERSON_RE = re.compile(
     r"(?<!\w)"
     r"(?:اسم\s+الموكل|الموكل|المدعي|المدعى\s+عليه|المتهم|الشاهد|المحامي)"
     r"(?:\s*/\s*|\s*:\s*|\s+)"
-    r"(?P<name>[A-Za-z\u0621-\u064A]{2,}(?:\s+[A-Za-z\u0621-\u064A]{2,}){1,3})"
+    r"(?P<name>[A-Za-z\u0621-\u064A]{2,}(?:\s+[A-Za-z\u0621-\u064A]{2,}){0,3})"
 )
 
 _NON_NAME_WORDS: frozenset[str] = frozenset(
@@ -97,19 +97,40 @@ _NON_NAME_WORDS: frozenset[str] = frozenset(
         "لا",
         "هل",
         "ما",
+        "يقدم",
+        "رفع",
+        "قدم",
+        "حضر",
+        "قال",
+        "ذكر",
+        "طالب",
+        "يدعي",
+        "أنكر",
+        "اعترف",
+        "بموجب",
+        "بحسب",
+        "وفقا",
+        "وفقاً",
+        "أمام",
+        "لدى",
+        "يمثل",
+        "أقام",
+        "وقع",
+        "استلم",
+        "دفع",
     }
 )
 
 
 def _trim_person_name(raw_name: str, base_start: int) -> tuple[int, int, str] | None:
-    """Stop name capture at non-name Arabic stopwords; require >= 2 name words."""
+    """Stop name capture at non-name Arabic stopwords; allow 1+ word after prefix."""
     words = list(re.finditer(r"[A-Za-z\u0621-\u064A]{2,}", raw_name))
     kept: list[re.Match[str]] = []
     for w in words:
         if w.group(0) in _NON_NAME_WORDS:
             break
         kept.append(w)
-    if len(kept) < 2:
+    if not kept:
         return None
     rel_start = kept[0].start()
     rel_end = kept[-1].end()
@@ -139,7 +160,7 @@ class RuleBasedDetector:
 
         for m in _PHONE_RE.finditer(norm):
             digits = re.sub(r"\D", "", m.group(0))
-            if len(digits) in (11, 12, 13, 14, 15):
+            if len(digits) in (10, 11, 12, 13, 14, 15):
                 spans.append(
                     Span(
                         entity_type=EntityType.PHONE,

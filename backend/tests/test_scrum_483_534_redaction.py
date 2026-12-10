@@ -148,6 +148,29 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
         for s in village_spans
     )
 
+    # Phone numbers without +/00 or leading 0 must still be detected as PHONE.
+    for phone in (
+        "201012345678",
+        "1012345678",
+        "0020-010-1234-5678",
+        "+20 10 1234 5678",
+        "01012345678",
+    ):
+        found = detector.detect(f"رقمي {phone}")
+        assert any(
+            s.entity_type is EntityType.PHONE and s.text == phone for s in found
+        ), phone
+
+    # National IDs starting with 2 must remain NATIONAL_ID, not PHONE.
+    nid_spans = detector.detect("الرقم القومي 29901011234567")
+    assert [s.entity_type for s in nid_spans] == [EntityType.NATIONAL_ID]
+
+    # Single-word names preceded by a role or honorific must be redacted.
+    role_spans = detector.detect("المتهم أحمد يعمل في شركة")
+    assert [(s.entity_type, s.text) for s in role_spans] == [
+        (EntityType.PERSON, "أحمد")
+    ]
+
 
 def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:
     audited: list[list[str]] = []
@@ -362,8 +385,73 @@ def test_open_value_reads_legacy_v1_and_reuses_legacy_placeholder(
     store = InMemoryPlaceholderStore()
     scope_id = uuid.uuid4()
     with redaction_scope("conversation", scope_id) as scope:
-        store.get_or_create(scope, EntityType.PHONE, "01012345678", "legacy-sha256")
+        legacy_row = store.get_or_create(
+            scope, EntityType.PHONE, "01012345678", "legacy-sha256"
+        )
+        reused_row = store.get_or_create(
+            scope, EntityType.PHONE, "٠١٠١٢٣٤٥٦٧٨", "new-hmac-key"
+        )
+        assert reused_row == legacy_row
         flt = build_default_outbound_filter(store=store)
         call = flt.prepare([LLMMessage.user("اتصل بي على 01012345678")])
     assert call.messages[0].content == "اتصل بي على [هاتف_1]"
     assert len(store.load(RedactionScope("conversation", scope_id))) == 1
+
+
+def test_allow_unredacted_skips_filter_when_redaction_keys_unset(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    import app.main as app_main
+    from app.core.config import Settings, get_settings
+
+    monkeypatch.delenv("REDACTION_ENCRYPTION_KEY", raising=False)
+    monkeypatch.delenv("REDACTION_HMAC_KEY", raising=False)
+    get_settings.cache_clear()
+
+    orig_settings = app_main.settings
+    orig_filter = outbound.get_outbound_filter()
+    fake_settings = Settings(
+        _env_file=None,
+        database_url="postgresql://test_user:test_password@localhost/test_database",
+        jwt_secret_key="abcdefgh" * 4,
+        verification_encryption_key="test_verification_encryption_key_at_least_32_chars_sep",
+        llm_provider="openai",
+        openai_api_key="sk-test-secret-key",
+        openai_model="gpt-4o-mini",
+        llm_allow_unredacted=True,
+        llm_prices={"gpt-4o-mini": {"input_per_1m_usd": 1, "output_per_1m_usd": 2}},
+        llm_monthly_budget_usd=5,
+        model_warmup=False,
+    )
+    app_main.settings = fake_settings
+    outbound.register_outbound_filter(
+        build_default_outbound_filter(store=InMemoryPlaceholderStore())
+    )
+    try:
+        with TestClient(app_main.app) as client:
+            assert client.get("/health").status_code == 200
+        assert outbound.get_outbound_filter() is None
+
+        provider = OpenAIProvider(
+            model_name="gpt-4o-mini",
+            api_key="sk-test-secret-key",
+            allow_unredacted=True,
+        )
+        resp_json = {
+            "id": "chatcmpl-unredacted",
+            "model": "gpt-4o-mini",
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6},
+        }
+        with patch(
+            "urllib.request.urlopen",
+            return_value=_FakeHttpResponse(json.dumps(resp_json).encode("utf-8")),
+        ):
+            res = provider.generate(
+                [LLMMessage(role=MessageRole.USER, content="هاتفي 01012345678")]
+            )
+        assert res.content == "ok"
+    finally:
+        app_main.settings = orig_settings
+        outbound.register_outbound_filter(orig_filter)
+        get_settings.cache_clear()

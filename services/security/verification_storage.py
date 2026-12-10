@@ -7,7 +7,7 @@ import hmac
 import os
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -65,6 +65,20 @@ def _derive_aes_key(secret: str | None = None) -> bytes:
         salt=None,
         info=_HKDF_INFO,
     ).derive(raw.encode("utf-8"))
+
+
+def require_verification_key(settings: Any) -> None:
+    """Validate that VERIFICATION_ENCRYPTION_KEY is set and valid at startup."""
+    raw = ""
+    val = getattr(settings, "verification_encryption_key", None)
+    if val is not None and hasattr(val, "get_secret_value"):
+        raw = val.get_secret_value().strip()
+    if not raw:
+        raw = os.environ.get("VERIFICATION_ENCRYPTION_KEY", "").strip()
+    if len(raw) < 32 or raw.startswith("replace_with"):
+        raise VerificationStorageError(
+            "VERIFICATION_ENCRYPTION_KEY must be configured with at least 32 characters"
+        )
 
 
 def validate_verification_document(data: bytes) -> None:

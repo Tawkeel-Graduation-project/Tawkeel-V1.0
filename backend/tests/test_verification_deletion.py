@@ -236,3 +236,28 @@ def test_open_bytes_reads_legacy_twkdoc1_format(monkeypatch) -> None:
         assert open_bytes(_make_legacy_blob(payload, jwt_secret)) == payload
     finally:
         get_settings.cache_clear()
+
+
+def test_app_refuses_to_start_without_verification_key(monkeypatch) -> None:
+    import app.main as app_main
+    from app.core.config import Settings, get_settings
+
+    monkeypatch.delenv("VERIFICATION_ENCRYPTION_KEY", raising=False)
+    get_settings.cache_clear()
+    orig_settings = app_main.settings
+    app_main.settings = Settings(
+        _env_file=None,
+        database_url="postgresql://test_user:test_password@localhost/test_database",
+        jwt_secret_key="abcdefgh" * 4,
+        llm_provider="mock",
+        model_warmup=False,
+    )
+    try:
+        with pytest.raises(
+            VerificationStorageError, match="VERIFICATION_ENCRYPTION_KEY"
+        ):
+            with TestClient(app):
+                pass
+    finally:
+        app_main.settings = orig_settings
+        get_settings.cache_clear()

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
 import uuid
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import jwt
@@ -215,6 +217,9 @@ def test_role_isolation_across_admin_client_lawyer_endpoints() -> None:
 
 
 def test_secret_scanner_passes_on_repository() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    if not (repo_root / ".git").exists() or shutil.which("git") is None:
+        pytest.skip("No git repository present")
     from scripts.check_secrets import scan_repository
 
     assert scan_repository() == []

@@ -17,6 +17,7 @@ from services.llm.redaction.outbound_filter import (
     build_default_outbound_filter,
 )
 from services.llm.usage import configure_meter, get_meter
+from services.security.verification_storage import require_verification_key
 
 from app.account.router import router as account_router
 from app.admin.router import router as admin_router
@@ -39,14 +40,19 @@ settings = get_settings()
 configure_logging(settings.log_level)
 # Register the outbound PII redaction filter at startup before lifespan checks
 # LLM config so provider=openai starts cleanly and never sends raw text (SCRUM-483).
-register_outbound_filter(build_default_outbound_filter())
+if not settings.llm_allow_unredacted:
+    register_outbound_filter(build_default_outbound_filter())
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    # Fail now, not at the first question: a missing OPENAI_API_KEY or no
-    # redaction filter for an online provider is a configuration error, and
-    # so is an online model without a price or a monthly budget (SCRUM-484).
+    # Fail now, not at the first upload or AI call: verification storage and
+    # online-provider redaction / pricing secrets must be present at boot.
+    require_verification_key(settings)
+    if settings.llm_allow_unredacted and isinstance(
+        get_outbound_filter(), AuditingOutboundFilter
+    ):
+        register_outbound_filter(None)
     if (
         settings.llm_provider == "openai"
         and not settings.llm_allow_unredacted

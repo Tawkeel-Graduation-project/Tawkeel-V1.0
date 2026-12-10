@@ -149,7 +149,9 @@ def test_get_or_create_is_idempotent(sessions) -> None:
     key = lookup_key(EntityType.PERSON, NAME)
     one = store.get_or_create(scope, EntityType.PERSON, NAME, key)
     two = store.get_or_create(scope, EntityType.PERSON, "  احمد  محمود ", key)
-    assert one == two and one.placeholder == "[شخص_1]" and two.value == NAME
+    reused = store.get_or_create(scope, EntityType.PERSON, "  أحمد  محمود ", "old-key")
+    assert one == two == reused
+    assert one.placeholder == "[شخص_1]" and two.value == NAME
     assert len(store.load(scope)) == 1
 
 

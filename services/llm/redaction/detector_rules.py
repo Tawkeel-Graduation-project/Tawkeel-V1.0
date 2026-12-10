@@ -52,7 +52,8 @@ _HONORIFIC_PERSON_RE = re.compile(
 
 _ROLE_PERSON_RE = re.compile(
     r"(?<!\w)"
-    r"(?:اسم\s+الموكل|الموكل|المدعى\s+عليه|المدعي\s+عليه|المدعي|المتهم|الشاهد|المحامي)"
+    r"(?:اسم\s+الموكل|الموكل|المدعى\s+عليه|المدعي\s+عليه"
+    r"|المدعي\s+بالحق\s+المدني|المدعي|المتهم|الشاهد|المحامي)"
     r"(?:\s*/\s*|\s*:\s*|\s+)"
     r"(?P<name>[A-Za-z\u0621-\u064A]{2,}(?:\s+[A-Za-z\u0621-\u064A]{2,}){0,3})"
 )
@@ -120,13 +121,79 @@ _NON_NAME_WORDS: frozenset[str] = frozenset(
         "دفع",
         "عليه",
         "عليها",
+        "شركة",
+        "شركه",
+        "مؤسسة",
+        "مؤسسه",
+        "هيئة",
+        "هيئه",
+        "بنك",
+        "جهة",
+        "جهه",
+        "وزارة",
+        "وزاره",
+        "محكمة",
+        "محكمه",
+        "نيابة",
+        "نيابه",
+        "مكتب",
+        "نقابة",
+        "جمعية",
+        "دعوى",
+        "قضية",
+        "قضيه",
+        "جنحة",
+        "جناية",
+        "هرب",
+        "أحال",
+        "احال",
+        "رفض",
+        "يطلب",
+        "يطالب",
+        "ادعى",
+        "تقدم",
+        "استأنف",
+        "استانف",
+        "طعن",
+        "تنازل",
+        "تصالح",
+        "سدد",
+        "امتنع",
+        "تخلف",
+        "تغيب",
+        "غاب",
+        "شهد",
+        "يشهد",
+        "حلف",
+        "خالف",
+        "ارتكب",
+        "بالحق",
+        "هو",
+        "هي",
+        "هم",
+        "هذا",
+        "هذه",
+        "ذلك",
+        "تلك",
+        "كان",
+        "كانت",
     }
 )
 
 
-def _trim_person_name(raw_name: str, base_start: int) -> tuple[int, int, str] | None:
-    """Stop name capture at non-name Arabic stopwords; allow 1+ word after prefix."""
+def _trim_person_name(
+    raw_name: str, base_start: int, *, after_role: bool = False
+) -> tuple[int, int, str] | None:
+    """Stop name capture at non-name Arabic stopwords; allow 1+ word after prefix.
+
+    After a legal role (e.g. المدعي / المتهم / المحامي / الشاهد), reject captures
+    whose first word starts with «ال» (such as العام / الأول / الوحيد).
+    """
     words = list(re.finditer(r"[A-Za-z\u0621-\u064A]{2,}", raw_name))
+    if not words:
+        return None
+    if after_role and words[0].group(0).startswith("ال"):
+        return None
     kept: list[re.Match[str]] = []
     for w in words:
         if w.group(0) in _NON_NAME_WORDS:
@@ -195,9 +262,14 @@ class RuleBasedDetector:
                     )
                 )
 
-        for pattern in (_HONORIFIC_PERSON_RE, _ROLE_PERSON_RE):
+        for pattern, after_role in (
+            (_HONORIFIC_PERSON_RE, False),
+            (_ROLE_PERSON_RE, True),
+        ):
             for m in pattern.finditer(text):
-                trimmed = _trim_person_name(m.group("name"), m.start("name"))
+                trimmed = _trim_person_name(
+                    m.group("name"), m.start("name"), after_role=after_role
+                )
                 if trimmed is not None:
                     start, end, val = trimmed
                     spans.append(

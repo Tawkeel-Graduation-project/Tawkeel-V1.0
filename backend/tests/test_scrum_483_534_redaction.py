@@ -177,6 +177,22 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
     ]
     def_spans = detector.detect("المدعي عليه كريم حضر الجلسة")
     assert [(s.entity_type, s.text) for s in def_spans] == [(EntityType.PERSON, "كريم")]
+    surname_spans = detector.detect("الموكل أحمد السيد حضر الجلسة")
+    assert [(s.entity_type, s.text) for s in surname_spans] == [
+        (EntityType.PERSON, "أحمد السيد")
+    ]
+
+    # Ordinary legal phrases after a role (adjectives with «ال», entities, verbs)
+    # must not be misclassified as person names.
+    for legal_phrase in (
+        "رفع المدعي العام دعوى ضد الشركة",
+        "المتهم الأول اعترف بالجريمة",
+        "المحامي العام أحال القضية",
+        "الشاهد الوحيد في القضية",
+        "المدعى عليه شركة الأمل للتجارة",
+        "المتهم هرب",
+    ):
+        assert detector.detect(legal_phrase) == [], legal_phrase
 
 
 def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:

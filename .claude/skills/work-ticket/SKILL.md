@@ -38,8 +38,8 @@ Always run code review and a security review on the diff before opening the PR.
 |---|---|
 | Frontend, agents (intake, RAG answers, matching), product and business points | Noura Shousha / `nrshousha` |
 | Security, AI safety, redaction review | Mostafa Elgamal / `MostafaElgamal78` (use his newer Jira account) |
-| Backend, database, deployment | Mahmoud Elgendy / `mahmoud375` and Manal Anwer / `moonal2005` |
-| OCR and documents | Esraa Alaa El-Din / `basicesraa` and Manal Anwer / `moonal2005` |
+| Backend, database, deployment | Mahmoud Elgendy / `mahmoud375` and Manal Anwer / `the-ever-shining-Manal` |
+| OCR and documents | Esraa Alaa El-Din / `basicesraa` and Manal Anwer / `the-ever-shining-Manal` |
 
 **Business and product points go to Noura, never into code.** Technical questions about a layer go to that layer's owner. If something fits no row, ask the developer instead of guessing.
 

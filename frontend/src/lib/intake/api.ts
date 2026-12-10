@@ -18,16 +18,20 @@
  *     200 -> Intake (edited fields saved; null or "" means "not provided")
  *     409 -> intake not complete yet, or already approved
  *     422 -> unknown field, invalid niche/urgency key, or value too long
- *   POST  {API}/client/intakes/{id}/approve   { confirmed: true, fields: {...} }
+ *   POST  {API}/client/intakes/{id}/approve
+ *         { confirmed: true, fields: {...}, share_summary_version }
  *     200 -> Intake (approved_at set; nothing may reach a lawyer before this)
  *     409 -> already approved, or `fields` differs from the saved summary
- *            (the client must approve exactly what is stored)
+ *            (the client must approve exactly what is stored), or
+ *            { detail: { code: "stale_version" } }: the share-summary consent
+ *            text changed (SCRUM-558/559)
  *
  * Choosing a lawyer and sending (SCRUM-345 screen; endpoints SCRUM-344/346):
  *
  *   GET  {API}/client/lawyers
  *     200 -> Lawyer[] (verified lawyers only)
- *   POST {API}/client/intakes/{id}/send   { lawyer_id }
+ *   POST {API}/client/intakes/{id}/send   { lawyer_id, share_summary_version }
+ *     (each send is its own consent to share; stale text -> 409 stale_version)
  *     201 -> SentRequest (status "sent"; the server copies the APPROVED
  *            summary itself, the browser never sends the summary)
  *     409 -> summary not approved yet; or the latest request is still
@@ -53,6 +57,7 @@
  * Without NEXT_PUBLIC_API_URL a browser-only mock answers instead (demo only).
  */
 import type { ChatMessage, Citation } from "@/lib/chat/types";
+import { errorCode, noticeConsentRequired } from "@/lib/legal/api";
 import {
   ALL_FIELDS,
   NICHE_LABELS,
@@ -220,6 +225,8 @@ export type IntakeErrorCode =
   | "forbidden"
   | "not_found"
   | "conflict"
+  | "stale_consent"
+  | "consent_required"
   | "network"
   | "unknown";
 
@@ -276,13 +283,15 @@ export function updateIntakeSummary(
 /**
  * Approve the summary exactly as the client sees it. `fields` is sent so the
  * backend can refuse (409) if the stored summary changed in the meantime.
+ * `shareSummaryVersion` is the share-summary consent text the client accepted.
  */
 export function approveIntakeSummary(
   id: string,
   fields: IntakeSummaryValues,
+  shareSummaryVersion: string,
   token: string | null,
 ): Promise<Intake> {
-  return API_URL ? real.approve(id, fields, token) : mock.approve(id, fields);
+  return API_URL ? real.approve(id, fields, shareSummaryVersion, token) : mock.approve(id, fields);
 }
 
 /** Verified lawyers the client can choose from (January: the seeded list). */
@@ -294,8 +303,13 @@ export function listLawyers(token: string | null): Promise<Lawyer[]> {
  * Send the approved summary to one lawyer. Only the ids are sent: the server
  * attaches the summary the client approved, so nothing unapproved can leak.
  */
-export function sendIntakeToLawyer(id: string, lawyerId: string, token: string | null): Promise<Intake> {
-  return API_URL ? real.send(id, lawyerId, token) : mock.send(id, lawyerId);
+export function sendIntakeToLawyer(
+  id: string,
+  lawyerId: string,
+  shareSummaryVersion: string,
+  token: string | null,
+): Promise<Intake> {
+  return API_URL ? real.send(id, lawyerId, shareSummaryVersion, token) : mock.send(id, lawyerId);
 }
 
 /** Lawyers who already declined this intake: they are not offered again. */
@@ -515,7 +529,11 @@ async function callJson(
   } catch {
     throw new IntakeError("network");
   }
-  if (!res.ok) throw new IntakeError(errors[res.status] ?? "unknown");
+  if (!res.ok) {
+    if (await noticeConsentRequired(res)) throw new IntakeError("consent_required");
+    if ((await errorCode(res)) === "stale_version") throw new IntakeError("stale_consent");
+    throw new IntakeError(errors[res.status] ?? "unknown");
+  }
   return res.json();
 }
 
@@ -543,11 +561,14 @@ const real = {
       summaryStatusErrors,
     );
   },
-  approve(id: string, fields: IntakeSummaryValues, token: string | null) {
+  approve(id: string, fields: IntakeSummaryValues, shareSummaryVersion: string, token: string | null) {
     return call(
       `/client/intakes/${encodeURIComponent(id)}/approve`,
       token,
-      { method: "POST", body: JSON.stringify({ confirmed: true, fields }) },
+      {
+        method: "POST",
+        body: JSON.stringify({ confirmed: true, fields, share_summary_version: shareSummaryVersion }),
+      },
       summaryStatusErrors,
     );
   },
@@ -555,11 +576,14 @@ const real = {
     const data = (await callJson("/client/lawyers", token)) as LawyerResponse[];
     return data.map(fromLawyer);
   },
-  async send(id: string, lawyerId: string, token: string | null) {
+  async send(id: string, lawyerId: string, shareSummaryVersion: string, token: string | null) {
     await callJson(
       `/client/intakes/${encodeURIComponent(id)}/send`,
       token,
-      { method: "POST", body: JSON.stringify({ lawyer_id: lawyerId }) },
+      {
+        method: "POST",
+        body: JSON.stringify({ lawyer_id: lawyerId, share_summary_version: shareSummaryVersion }),
+      },
       sendStatusErrors,
     );
     // Re-read the intake so the page shows the request exactly as stored.

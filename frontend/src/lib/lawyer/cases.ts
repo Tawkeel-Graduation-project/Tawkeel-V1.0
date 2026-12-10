@@ -21,6 +21,7 @@ import {
   fromSnapshot,
   type ApprovedSummary,
 } from "@/lib/lawyer/api";
+import { noticeConsentRequired } from "@/lib/legal/api";
 
 /** Longest notes the page lets a lawyer save. */
 export const CASE_NOTES_MAX_LENGTH = 10000;
@@ -126,6 +127,7 @@ async function call(
     throw new LawyerApiError("network");
   }
   if (!res.ok) {
+    if (await noticeConsentRequired(res)) throw new LawyerApiError("consent_required");
     const codes: Record<number, LawyerApiError["code"]> = {
       401: "unauthorized",
       403: "not_found",

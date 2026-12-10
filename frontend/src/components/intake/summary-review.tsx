@@ -29,6 +29,7 @@ import {
   type IntakeFieldKey,
 } from "@/lib/intake/fields";
 import { Alert, Badge, Button, Card, CardBody, CardHeader, TextArea, TextField } from "@/components/ui";
+import { LegalTextDetails, useLegalText } from "@/components/legal/legal-text";
 import { cn } from "@/lib/cn";
 
 interface SummaryReviewProps {
@@ -74,6 +75,8 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
   const [busy, setBusy] = useState<"save" | "approve" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const confirmId = useId();
+  // SCRUM-559: the second consent (C13), to share the summary with a lawyer.
+  const shareText = useLegalText("share_summary", !approved);
 
   const changed = REVIEW_KEYS.filter((k) => normalizeSummaryValue(draft[k]) !== saved[k]);
   const tooLong = REVIEW_KEYS.filter((k) => (draft[k] ?? "").trim().length > reviewMaxLength(k));
@@ -86,7 +89,10 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
   async function handleFailure(err: unknown) {
     const code = err instanceof IntakeError ? err.code : "unknown";
     setError(intakeErrorCopy[code]);
-    if (code === "conflict") {
+    if (code === "stale_consent") {
+      setConfirmed(false);
+      void shareText.reload();
+    } else if (code === "conflict") {
       // Someone (or another tab) changed it: show the latest saved version.
       try {
         onChange(await getIntake(intake.id, token));
@@ -122,10 +128,11 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
   }
 
   async function approve() {
+    if (shareText.state.status !== "success") return;
     setBusy("approve");
     setError(null);
     try {
-      onChange(await approveIntakeSummary(intake.id, saved, token));
+      onChange(await approveIntakeSummary(intake.id, saved, shareText.state.text.version, token));
     } catch (err) {
       await handleFailure(err);
     } finally {
@@ -133,7 +140,8 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
     }
   }
 
-  const canApprove = !approved && !editing && confirmed && busy === null;
+  const canApprove =
+    !approved && !editing && confirmed && busy === null && shareText.state.status === "success";
 
   return (
     <Card id="summary-review" className="mt-4" data-approved={approved || undefined}>
@@ -277,15 +285,29 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
                 type="checkbox"
                 checked={confirmed}
                 onChange={(e) => setConfirmed(e.target.checked)}
+                disabled={shareText.state.status !== "success"}
                 className="mt-0.5 size-4 shrink-0 accent-primary"
               />
               <span>
-                راجعت الملخص، وأوافق على مشاركته مع المحامي الذي سأختاره.
+                راجعت الملخص، وأوافق على مشاركته مع المحامي الذي سأختاره، كما هو موضّح في نص الموافقة.
                 <span className="block text-xs text-muted">
                   لن يُرسل أي شيء إلى محامٍ قبل موافقتك، وتُسجَّل موافقتك.
                 </span>
               </span>
             </label>
+            <LegalTextDetails doc="share_summary" state={shareText.state} className="ms-6.5" />
+            {shareText.state.status === "error" ? (
+              <Alert tone="danger" title="تعذّر تحميل نص الموافقة">
+                لا يمكن الموافقة قبل قراءته.{" "}
+                <button
+                  type="button"
+                  className="font-semibold underline underline-offset-2"
+                  onClick={() => void shareText.reload()}
+                >
+                  إعادة المحاولة
+                </button>
+              </Alert>
+            ) : null}
             <div className="flex justify-end">
               <Button
                 onClick={() => void approve()}

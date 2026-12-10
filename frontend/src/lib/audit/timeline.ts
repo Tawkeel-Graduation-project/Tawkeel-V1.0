@@ -12,6 +12,7 @@
  */
 
 import { isMockMode, mockSentRequests } from "@/lib/intake/api";
+import { noticeConsentRequired } from "@/lib/legal/api";
 
 export interface TimelineEvent {
   id: string;
@@ -95,7 +96,10 @@ async function real(target: TimelineTarget, token: string | null) {
   } catch {
     throw new TimelineError("network");
   }
-  if (!res.ok) throw new TimelineError(String(res.status));
+  if (!res.ok) {
+    await noticeConsentRequired(res);
+    throw new TimelineError(String(res.status));
+  }
   const data = (await res.json()) as TimelineResponse[];
   return data.map((e) => ({
     id: e.id,

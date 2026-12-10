@@ -13,6 +13,7 @@ import {
 } from "@/lib/intake/api";
 import { intakeErrorCopy } from "@/lib/intake/copy";
 import { ActivityTimeline } from "@/components/audit/activity-timeline";
+import { LegalTextDetails, useLegalText } from "@/components/legal/legal-text";
 import { NICHE_LABELS } from "@/lib/intake/fields";
 import {
   Alert,
@@ -72,6 +73,9 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
   const [refreshing, setRefreshing] = useState(false);
   /** After a decline: the client chose to pick another lawyer. */
   const [choosingAgain, setChoosingAgain] = useState(false);
+  // SCRUM-559: each send is its own consent to share, named for the lawyer.
+  const shareText = useLegalText("share_summary", !intake.request || choosingAgain);
+  const [agreed, setAgreed] = useState(false);
 
   const load = useCallback(async () => {
     setState({ status: "loading" });
@@ -103,18 +107,27 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
     state.status === "success" ? state.lawyers.find((l) => l.id === lawyerId)?.fullName : undefined;
   const selected = lawyers.find((l) => l.id === selectedId) ?? null;
 
+  function select(lawyerId: string) {
+    setSelectedId(lawyerId);
+    setAgreed(false); // the consent names the lawyer
+  }
+
   async function send() {
-    if (!selected) return;
+    if (!selected || !agreed || shareText.state.status !== "success") return;
     setSending(true);
     setError(null);
     try {
-      onChange(await sendIntakeToLawyer(intake.id, selected.id, token));
+      onChange(await sendIntakeToLawyer(intake.id, selected.id, shareText.state.text.version, token));
       setChoosingAgain(false);
       setSelectedId(null);
+      setAgreed(false);
     } catch (err) {
       const code = err instanceof IntakeError ? err.code : "unknown";
       setError(intakeErrorCopy[code]);
-      if (code === "conflict") {
+      if (code === "stale_consent") {
+        setAgreed(false);
+        void shareText.reload();
+      } else if (code === "conflict") {
         // Already sent (e.g. from another tab): show what is stored.
         try {
           onChange(await getIntake(intake.id, token));
@@ -251,7 +264,7 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
                 match={caseNiche !== null && lawyer.niches.includes(caseNiche)}
                 selected={lawyer.id === selectedId}
                 disabled={sending}
-                onSelect={() => setSelectedId(lawyer.id)}
+                onSelect={() => select(lawyer.id)}
               />
             ))}
           </div>
@@ -264,20 +277,51 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
         ) : null}
 
         {state.status === "success" && lawyers.length > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-            <p className="text-sm text-muted">
-              {selected
-                ? `سيُرسل ملخصك الموافق عليه إلى ${selected.fullName} فقط. إذا قبل طلبك، سيرى اسمك وبريدك الإلكتروني ليتواصل معك.`
-                : "اختر محامياً من القائمة أولاً."}
-            </p>
+          <div className="space-y-3 border-t border-border pt-4">
+            {selected ? (
+              <>
+                <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={agreed}
+                    disabled={sending || shareText.state.status !== "success"}
+                    onChange={(e) => setAgreed(e.target.checked)}
+                    className="mt-0.5 size-4 shrink-0 accent-primary"
+                  />
+                  <span>
+                    أوافق على إرسال ملخصي الموافق عليه إلى <span dir="auto">{selected.fullName}</span>.
+                    <span className="block text-xs text-muted">
+                      إذا قبل طلبك، سيرى اسمك وبريدك الإلكتروني ليتواصل معك. تُسجَّل موافقتك مع كل إرسال.
+                    </span>
+                  </span>
+                </label>
+                <LegalTextDetails doc="share_summary" state={shareText.state} className="ms-6.5" />
+                {shareText.state.status === "error" ? (
+                  <Alert tone="danger" title="تعذّر تحميل نص الموافقة">
+                    لا يمكن الإرسال قبل قراءته.{" "}
+                    <button
+                      type="button"
+                      className="font-semibold underline underline-offset-2"
+                      onClick={() => void shareText.reload()}
+                    >
+                      إعادة المحاولة
+                    </button>
+                  </Alert>
+                ) : null}
+              </>
+            ) : (
+              <p className="text-sm text-muted">اختر محامياً من القائمة أولاً.</p>
+            )}
+            <div className="flex justify-end">
             <Button
               onClick={() => void send()}
               loading={sending}
-              disabled={!selected}
+              disabled={!selected || !agreed || shareText.state.status !== "success"}
               icon={<Send aria-hidden className="size-4" />}
             >
               {selected ? `إرسال الطلب إلى ${selected.fullName}` : "إرسال الطلب"}
             </Button>
+            </div>
           </div>
         ) : null}
       </CardBody>

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Briefcase, Check, UserPlus, UserRound } from "lucide-react";
 import { Alert, Button, PasswordField, TextField } from "@/components/ui";
 import { AuthLayout } from "@/components/auth/auth-layout";
+import { LegalTextDetails, useLegalText, type LegalTextState } from "@/components/legal/legal-text";
 import { cn } from "@/lib/cn";
 import { AuthError, register } from "@/lib/auth/api";
 import { useAuth } from "@/lib/auth/auth-context";
@@ -33,6 +34,11 @@ export default function RegisterPage() {
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // SCRUM-559: the exact versions shown here are sent with the consents.
+  const terms = useLegalText("terms");
+  const privacy = useLegalText("privacy");
+  const textsReady = terms.state.status === "success" && privacy.state.status === "success";
+  const textsFailed = terms.state.status === "error" || privacy.state.status === "error";
 
   // The landing page links here with ?role=lawyer (or client) to preselect the account type.
   useEffect(() => {
@@ -67,9 +73,13 @@ export default function RegisterPage() {
       return;
     }
 
+    if (terms.state.status !== "success" || privacy.state.status !== "success") return;
+
     setSubmitting(true);
     try {
       const session = await register({
+        termsVersion: terms.state.text.version,
+        privacyVersion: privacy.state.text.version,
         role: role!,
         name: name.trim(),
         email: email.trim().toLowerCase(),
@@ -84,6 +94,13 @@ export default function RegisterPage() {
       if (code === "email_taken") {
         setErrors({ email: "هذا البريد الإلكتروني مسجّل بالفعل." });
         setFormError("يوجد حساب بهذا البريد الإلكتروني. سجّل الدخول بدلًا من ذلك.");
+      } else if (code === "stale_version") {
+        // The texts changed while the form was open: show the new ones and ask again.
+        setAcceptTerms(false);
+        setAcceptPrivacy(false);
+        void terms.reload();
+        void privacy.reload();
+        setFormError("تم تحديث شروط الاستخدام أو إشعار الخصوصية. اقرأ النص الجديد ووافق عليه مرة أخرى.");
       } else if (code === "invalid_email") {
         setErrors({ email: "البريد الإلكتروني ده مش مقبول. اكتب عنوان بريد حقيقي، زي name@gmail.com." });
         setFormError("راجع البريد الإلكتروني وحاول تاني.");
@@ -226,14 +243,29 @@ export default function RegisterPage() {
         </div>
 
         <div className="space-y-3 rounded-xl border border-border bg-surface-muted/50 p-4">
-          <Consent checked={acceptTerms} onChange={setAcceptTerms} error={errors.terms}>
+          <Consent checked={acceptTerms} onChange={setAcceptTerms} error={errors.terms} doc={terms.state}>
             قرأت <span className="font-semibold text-foreground">شروط الاستخدام</span> وأوافق عليها.
           </Consent>
-          <Consent checked={acceptPrivacy} onChange={setAcceptPrivacy} error={errors.privacy}>
+          <Consent checked={acceptPrivacy} onChange={setAcceptPrivacy} error={errors.privacy} doc={privacy.state} privacy>
             أوافق على معالجة بياناتي كما هو موضّح في{" "}
             <span className="font-semibold text-foreground">إشعار الخصوصية</span> (ما يُخزَّن، ومن يطّلع عليه، وأين
             يُعالَج).
           </Consent>
+          {textsFailed ? (
+            <Alert tone="danger" title="تعذّر تحميل الشروط">
+              لا يمكن إنشاء الحساب قبل قراءة الشروط.{" "}
+              <button
+                type="button"
+                className="font-semibold underline underline-offset-2"
+                onClick={() => {
+                  if (terms.state.status === "error") void terms.reload();
+                  if (privacy.state.status === "error") void privacy.reload();
+                }}
+              >
+                إعادة المحاولة
+              </button>
+            </Alert>
+          ) : null}
         </div>
 
         <Button
@@ -241,6 +273,7 @@ export default function RegisterPage() {
           size="lg"
           className="w-full"
           loading={submitting}
+          disabled={!textsReady}
           icon={<UserPlus aria-hidden className="size-5" />}
         >
           {submitting ? "جارٍ إنشاء الحساب…" : "إنشاء الحساب"}
@@ -254,11 +287,16 @@ function Consent({
   checked,
   onChange,
   error,
+  doc,
+  privacy = false,
   children,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   error?: string;
+  /** The text this box agrees to; the box is disabled until it has loaded. */
+  doc: LegalTextState;
+  privacy?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -268,12 +306,14 @@ function Consent({
           type="checkbox"
           checked={checked}
           onChange={(e) => onChange(e.target.checked)}
+          disabled={doc.status !== "success"}
           aria-invalid={error ? true : undefined}
           className="mt-0.5 size-4 shrink-0 accent-primary"
         />
         <span>{children}</span>
       </label>
       {error ? <p className="ms-6.5 mt-1 text-xs text-danger">{error}</p> : null}
+      <LegalTextDetails doc={privacy ? "privacy" : "terms"} state={doc} className="ms-6.5 mt-2" />
     </div>
   );
 }

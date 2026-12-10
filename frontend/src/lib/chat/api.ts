@@ -16,6 +16,7 @@
  */
 
 import type { ChatClaim, ChatErrorType, ChatMessage, ChatNotice, ChatReplyKind, Citation } from "./types";
+import { noticeConsentRequired } from "@/lib/legal/api";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
 
@@ -126,7 +127,10 @@ export async function askLegalAssistant(
     if ((err as Error)?.name === "AbortError") throw err;
     throw new ChatApiError("network");
   }
-  if (!res.ok) throw new ChatApiError(res.status === 401 ? "unauthorized" : "general");
+  if (!res.ok) {
+    await noticeConsentRequired(res);
+    throw new ChatApiError(res.status === 401 ? "unauthorized" : "general");
+  }
   const data = (await res.json()) as ChatResponse;
   return { conversationId: data.conversation_id, fields: toAssistantFields(data.reply) };
 }
@@ -164,7 +168,10 @@ export async function askLegalAssistantStream(
     if ((err as Error)?.name === "AbortError") throw err;
     throw new ChatApiError("network");
   }
-  if (!res.ok || !res.body) throw new ChatApiError(res.status === 401 ? "unauthorized" : "general");
+  if (!res.ok || !res.body) {
+    await noticeConsentRequired(res);
+    throw new ChatApiError(res.status === 401 ? "unauthorized" : "general");
+  }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

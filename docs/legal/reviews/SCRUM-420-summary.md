@@ -8,6 +8,19 @@
 - **Status:** the report was rewritten once. The first version got the starting point of the Law 14/2025 art. 167 resignation-withdrawal window wrong, and cited the art. 1 exclusions as an "issuing" article. A spot-check against Wikisource caught both, and the second report fixes them.
 - **Not lawyer-checked.** Every answer is a guess for a real labour lawyer to confirm. All Law 14/2025 text comes from Wikisource, not the Official Gazette.
 
+## Source check against the Gazette text (2026-12-10)
+
+The Gazette text was then found. The PDF reproduces Official Gazette issue 18 (تابع) of 3 May 2025 and comes from manshurat.org, which is a private legal site. Its extracted text is saved as `docs/legal/inputs/law-14-2025.txt`.
+
+- **Match the Gazette wording:** issuing art. 1 (the exclusions), and arts. 146, 149, 150, 156, 165 and 167.
+- **The exclusions are in issuing art. 1** (المادة الأولى من مواد الإصدار). The first report's citation was right after all; the "body art. 1" fix was wrong. Question 17's art. 1 part is answered.
+- **Law 14/2025 has no limitation period and no deadline whose expiry loses a right.** All 298 articles plus the issuing articles were searched for تقادم / تسقط / يسقط / سقوط / لا تسمع. The only time limits are:
+  - 3 days to challenge a suspension (art. 146);
+  - 10 days to ask for a friendly settlement (art. 149), «مع عدم الإخلال بحق التقاضي»;
+  - 10 days for the employer to decide on a resignation, and 10 days from the acceptance notice for the worker to withdraw it (art. 167).
+  Any limitation period would have to come from another law. Questions 6 and 7 stay open for that.
+- **Code:** the labour question wording now lives in `services/intake/fields.py` (`LABOR_TEMPLATE_QUESTIONS`), under SCRUM-614. It is a draft that the lawyer interview must confirm.
+
 ## Main findings
 
 1. **Fields.** The 10 fields mostly fit labour cases, but three generic questions miss what a labour lawyer asks first:

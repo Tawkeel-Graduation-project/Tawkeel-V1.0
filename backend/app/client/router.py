@@ -24,6 +24,7 @@ from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, INTAKE, bind_usage, check_budget
+from services.matching.explanation import explain
 from services.matching.rules import NOTES_AR, RANKING_RULE_AR
 from services.matching.service import match_intake
 from services.rag.answer_cache import AnswerCache
@@ -621,7 +622,8 @@ def match_client_intake_lawyers(
     """Verified lawyers for this intake, filtered and ranked by fixed rules
     (SCRUM-352): niche, then budget; rating, then the next free slot. Read from
     the approved summary only (409 before approval). Lawyers who declined this
-    intake are left out. No paid placement."""
+    intake are left out. No paid placement. Each lawyer has a fixed Arabic
+    "why suggested" line from profile data only (SCRUM-353)."""
     run = _owned_intake(db, intake_id, current_user)
     try:
         found = match_intake(db, run, now=datetime.now(UTC))
@@ -647,6 +649,7 @@ def match_client_intake_lawyers(
                 rating=match.candidate.rating,
                 within_budget=match.within_budget,
                 nearest=match.nearest,
+                explanation=explain(match, niche=found.criteria.niche),
             )
         )
     return LawyerMatchesResponse(

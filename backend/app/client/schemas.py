@@ -75,11 +75,13 @@ class MatchNoteResponse(BaseModel):
 class MatchedLawyerResponse(ClientLawyerResponse):
     """A matched lawyer (SCRUM-352). ``within_budget`` is None when the
     intake has no readable budget; ``nearest`` marks a lawyer shown only
-    because nobody fit the budget."""
+    because nobody fit the budget. ``explanation``: why this lawyer was
+    suggested, one Arabic line from profile data only (SCRUM-353)."""
 
     rating: float | None
     within_budget: bool | None
     nearest: bool
+    explanation: str
 
 
 class LawyerMatchesResponse(BaseModel):

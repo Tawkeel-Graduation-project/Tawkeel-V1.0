@@ -195,6 +195,11 @@ def test_scrum_352_owner_gets_the_ranked_list(api, db) -> None:
     assert ours[2]["rating"] is None
     assert all(item["within_budget"] is True for item in ours)
     assert all(item["nearest"] is False for item in ours)
+    # SCRUM-353: the "why suggested" line, from profile data only.
+    assert ours[0]["explanation"] == (
+        "متخصص في عمل وعمال، أتعابه 300–600 ج.م وتبدأ في حدود ميزانيتك، "
+        "خبرة 7 سنوات، تقييمه 4.9 من 5، في طنطا"
+    )
 
 
 def test_scrum_352_lawyers_who_declined_this_intake_are_left_out(api, db) -> None:

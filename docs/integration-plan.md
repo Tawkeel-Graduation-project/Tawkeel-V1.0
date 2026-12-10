@@ -60,9 +60,17 @@ approved intake, filtered and ranked by fixed rules in `services/matching/`
 Only the approved snapshot is read (409 before approval). Lawyers who already
 declined this intake are left out. The response has `ranking_rule` (Arabic,
 for the screen), `notes` (`code` + `message_ar`) and `lawyers` (the
-`GET /client/lawyers` fields plus `rating`, `within_budget`, `nearest`).
+`GET /client/lawyers` fields plus `rating`, `within_budget`, `nearest` and
+`explanation`).
 
-Tests: `test_matching_rules`, `test_matching_integration`. The screen still
+`explanation` (SCRUM-353) is one Arabic line built from a fixed template in
+`services/matching/explanation.py`, from the lawyer's profile only: niche
+label, fees ("وتبدأ في حدود ميزانيتك" or "الأقرب لميزانيتك"), years of experience,
+rating, city. A missing field is left out; no LLM and no client text. Example:
+"متخصص في عمل وعمال، أتعابه 300–600 ج.م وتبدأ في حدود ميزانيتك، خبرة 8 سنوات،
+تقييمه 4.5 من 5، في القاهرة".
+Tests: `test_matching_rules`, `test_matching_explanation`,
+`test_matching_integration`. The screen still
 uses `GET /client/lawyers`; switching it is SCRUM-611.
 
 ## 2. What deployment must configure (SCRUM-441)

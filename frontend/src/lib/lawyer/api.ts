@@ -30,6 +30,7 @@ import {
 } from "@/lib/intake/api";
 import { toRequestStatus, type RequestStatus } from "@/lib/requests/status";
 import { noticeConsentRequired } from "@/lib/legal/api";
+import type { WeeklySlot } from "@/lib/availability/slots";
 
 export type LawyerErrorCode =
   | "unauthorized"
@@ -63,6 +64,8 @@ export interface ApprovedSummary {
   overview: string | null;
   /** Sources the assistant cited in the client's chat; reference only. */
   citedArticles: CitedArticle[];
+  /** Weekly times that suit the client, Cairo time (SCRUM-379); [] if none. */
+  preferredTimes: WeeklySlot[];
   approvedAt: string | null;
 }
 
@@ -141,6 +144,8 @@ export function fromSnapshot(raw: Record<string, unknown> | null): ApprovedSumma
     if (entry?.status === "provided" && typeof entry.value === "string") fields[f] = entry;
   }
   const articles = Array.isArray(raw.cited_articles) ? raw.cited_articles : [];
+  // Snapshots from before SCRUM-378 have no structured times.
+  const times = Array.isArray(raw.preferred_times_structured) ? raw.preferred_times_structured : [];
   return {
     fields,
     overview: typeof raw.overview === "string" ? raw.overview : null,
@@ -149,6 +154,12 @@ export function fromSnapshot(raw: Record<string, unknown> | null): ApprovedSumma
       articleNumber: a.article_number ?? null,
       title: a.title ?? null,
     })),
+    preferredTimes: times
+      .filter(
+        (t): t is WeeklySlot =>
+          typeof t?.weekday === "number" && typeof t?.start === "string" && typeof t?.end === "string",
+      )
+      .map(({ weekday, start, end }) => ({ weekday, start, end })),
     approvedAt: typeof raw.approved_at === "string" ? raw.approved_at : null,
   };
 }
@@ -236,6 +247,7 @@ function mockRequest(intake: Intake, request: SentRequest): LawyerRequest {
       fields: { ...emptyFields(), ...intake.fields },
       overview: intake.caseSummary?.overview ?? null,
       citedArticles: intake.caseSummary?.citedArticles ?? [],
+      preferredTimes: intake.preferredTimesStructured ?? [],
       approvedAt: intake.approvedAt,
     },
   };

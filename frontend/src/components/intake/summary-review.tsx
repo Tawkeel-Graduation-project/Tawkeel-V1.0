@@ -29,6 +29,8 @@ import {
   type IntakeFieldKey,
 } from "@/lib/intake/fields";
 import { Alert, Badge, Button, Card, CardBody, CardHeader, TextArea, TextField } from "@/components/ui";
+import { WeeklySlotsEditor } from "@/components/availability/weekly-slots-editor";
+import { sameSlots, slotErrors, slotText, sortSlots, type WeeklySlot } from "@/lib/availability/slots";
 import { LegalTextDetails, useLegalText } from "@/components/legal/legal-text";
 import { cn } from "@/lib/cn";
 
@@ -61,6 +63,8 @@ const NOT_PROVIDED = "غير مذكور";
  * - Values the client did not give are shown as "غير مذكور", never guessed.
  * - Approval sends the exact values shown, so it is disabled while editing.
  * - Once approved, the summary is read-only here.
+ * - SCRUM-379: besides the free-text preferred times, the client can pick
+ *   weekly time ranges (Cairo time). Optional; approval sends them too.
  *
  * Mount with a `key` that changes when the saved summary changes, so the
  * draft resets to the server's values without an effect.
@@ -71,6 +75,8 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<IntakeSummaryValues>(saved);
+  const savedTimes = intake.preferredTimesStructured;
+  const [draftTimes, setDraftTimes] = useState<WeeklySlot[]>(savedTimes);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState<"save" | "approve" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +86,9 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
 
   const changed = REVIEW_KEYS.filter((k) => normalizeSummaryValue(draft[k]) !== saved[k]);
   const tooLong = REVIEW_KEYS.filter((k) => (draft[k] ?? "").trim().length > reviewMaxLength(k));
+  const timesChanged = !sameSlots(draftTimes, savedTimes);
+  const timeProblems = slotErrors(draftTimes);
+  const badTimes = Object.keys(timeProblems.byDay).length > 0 || timeProblems.total !== null;
   const articles = intake.caseSummary?.citedArticles ?? [];
   // SCRUM-339: values we couldn't match to the client's words. Shown only
   // before approval; they never block it and never reach the lawyer.
@@ -103,7 +112,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
   }
 
   async function save() {
-    if (changed.length === 0) {
+    if (changed.length === 0 && !timesChanged) {
       setEditing(false);
       return;
     }
@@ -111,7 +120,9 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
     setError(null);
     try {
       const patch = Object.fromEntries(changed.map((f) => [f, normalizeSummaryValue(draft[f])]));
-      onChange(await updateIntakeSummary(intake.id, patch, token));
+      onChange(
+        await updateIntakeSummary(intake.id, patch, token, timesChanged ? sortSlots(draftTimes) : undefined),
+      );
       setEditing(false);
       setConfirmed(false); // approving again is about the new version
     } catch (err) {
@@ -123,6 +134,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
 
   function cancel() {
     setDraft(saved);
+    setDraftTimes(savedTimes);
     setEditing(false);
     setError(null);
   }
@@ -132,7 +144,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
     setBusy("approve");
     setError(null);
     try {
-      onChange(await approveIntakeSummary(intake.id, saved, shareText.state.text.version, token));
+      onChange(await approveIntakeSummary(intake.id, saved, savedTimes, shareText.state.text.version, token));
     } catch (err) {
       await handleFailure(err);
     } finally {
@@ -170,6 +182,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
               icon={<Pencil aria-hidden className="size-3.5" />}
               onClick={() => {
                 setDraft(saved);
+                setDraftTimes(savedTimes);
                 setEditing(true);
               }}
             >
@@ -229,6 +242,20 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
                 />
               </div>
             ))}
+            <fieldset className="space-y-2 sm:col-span-2">
+              <legend className="text-sm font-medium">الأوقات المناسبة لك كل أسبوع (اختياري)</legend>
+              <p className="text-xs text-muted">
+                اختر الأيام والساعات التي تناسبك لمقابلة المحامي، بتوقيت القاهرة. يراها المحامي مع ملخص طلبك.
+              </p>
+              <WeeklySlotsEditor
+                value={draftTimes}
+                onChange={setDraftTimes}
+                errors={timeProblems.byDay}
+                disabled={busy !== null}
+                emptyLabel="لم تحدد وقتاً"
+              />
+              {timeProblems.total ? <p className="text-sm text-danger">{timeProblems.total}</p> : null}
+            </fieldset>
           </div>
         ) : (
           <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
@@ -249,6 +276,20 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
                 <FlagNotes flags={flags[f]} />
               </div>
             ))}
+            {savedTimes.length > 0 ? (
+              <div data-field="preferred_times_structured" className="min-w-0 sm:col-span-2">
+                <dt className="text-xs font-semibold text-muted">الأوقات المناسبة كل أسبوع (بتوقيت القاهرة)</dt>
+                <dd className="mt-1">
+                  <ul className="flex flex-wrap gap-1.5">
+                    {sortSlots(savedTimes).map((s) => (
+                      <li key={`${s.weekday}-${s.start}`}>
+                        <Badge tone="neutral">{slotText(s)}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            ) : null}
           </dl>
         )}
 
@@ -265,7 +306,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
             <Button variant="ghost" onClick={cancel} disabled={busy !== null}>
               إلغاء
             </Button>
-            <Button onClick={() => void save()} loading={busy === "save"} disabled={tooLong.length > 0}>
+            <Button onClick={() => void save()} loading={busy === "save"} disabled={tooLong.length > 0 || badTimes}>
               حفظ التعديلات
             </Button>
           </div>

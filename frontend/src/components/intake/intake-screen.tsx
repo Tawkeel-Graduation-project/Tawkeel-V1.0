@@ -171,7 +171,7 @@ export function IntakeScreen({ id }: { id: string }) {
       {intake.complete ? (
         <SummaryReview
           // Remount (and reset the draft) whenever the saved summary changes.
-          key={`${intake.approvedAt ?? "draft"}:${JSON.stringify(intake.fields)}`}
+          key={`${intake.approvedAt ?? "draft"}:${JSON.stringify([intake.fields, intake.preferredTimesStructured])}`}
           intake={intake}
           token={token}
           onChange={(next) => setState({ status: "success", intake: next })}

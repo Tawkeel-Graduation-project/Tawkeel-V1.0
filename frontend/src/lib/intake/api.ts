@@ -14,14 +14,18 @@
  *
  * Summary review and approval (SCRUM-341 screen; endpoints built in SCRUM-342):
  *
- *   PATCH {API}/client/intakes/{id}/summary   { fields: { [field]: string | null } }
+ *   PATCH {API}/client/intakes/{id}/summary
+ *         { fields: { [field]: string | null }, preferred_times_structured? }
  *     200 -> Intake (edited fields saved; null or "" means "not provided")
  *     409 -> intake not complete yet, or already approved
- *     422 -> unknown field, invalid niche/urgency key, or value too long
+ *     422 -> unknown field, invalid niche/urgency key, value too long, or
+ *            invalid preferred times (same rules as lawyer hours, SCRUM-378)
  *   POST  {API}/client/intakes/{id}/approve
- *         { confirmed: true, fields: {...}, share_summary_version }
+ *         { confirmed: true, fields: {...}, share_summary_version,
+ *           preferred_times_structured }
  *     200 -> Intake (approved_at set; nothing may reach a lawyer before this)
- *     409 -> already approved, or `fields` differs from the saved summary
+ *     409 -> already approved, or `fields` / `preferred_times_structured`
+ *            differs from the saved summary
  *            (the client must approve exactly what is stored), or
  *            { detail: { code: "stale_version" } }: the share-summary consent
  *            text changed (SCRUM-558/559)
@@ -58,6 +62,7 @@
  */
 import type { ChatMessage, Citation } from "@/lib/chat/types";
 import { errorCode, noticeConsentRequired } from "@/lib/legal/api";
+import { sameSlots, slotErrors, sortSlots, type WeeklySlot } from "@/lib/availability/slots";
 import {
   ALL_FIELDS,
   NICHE_LABELS,
@@ -145,6 +150,8 @@ export interface Intake {
   summaryFlags: Partial<Record<IntakeFieldKey | "overview", SummaryFlag[]>>;
   /** When the client approved the summary (SCRUM-341/342); null until then. */
   approvedAt: string | null;
+  /** Weekly times that suit the client, Cairo time (SCRUM-378/379); [] if none. */
+  preferredTimesStructured: WeeklySlot[];
   /** The latest request sent to a lawyer (SCRUM-345); null until sent. */
   request: SentRequest | null;
   /** Earlier requests for this intake that were declined/expired, oldest first. */
@@ -276,22 +283,30 @@ export function updateIntakeSummary(
   id: string,
   fields: Partial<IntakeSummaryValues>,
   token: string | null,
+  /** Replaces the stored weekly times; leave out to keep them. */
+  preferredTimes?: WeeklySlot[],
 ): Promise<Intake> {
-  return API_URL ? real.updateSummary(id, fields, token) : mock.updateSummary(id, fields);
+  return API_URL
+    ? real.updateSummary(id, fields, preferredTimes, token)
+    : mock.updateSummary(id, fields, preferredTimes);
 }
 
 /**
- * Approve the summary exactly as the client sees it. `fields` is sent so the
- * backend can refuse (409) if the stored summary changed in the meantime.
+ * Approve the summary exactly as the client sees it. `fields` and
+ * `preferredTimes` are sent so the backend can refuse (409) if the stored
+ * summary changed in the meantime.
  * `shareSummaryVersion` is the share-summary consent text the client accepted.
  */
 export function approveIntakeSummary(
   id: string,
   fields: IntakeSummaryValues,
+  preferredTimes: WeeklySlot[],
   shareSummaryVersion: string,
   token: string | null,
 ): Promise<Intake> {
-  return API_URL ? real.approve(id, fields, shareSummaryVersion, token) : mock.approve(id, fields);
+  return API_URL
+    ? real.approve(id, fields, preferredTimes, shareSummaryVersion, token)
+    : mock.approve(id, fields, preferredTimes);
 }
 
 /** Verified lawyers the client can choose from (January: the seeded list). */
@@ -368,6 +383,8 @@ interface IntakeResponse {
   summary_flags?: Intake["summaryFlags"] | null;
   /** Added by SCRUM-342; treated as null while the backend doesn't send it. */
   approved_at?: string | null;
+  /** Added by SCRUM-378; treated as [] while the backend doesn't send it. */
+  preferred_times_structured?: WeeklySlot[] | null;
   /** Added by SCRUM-344; treated as null while the backend doesn't send it. */
   request?: SentRequestResponse | null;
   /** Added with "choose another lawyer"; treated as [] while the backend doesn't send it. */
@@ -474,6 +491,11 @@ function fromResponse(data: IntakeResponse): Intake {
     caseSummary: data.case_summary ? fromCaseSummary(data.case_summary) : null,
     summaryFlags: data.summary_flags ?? {},
     approvedAt: data.approved_at ?? null,
+    preferredTimesStructured: (data.preferred_times_structured ?? []).map(({ weekday, start, end }) => ({
+      weekday,
+      start,
+      end,
+    })),
     request: data.request ? fromRequest(data.request) : null,
     previousRequests: (data.previous_requests ?? []).map(fromRequest),
     createdAt: data.created_at,
@@ -553,21 +575,38 @@ const real = {
       body: JSON.stringify({ content }),
     });
   },
-  updateSummary(id: string, fields: Partial<IntakeSummaryValues>, token: string | null) {
+  updateSummary(
+    id: string,
+    fields: Partial<IntakeSummaryValues>,
+    preferredTimes: WeeklySlot[] | undefined,
+    token: string | null,
+  ) {
+    const body = preferredTimes === undefined ? { fields } : { fields, preferred_times_structured: preferredTimes };
     return call(
       `/client/intakes/${encodeURIComponent(id)}/summary`,
       token,
-      { method: "PATCH", body: JSON.stringify({ fields }) },
+      { method: "PATCH", body: JSON.stringify(body) },
       summaryStatusErrors,
     );
   },
-  approve(id: string, fields: IntakeSummaryValues, shareSummaryVersion: string, token: string | null) {
+  approve(
+    id: string,
+    fields: IntakeSummaryValues,
+    preferredTimes: WeeklySlot[],
+    shareSummaryVersion: string,
+    token: string | null,
+  ) {
     return call(
       `/client/intakes/${encodeURIComponent(id)}/approve`,
       token,
       {
         method: "POST",
-        body: JSON.stringify({ confirmed: true, fields, share_summary_version: shareSummaryVersion }),
+        body: JSON.stringify({
+          confirmed: true,
+          fields,
+          share_summary_version: shareSummaryVersion,
+          preferred_times_structured: preferredTimes,
+        }),
       },
       summaryStatusErrors,
     );
@@ -647,6 +686,7 @@ const mock = {
       caseSummary: null,
       summaryFlags: {},
       approvedAt: null,
+      preferredTimesStructured: [],
       request: null,
       previousRequests: [],
       createdAt: new Date().toISOString(),
@@ -724,7 +764,11 @@ const mock = {
   },
 
   /** Mirrors the rules SCRUM-342 enforces on the server. */
-  async updateSummary(id: string, fields: Partial<IntakeSummaryValues>): Promise<Intake> {
+  async updateSummary(
+    id: string,
+    fields: Partial<IntakeSummaryValues>,
+    preferredTimes?: WeeklySlot[],
+  ): Promise<Intake> {
     await delay();
     const all = readAll();
     const index = all.findIndex((i) => i.id === id);
@@ -748,12 +792,17 @@ const mock = {
       if (field === "urgency" && value && !(value in URGENCY_LABELS)) throw new IntakeError("invalid_summary");
       intake.fields[field] = value ? { status: "provided", value } : { status: "not_provided", value: null };
     }
+    if (preferredTimes !== undefined) {
+      const problems = slotErrors(preferredTimes);
+      if (Object.keys(problems.byDay).length > 0 || problems.total) throw new IntakeError("invalid_summary");
+      intake.preferredTimesStructured = sortSlots(preferredTimes);
+    }
     all[index] = intake;
     writeAll(all);
     return intake;
   },
 
-  async approve(id: string, fields: IntakeSummaryValues): Promise<Intake> {
+  async approve(id: string, fields: IntakeSummaryValues, preferredTimes: WeeklySlot[]): Promise<Intake> {
     await delay();
     const all = readAll();
     const index = all.findIndex((i) => i.id === id);
@@ -764,6 +813,7 @@ const mock = {
     if (REVIEW_KEYS.some((f) => normalizeSummaryValue(fields[f]) !== stored[f])) {
       throw new IntakeError("conflict");
     }
+    if (!sameSlots(preferredTimes, intake.preferredTimesStructured)) throw new IntakeError("conflict");
     intake.status = "completed";
     intake.approvedAt = new Date().toISOString();
     all[index] = intake;
@@ -892,6 +942,7 @@ function withIntakeDefaults(intake: Intake): Intake {
     caseSummary: intake.caseSummary ?? null,
     summaryFlags: intake.summaryFlags ?? {},
     approvedAt: intake.approvedAt ?? null,
+    preferredTimesStructured: intake.preferredTimesStructured ?? [],
     // Requests saved by earlier mocks lack the newer fields.
     request: intake.request ? withRequestDefaults(intake.request) : null,
     previousRequests: (intake.previousRequests ?? []).map(withRequestDefaults),

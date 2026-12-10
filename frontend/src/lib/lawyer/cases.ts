@@ -198,6 +198,7 @@ function mockCases(): LawyerCase[] {
           fields: intake.fields,
           overview: intake.caseSummary?.overview ?? null,
           citedArticles: intake.caseSummary?.citedArticles ?? [],
+          preferredTimes: intake.preferredTimesStructured ?? [],
           approvedAt: intake.approvedAt,
         } as ApprovedSummary,
         notes: notes[id]?.notes ?? "",

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Bot, CheckCircle2, Circle, CircleSlash, User } from "lucide-react";
 import type { ChatStatus } from "@/lib/chat/types";
 import { CLIENT_FINISH_TEXT, getIntake, IntakeError, takeIntakeTurn, type Intake } from "@/lib/intake/api";
-import { intakeErrorCopy } from "@/lib/intake/copy";
+import { intakeErrorMessage } from "@/lib/intake/copy";
 import {
   ALL_FIELDS,
   FIELD_LABELS,
@@ -42,7 +42,7 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
         if (content !== null) setInput("");
       } catch (err) {
         const code = err instanceof IntakeError ? err.code : "unknown";
-        setError(intakeErrorCopy[code]);
+        setError(intakeErrorMessage(err));
         if (code === "conflict") {
           try {
             const fresh = await getIntake(intake.id, token);
@@ -52,6 +52,9 @@ export function IntakeChat({ intake, token, onChange }: IntakeChatProps) {
           } catch {
             /* keep the current view */
           }
+        } else if (err instanceof IntakeError && err.retryable === false) {
+          // SCRUM-527: e.g. the budget is used up; retrying can't help.
+          setLastFailed(undefined);
         } else {
           setLastFailed(content);
         }

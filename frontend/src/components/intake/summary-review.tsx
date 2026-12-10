@@ -18,7 +18,7 @@ import {
   type IntakeSummaryValues,
   type SummaryFlag,
 } from "@/lib/intake/api";
-import { intakeErrorCopy } from "@/lib/intake/copy";
+import { intakeErrorMessage } from "@/lib/intake/copy";
 import {
   ALL_FIELDS,
   FIELD_LABELS,
@@ -88,7 +88,7 @@ export function SummaryReview({ intake, token, onChange }: SummaryReviewProps) {
 
   async function handleFailure(err: unknown) {
     const code = err instanceof IntakeError ? err.code : "unknown";
-    setError(intakeErrorCopy[code]);
+    setError(intakeErrorMessage(err));
     if (code === "stale_consent") {
       setConfirmed(false);
       void shareText.reload();

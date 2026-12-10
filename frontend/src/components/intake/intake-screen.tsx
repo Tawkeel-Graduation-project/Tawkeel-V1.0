@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { BookOpen, ChevronDown, Info, MessageSquareText, Scale, User } from "lucide-react";
 import { useAuth } from "@/lib/auth/auth-context";
-import { getIntake, IntakeError, type Intake } from "@/lib/intake/api";
-import { intakeErrorCopy, intakePhaseLabel } from "@/lib/intake/copy";
+import { getIntake, type Intake } from "@/lib/intake/api";
+import { intakeErrorMessage, intakePhaseLabel } from "@/lib/intake/copy";
 import { IntakeChat } from "./intake-chat";
 import { SummaryReview } from "./summary-review";
 import { LawyerSelection } from "./lawyer-selection";
@@ -38,8 +38,7 @@ export function IntakeScreen({ id }: { id: string }) {
     try {
       setState({ status: "success", intake: await getIntake(id, token) });
     } catch (err) {
-      const code = err instanceof IntakeError ? err.code : "unknown";
-      setState({ status: "error", message: intakeErrorCopy[code] });
+      setState({ status: "error", message: intakeErrorMessage(err) });
     }
   }, [id, token]);
 

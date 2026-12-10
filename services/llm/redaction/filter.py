@@ -377,23 +377,34 @@ class PlaceholderFilter:
         ]
 
         # New values first (numbered in reading order), so every message, in
-        # any role, uses one mapping.
+        # any role, uses one mapping. Match existing rows by normalized value as
+        # well as HMAC lookup_key so legacy rows reuse their placeholder.
+        by_key = {(r.entity_type, r.lookup_key): r.placeholder for r in known.values()}
+        by_norm = {
+            (r.entity_type, normalize(r.entity_type, r.value)): r.placeholder
+            for r in known.values()
+        }
         for hits in detected:
             for hit in hits:
                 key = lookup_key(hit.entity_type, hit.text)
-                if not any(
-                    r.entity_type is hit.entity_type and r.lookup_key == key
-                    for r in known.values()
-                ):
+                norm = normalize(hit.entity_type, hit.text)
+                existing = by_key.get((hit.entity_type, key)) or by_norm.get(
+                    (hit.entity_type, norm)
+                )
+                if existing is not None:
+                    by_key[(hit.entity_type, key)] = existing
+                else:
                     row = store.get_or_create(scope, hit.entity_type, hit.text, key)
                     known[row.placeholder] = row
+                    by_key[(row.entity_type, row.lookup_key)] = row.placeholder
+                    norm_key = (row.entity_type, normalize(row.entity_type, row.value))
+                    by_norm[norm_key] = row.placeholder
 
         patterns = [
             (row, pattern)
             for row in known.values()
             if (pattern := _value_pattern(row.entity_type, row.value)) is not None
         ]
-        by_key = {(r.entity_type, r.lookup_key): r.placeholder for r in known.values()}
         redacted = [
             m.model_copy(
                 update={"content": _redact(m.content, spans, patterns, by_key)}

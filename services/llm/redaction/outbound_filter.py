@@ -52,6 +52,8 @@ def _resolve_actor_id(session: Any, scope: RedactionScope | None) -> uuid.UUID:
 def _default_audit_writer(
     session_factory: Callable[[], Any],
 ) -> RedactionAuditWriter:
+    """Persist ``llm.pii_redacted`` events; errors propagate (fail-closed)."""
+
     def _write(detected_kinds: list[str]) -> None:
         if not detected_kinds:
             return
@@ -85,6 +87,7 @@ class AuditingOutboundFilter(OutboundFilter):
         self._audit_writer = audit_writer
 
     def prepare(self, messages: list[LLMMessage]) -> OutboundCall:
+        """Redact PII and record removed kinds; raises if store or audit fails."""
         call = self._inner.prepare(messages)
 
         kinds: set[str] = set()

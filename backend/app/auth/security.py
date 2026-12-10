@@ -112,7 +112,12 @@ def decode_access_token(
 
 
 class TokenRevocationStore:
-    """Bounded in-memory JTI revocation registry (SCRUM-569)."""
+    """Bounded in-memory JTI revocation registry (SCRUM-569).
+
+    Stored in process memory, so revocations apply per worker process
+    (sufficient for single-worker deployment; move to shared storage before
+    running multiple workers).
+    """
 
     def __init__(self, *, max_entries: int = 10_000) -> None:
         self._revoked: dict[str, float] = {}

@@ -150,7 +150,10 @@ def enforce_guest_ai_rate_limit(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     limiter: GuestAbuseLimiter = Depends(get_guest_abuse_limiter),
 ) -> dict[str, Any]:
-    """Validate guest token and enforce per-IP and per-device AI rate limits."""
+    """Validate guest token and enforce per-IP and per-device AI rate limits.
+
+    Dependency ready for guest AI endpoints once implemented (SCRUM-489/538).
+    """
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate guest credentials",

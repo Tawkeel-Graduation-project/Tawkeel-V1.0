@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import uuid
 from pathlib import Path
@@ -20,18 +22,24 @@ from services.security.documents import DocumentSecurityError, scan_bytes_for_ma
 
 VerificationDocKind = Literal["id_card", "selfie"]
 VERIFICATION_DOC_TYPES = ("verification_id", "verification_selfie")
-MAX_VERIFICATION_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MiB
+MAX_VERIFICATION_DOC_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 _MAGIC = b"TWKAGCM1:"
 _NONCE_LEN = 12
 _TAG_LEN = 16
 _AAD = b"tawkeel:verification:doc:v1"
 _HKDF_INFO = b"tawkeel:verification:aes256gcm:v1"
-_ALLOWED_IMAGE_PREFIXES: tuple[bytes, ...] = (
+_ALLOWED_DOC_PREFIXES: tuple[bytes, ...] = (
     b"\xff\xd8\xff",  # JPEG
     b"\x89PNG\r\n\x1a\n",  # PNG
     b"%PDF-",  # PDF
 )
+
+# Read-only legacy format (main before AES-256-GCM migration).
+_LEGACY_MAGIC = b"TWKDOC1:"
+_LEGACY_NONCE_LEN = 16
+_LEGACY_MAC_LEN = 32
+_LEGACY_DOMAIN = b"tawkeel:verification:docs:v1"
 
 
 class VerificationStorageError(RuntimeError):
@@ -59,13 +67,13 @@ def _derive_aes_key(secret: str | None = None) -> bytes:
     ).derive(raw.encode("utf-8"))
 
 
-def validate_verification_image(data: bytes) -> None:
+def validate_verification_document(data: bytes) -> None:
     """Validate size, JPEG/PNG/PDF magic bytes, and malware scan on upload."""
     if not data:
         raise VerificationStorageError("Verification document is empty")
-    if len(data) > MAX_VERIFICATION_IMAGE_BYTES:
+    if len(data) > MAX_VERIFICATION_DOC_BYTES:
         raise VerificationStorageError("Verification document exceeds 5 MiB limit")
-    if not any(data.startswith(prefix) for prefix in _ALLOWED_IMAGE_PREFIXES):
+    if not any(data.startswith(prefix) for prefix in _ALLOWED_DOC_PREFIXES):
         raise VerificationStorageError("Unsupported verification document signature")
     try:
         scan_bytes_for_malware(data)
@@ -81,21 +89,102 @@ def seal_bytes(data: bytes, *, secret: str | None = None) -> bytes:
     return _MAGIC + nonce + ciphertext
 
 
+def _legacy_keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
+    blocks: list[bytes] = []
+    counter = 0
+    produced = 0
+    while produced < length:
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(8, "big")).digest()
+        blocks.append(block)
+        produced += len(block)
+        counter += 1
+    return b"".join(blocks)[:length]
+
+
+def _legacy_secret_candidates(secret: str | None) -> list[str]:
+    if secret is not None:
+        cleaned = secret.strip()
+        if len(cleaned) < 16:
+            raise VerificationStorageError(
+                "Encryption secret must be at least 16 chars"
+            )
+        return [cleaned]
+
+    raws: list[str] = []
+    seen: set[str] = set()
+
+    def _add(candidate: str) -> None:
+        cleaned = candidate.strip()
+        if len(cleaned) >= 16 and cleaned not in seen:
+            seen.add(cleaned)
+            raws.append(cleaned)
+
+    for env_var in (
+        "VERIFICATION_ENCRYPTION_KEY",
+        "REDACTION_ENCRYPTION_KEY",
+        "JWT_SECRET_KEY",
+    ):
+        _add(os.environ.get(env_var, ""))
+    try:
+        settings = get_settings()
+        for attr in (
+            "verification_encryption_key",
+            "redaction_encryption_key",
+            "jwt_secret_key",
+        ):
+            val = getattr(settings, attr, None)
+            if val is not None and hasattr(val, "get_secret_value"):
+                _add(val.get_secret_value())
+    except Exception:
+        pass
+    return raws
+
+
+def _open_legacy_twkdoc1(blob: bytes, *, secret: str | None = None) -> bytes:
+    min_len = len(_LEGACY_MAGIC) + _LEGACY_NONCE_LEN + _LEGACY_MAC_LEN
+    if len(blob) < min_len:
+        raise VerificationStorageError("Invalid encrypted verification document")
+    offset = len(_LEGACY_MAGIC)
+    mac_end = offset + _LEGACY_NONCE_LEN + _LEGACY_MAC_LEN
+    nonce = blob[offset : offset + _LEGACY_NONCE_LEN]
+    mac = blob[offset + _LEGACY_NONCE_LEN : mac_end]
+    ciphertext = blob[mac_end:]
+
+    for raw in _legacy_secret_candidates(secret):
+        master = hmac.new(raw.encode("utf-8"), _LEGACY_DOMAIN, hashlib.sha256).digest()
+        enc_key = hmac.new(master, b"enc:" + nonce, hashlib.sha256).digest()
+        mac_key = hmac.new(master, b"mac:" + nonce, hashlib.sha256).digest()
+        expected = hmac.new(
+            mac_key, _LEGACY_MAGIC + nonce + ciphertext, hashlib.sha256
+        ).digest()
+        if hmac.compare_digest(mac, expected):
+            stream = _legacy_keystream(enc_key, nonce, len(ciphertext))
+            return bytes(a ^ b for a, b in zip(ciphertext, stream))
+
+    raise VerificationStorageError("Verification document authentication failed")
+
+
 def open_bytes(blob: bytes, *, secret: str | None = None) -> bytes:
     """Verify authenticity and decrypt verification bytes."""
-    min_len = len(_MAGIC) + _NONCE_LEN + _TAG_LEN
-    if len(blob) < min_len or not blob.startswith(_MAGIC):
-        raise VerificationStorageError("Invalid encrypted verification document")
-    offset = len(_MAGIC)
-    nonce = blob[offset : offset + _NONCE_LEN]
-    ciphertext = blob[offset + _NONCE_LEN :]
-    aes_key = _derive_aes_key(secret)
-    try:
-        return AESGCM(aes_key).decrypt(nonce, ciphertext, _AAD)
-    except (InvalidTag, ValueError) as exc:
-        raise VerificationStorageError(
-            "Verification document authentication failed"
-        ) from exc
+    if blob.startswith(_MAGIC):
+        min_len = len(_MAGIC) + _NONCE_LEN + _TAG_LEN
+        if len(blob) < min_len:
+            raise VerificationStorageError("Invalid encrypted verification document")
+        offset = len(_MAGIC)
+        nonce = blob[offset : offset + _NONCE_LEN]
+        ciphertext = blob[offset + _NONCE_LEN :]
+        aes_key = _derive_aes_key(secret)
+        try:
+            return AESGCM(aes_key).decrypt(nonce, ciphertext, _AAD)
+        except (InvalidTag, ValueError) as exc:
+            raise VerificationStorageError(
+                "Verification document authentication failed"
+            ) from exc
+
+    if blob.startswith(_LEGACY_MAGIC):
+        return _open_legacy_twkdoc1(blob, secret=secret)
+
+    raise VerificationStorageError("Invalid encrypted verification document")
 
 
 class EncryptedVerificationStore:
@@ -115,6 +204,7 @@ class EncryptedVerificationStore:
     def save(
         self, profile_id: uuid.UUID, kind: VerificationDocKind, data: bytes
     ) -> Path:
+        validate_verification_document(data)
         path = self._path_for(profile_id, kind)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(seal_bytes(data, secret=self._secret))

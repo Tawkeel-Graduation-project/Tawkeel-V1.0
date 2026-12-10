@@ -35,11 +35,11 @@ _EMAIL_RE = re.compile(
 )
 
 # Egyptian street / building / district address phrases.
-# Requires a word boundary and a literal dot on "ش." so words ending in "ش"
-# (e.g. "معاش") never match, and stops before other PII fields or punctuation.
+# Requires a word boundary so words ending in "ش" (e.g. "معاش") never match,
+# while still matching "ش " / "ش. " and "قرية", and stops before other PII fields.
 _ADDRESS_RE = re.compile(
     r"(?<!\w)"
-    r"(?:شارع|ش\.|طريق|ميدان|حي|عمارة|برج)\s+"
+    r"(?:شارع|ش\.?|طريق|ميدان|حي|قرية|عمارة|برج)\s+"
     r"(?:(?!\b(?:وهاتف|وبريد|ورقم|والرقم|والبريد|والهاتف)\b)[^\n،؛.!?@]){3,60}"
 )
 

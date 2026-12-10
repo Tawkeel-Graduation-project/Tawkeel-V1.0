@@ -1,7 +1,7 @@
 """seed system actor user for system-initiated audit events (SCRUM-483)
 
 Revision ID: a4c9e1b8d720
-Revises: 5b7d3e9a1c20
+Revises: 8c4e2f6a9d17
 Create Date: 2026-12-10 02:15:00.000000
 
 """

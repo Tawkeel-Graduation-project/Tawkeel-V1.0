@@ -25,7 +25,7 @@ from services.llm.redaction.detector_rules import RuleBasedDetector
 from services.llm.redaction.labels import EntityType
 from services.llm.redaction.normalize import lookup_key, normalize
 from services.llm.redaction.outbound_filter import build_default_outbound_filter
-from services.llm.redaction.scope import redaction_scope
+from services.llm.redaction.scope import RedactionScope, redaction_scope
 from services.llm.redaction.store import InMemoryPlaceholderStore, _open, _seal
 
 
@@ -135,6 +135,18 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
     # Common Arabic legal questions must not trigger false-positive redactions.
     assert detector.detect("ما حكم معاش التقاعد المبكر في القانون المصري؟") == []
     assert detector.detect("هل يجوز للمحامي تقديم مذكرة دفاع أمام المحكمة؟") == []
+
+    # Egyptian addresses using "ش " without a dot and "قرية" must still match.
+    street_spans = detector.detect("أسكن في ش التحرير بالدقي")
+    assert any(
+        s.entity_type is EntityType.ADDRESS and s.text == "ش التحرير بالدقي"
+        for s in street_spans
+    )
+    village_spans = detector.detect("من قرية ميت غمر البلد")
+    assert any(
+        s.entity_type is EntityType.ADDRESS and s.text == "قرية ميت غمر البلد"
+        for s in village_spans
+    )
 
 
 def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:
@@ -270,3 +282,88 @@ def test_outbound_fails_closed_when_filter_or_audit_raises_or_missing(
                 [LLMMessage(role=MessageRole.USER, content="29901011234567")]
             )
         mock_urlopen.assert_not_called()
+
+
+def test_default_audit_writer_fails_closed_when_db_commit_fails(monkeypatch) -> None:
+    class _BrokenSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def scalar(self, *_args, **_kwargs):
+            return None
+
+        def add(self, _obj) -> None:
+            return None
+
+        def flush(self) -> None:
+            return None
+
+        def commit(self) -> None:
+            raise RuntimeError("audit commit failed")
+
+    flt = build_default_outbound_filter(
+        store=InMemoryPlaceholderStore(),
+        session_factory=lambda: _BrokenSession(),
+    )
+    monkeypatch.setattr(outbound, "_filter", flt)
+    provider = OpenAIProvider(
+        model_name="gpt-4o-mini",
+        api_key="sk-test-secret-key",
+        allow_unredacted=False,
+    )
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        with pytest.raises(OutboundBlockedError):
+            provider.generate(
+                [LLMMessage(role=MessageRole.USER, content="هاتفي 01012345678")]
+            )
+        mock_urlopen.assert_not_called()
+
+
+def test_open_value_reads_legacy_v1_and_reuses_legacy_placeholder(
+    monkeypatch,
+) -> None:
+    import base64
+    import hmac
+
+    def _make_legacy_v1(secret_text: str, raw_key: str) -> str:
+        prefix = b"v1:"
+        nonce = b"\x01" * 16
+        master = hmac.new(
+            raw_key.encode("utf-8"), b"tawkeel:redaction:enc:v1", hashlib.sha256
+        ).digest()
+        enc_key = hmac.new(master, b"enc:" + nonce, hashlib.sha256).digest()
+        mac_key = hmac.new(master, b"mac:" + nonce, hashlib.sha256).digest()
+        pt = secret_text.encode("utf-8")
+        stream = hashlib.sha256(enc_key + nonce + (0).to_bytes(8, "big")).digest()[
+            : len(pt)
+        ]
+        ct = bytes(a ^ b for a, b in zip(pt, stream))
+        mac = hmac.new(mac_key, prefix + nonce + ct, hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(prefix + nonce + mac + ct).decode("ascii")
+
+    enc_key = "legacy_redaction_enc_key_at_least_32_chars"
+    jwt_key = "legacy_jwt_secret_key_at_least_32_chars_00"
+    monkeypatch.setenv("REDACTION_ENCRYPTION_KEY", enc_key)
+    monkeypatch.setenv("REDACTION_HMAC_KEY", "new_hmac_key_at_least_32_characters_long")
+    monkeypatch.setenv("JWT_SECRET_KEY", jwt_key)
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        assert open_value(_make_legacy_v1("01012345678", enc_key)) == "01012345678"
+        assert open_value(_make_legacy_v1("أحمد محمود", jwt_key)) == "أحمد محمود"
+    finally:
+        get_settings.cache_clear()
+
+    # Existing legacy row with old SHA-256 lookup_key reuses [هاتف_1].
+    store = InMemoryPlaceholderStore()
+    scope_id = uuid.uuid4()
+    with redaction_scope("conversation", scope_id) as scope:
+        store.get_or_create(scope, EntityType.PHONE, "01012345678", "legacy-sha256")
+        flt = build_default_outbound_filter(store=store)
+        call = flt.prepare([LLMMessage.user("اتصل بي على 01012345678")])
+    assert call.messages[0].content == "اتصل بي على [هاتف_1]"
+    assert len(store.load(RedactionScope("conversation", scope_id))) == 1

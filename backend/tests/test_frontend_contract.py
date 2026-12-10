@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 from services.intake.fields import ALL_FIELDS, SUMMARY_MAX_LENGTH, Urgency
 from services.intake.niches import Niche
+from services.lawyers import profile as lawyer_profile
 from services.requests.states import RequestStatus
 
 from app.main import app
@@ -53,6 +54,18 @@ class Call:
     # "*" means "each value of a dict" (e.g. intake ``fields``).
     reads: tuple[str, ...] = ()
 
+
+_LAWYER_PROFILE = (
+    "id",
+    "full_name",
+    "niches",
+    "city",
+    "fee_min",
+    "fee_max",
+    "years_experience",
+    "bio",
+    "verified",
+)
 
 _INTAKE_REQUEST = (
     "id",
@@ -315,6 +328,24 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         200,
         sends=("reason",),
         reads=_LAWYER_REQUEST_READS,
+    ),
+    # --- lawyer profile (lib/lawyer/profile.ts, SCRUM-351) -------------------
+    Call("lawyer/profile.ts", "GET", "/lawyer/profile", 200, reads=_LAWYER_PROFILE),
+    Call(
+        "lawyer/profile.ts",
+        "PATCH",
+        "/lawyer/profile",
+        200,
+        sends=(
+            "full_name",
+            "niches",
+            "city",
+            "fee_min",
+            "fee_max",
+            "years_experience",
+            "bio",
+        ),
+        reads=_LAWYER_PROFILE,
     ),
     # --- lawyer cases (lib/lawyer/cases.ts) ----------------------------------
     Call("lawyer/cases.ts", "GET", "/lawyer/cases", 200, reads=_LAWYER_CASE_READS),
@@ -582,3 +613,19 @@ def test_summary_length_limits_match() -> None:
     block = _ts_block(_frontend("intake/api.ts"), "SUMMARY_MAX_LENGTH: Record")
     frontend = {k: int(v) for k, v in _ts_keys(block).items()}
     assert frontend == {f.value: n for f, n in SUMMARY_MAX_LENGTH.items()}
+
+
+@needs_frontend
+def test_lawyer_profile_limits_match() -> None:
+    """The profile editor checks the same limits as the API (SCRUM-351)."""
+    block = _ts_block(_frontend("lawyer/profile.ts"), "PROFILE_LIMITS")
+    frontend = {k: int(v) for k, v in re.findall(r"(\w+):\s*([\d_]+)", block)}
+    assert frontend == {
+        "nameMin": lawyer_profile.FULL_NAME_MIN,
+        "nameMax": lawyer_profile.FULL_NAME_MAX,
+        "cityMax": lawyer_profile.CITY_MAX,
+        "bioMax": lawyer_profile.BIO_MAX,
+        "yearsMax": lawyer_profile.YEARS_MAX,
+        "feeMax": lawyer_profile.FEE_MAX,
+        "nichesMax": lawyer_profile.MAX_NICHES,
+    }

@@ -2,87 +2,100 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import secrets
+import os
 import uuid
 from pathlib import Path
 from typing import Literal
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.models import Document
+from services.security.documents import DocumentSecurityError, scan_bytes_for_malware
 
 VerificationDocKind = Literal["id_card", "selfie"]
 VERIFICATION_DOC_TYPES = ("verification_id", "verification_selfie")
+MAX_VERIFICATION_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MiB
 
-_MAGIC = b"TWKDOC1:"
-_NONCE_LEN = 16
-_MAC_LEN = 32
+_MAGIC = b"TWKAGCM1:"
+_NONCE_LEN = 12
+_TAG_LEN = 16
+_AAD = b"tawkeel:verification:doc:v1"
+_HKDF_INFO = b"tawkeel:verification:aes256gcm:v1"
+_ALLOWED_IMAGE_PREFIXES: tuple[bytes, ...] = (
+    b"\xff\xd8\xff",  # JPEG
+    b"\x89PNG\r\n\x1a\n",  # PNG
+    b"%PDF-",  # PDF
+)
 
 
 class VerificationStorageError(RuntimeError):
-    """Raised when encrypted verification storage fails."""
+    """Raised when encrypted verification storage or validation fails."""
 
 
-def _derive_master_key(secret: str | None = None) -> bytes:
-    raw = (secret or "").strip()
-    if not raw:
-        settings = get_settings()
-        enc_key = getattr(settings, "redaction_encryption_key", None)
-        if enc_key is not None:
-            raw = enc_key.get_secret_value().strip()
-        else:
-            raw = settings.jwt_secret_key.get_secret_value().strip()
-    if len(raw) < 16:
-        raise VerificationStorageError("Encryption secret must be at least 16 chars")
-    return hmac.new(
-        raw.encode("utf-8"), b"tawkeel:verification:docs:v1", hashlib.sha256
-    ).digest()
+def _derive_aes_key(secret: str | None = None) -> bytes:
+    if secret is not None:
+        raw = secret.strip()
+    else:
+        raw = os.environ.get("VERIFICATION_ENCRYPTION_KEY", "").strip()
+        if not raw:
+            val = getattr(get_settings(), "verification_encryption_key", None)
+            if val is not None and hasattr(val, "get_secret_value"):
+                raw = val.get_secret_value().strip()
+    if len(raw) < 32 or raw.startswith("replace_with"):
+        raise VerificationStorageError(
+            "VERIFICATION_ENCRYPTION_KEY must be configured with at least 32 characters"
+        )
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=_HKDF_INFO,
+    ).derive(raw.encode("utf-8"))
 
 
-def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
-    blocks: list[bytes] = []
-    counter = 0
-    produced = 0
-    while produced < length:
-        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(8, "big")).digest()
-        blocks.append(block)
-        produced += len(block)
-        counter += 1
-    return b"".join(blocks)[:length]
+def validate_verification_image(data: bytes) -> None:
+    """Validate size, JPEG/PNG/PDF magic bytes, and malware scan on upload."""
+    if not data:
+        raise VerificationStorageError("Verification document is empty")
+    if len(data) > MAX_VERIFICATION_IMAGE_BYTES:
+        raise VerificationStorageError("Verification document exceeds 5 MiB limit")
+    if not any(data.startswith(prefix) for prefix in _ALLOWED_IMAGE_PREFIXES):
+        raise VerificationStorageError("Unsupported verification document signature")
+    try:
+        scan_bytes_for_malware(data)
+    except DocumentSecurityError as exc:
+        raise VerificationStorageError(str(exc)) from exc
 
 
 def seal_bytes(data: bytes, *, secret: str | None = None) -> bytes:
-    master = _derive_master_key(secret)
-    nonce = secrets.token_bytes(_NONCE_LEN)
-    enc_key = hmac.new(master, b"enc:" + nonce, hashlib.sha256).digest()
-    mac_key = hmac.new(master, b"mac:" + nonce, hashlib.sha256).digest()
-    stream = _keystream(enc_key, nonce, len(data))
-    ciphertext = bytes(a ^ b for a, b in zip(data, stream))
-    mac = hmac.new(mac_key, _MAGIC + nonce + ciphertext, hashlib.sha256).digest()
-    return _MAGIC + nonce + mac + ciphertext
+    """Encrypt and authenticate verification bytes using AES-256-GCM."""
+    aes_key = _derive_aes_key(secret)
+    nonce = os.urandom(_NONCE_LEN)
+    ciphertext = AESGCM(aes_key).encrypt(nonce, data, _AAD)
+    return _MAGIC + nonce + ciphertext
 
 
 def open_bytes(blob: bytes, *, secret: str | None = None) -> bytes:
-    min_len = len(_MAGIC) + _NONCE_LEN + _MAC_LEN
+    """Verify authenticity and decrypt verification bytes."""
+    min_len = len(_MAGIC) + _NONCE_LEN + _TAG_LEN
     if len(blob) < min_len or not blob.startswith(_MAGIC):
         raise VerificationStorageError("Invalid encrypted verification document")
     offset = len(_MAGIC)
     nonce = blob[offset : offset + _NONCE_LEN]
-    mac = blob[offset + _NONCE_LEN : offset + _NONCE_LEN + _MAC_LEN]
-    ciphertext = blob[offset + _NONCE_LEN + _MAC_LEN :]
-
-    master = _derive_master_key(secret)
-    enc_key = hmac.new(master, b"enc:" + nonce, hashlib.sha256).digest()
-    mac_key = hmac.new(master, b"mac:" + nonce, hashlib.sha256).digest()
-    expected = hmac.new(mac_key, _MAGIC + nonce + ciphertext, hashlib.sha256).digest()
-    if not hmac.compare_digest(mac, expected):
-        raise VerificationStorageError("Verification document authentication failed")
-    stream = _keystream(enc_key, nonce, len(ciphertext))
-    return bytes(a ^ b for a, b in zip(ciphertext, stream))
+    ciphertext = blob[offset + _NONCE_LEN :]
+    aes_key = _derive_aes_key(secret)
+    try:
+        return AESGCM(aes_key).decrypt(nonce, ciphertext, _AAD)
+    except (InvalidTag, ValueError) as exc:
+        raise VerificationStorageError(
+            "Verification document authentication failed"
+        ) from exc
 
 
 class EncryptedVerificationStore:

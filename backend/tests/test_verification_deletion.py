@@ -15,10 +15,12 @@ import pytest
 from fastapi.testclient import TestClient
 from services.lawyers.profile import set_verified
 from services.security.verification_storage import (
+    MAX_VERIFICATION_IMAGE_BYTES,
     EncryptedVerificationStore,
     VerificationStorageError,
     open_bytes,
     seal_bytes,
+    validate_verification_image,
 )
 
 from app.auth.dependencies import get_current_user
@@ -90,6 +92,7 @@ def test_admin_only_access_to_verification_docs(tmp_path: Path) -> None:
             ok = client.get(f"/admin/lawyers/{profile_id}/verification-docs/id_card")
             assert ok.status_code == 200
             assert ok.content == b"secret-id-bytes"
+            assert ok.headers["cache-control"] == "no-store"
 
             # After purge, admin gets 404.
             store.purge_profile(profile_id)
@@ -140,3 +143,52 @@ def test_set_verified_records_decision_metadata_and_purges_images(
     assert updated.bar_card_number == "BAR-12345"
     assert not store.exists(profile_id, "id_card")
     assert not store.exists(profile_id, "selfie")
+
+
+def test_verification_crypto_never_falls_back_to_jwt_and_validates_images(
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("VERIFICATION_ENCRYPTION_KEY", raising=False)
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(
+            VerificationStorageError, match="VERIFICATION_ENCRYPTION_KEY"
+        ):
+            seal_bytes(b"\x89PNG\r\n\x1a\nvalid")
+    finally:
+        get_settings.cache_clear()
+
+    # Rotating JWT_SECRET_KEY must not break verification document decryption.
+    monkeypatch.setenv(
+        "VERIFICATION_ENCRYPTION_KEY",
+        "test_verification_encryption_key_at_least_32_chars_sep",
+    )
+    get_settings.cache_clear()
+    sealed = seal_bytes(b"\xff\xd8\xff\xe0jpeg-bytes")
+    monkeypatch.setenv(
+        "JWT_SECRET_KEY", "rotated_jwt_secret_key_completely_different_99"
+    )
+    get_settings.cache_clear()
+    try:
+        assert open_bytes(sealed) == b"\xff\xd8\xff\xe0jpeg-bytes"
+    finally:
+        get_settings.cache_clear()
+
+    # Upload validation rejects empty, oversized, non-image, and EICAR malware bytes.
+    validate_verification_image(b"\x89PNG\r\n\x1a\nvalid-png")
+    with pytest.raises(VerificationStorageError, match="empty"):
+        validate_verification_image(b"")
+    with pytest.raises(VerificationStorageError, match="5 MiB"):
+        validate_verification_image(
+            b"\x89PNG\r\n\x1a\n" + b"a" * MAX_VERIFICATION_IMAGE_BYTES
+        )
+    with pytest.raises(VerificationStorageError, match="signature"):
+        validate_verification_image(b"<html>not an image</html>")
+    eicar = (
+        b"%PDF-1.4\n"
+        b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+    )
+    with pytest.raises(VerificationStorageError, match="malware"):
+        validate_verification_image(eicar)

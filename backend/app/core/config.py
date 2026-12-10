@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     llm_allow_unredacted: bool = Field(default=False)
     redaction_encryption_key: SecretStr | None = Field(default=None)
     redaction_hmac_key: SecretStr | None = Field(default=None)
+    verification_encryption_key: SecretStr | None = Field(default=None)
     verification_storage_dir: str = Field(default=".verification_docs")
 
     # Spending guard (SCRUM-484). Prices per model in USD per 1M tokens, as
@@ -173,7 +174,11 @@ class Settings(BaseSettings):
             )
         return v
 
-    @field_validator("redaction_encryption_key", "redaction_hmac_key")
+    @field_validator(
+        "redaction_encryption_key",
+        "redaction_hmac_key",
+        "verification_encryption_key",
+    )
     @classmethod
     def validate_redaction_secret(cls, v: SecretStr | None) -> SecretStr | None:
         if v is None:

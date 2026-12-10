@@ -69,7 +69,11 @@ def start_guest_session(
     if retry_after is not None:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many guest session attempts",
+            detail={
+                "code": "rate_limited",
+                "message_ar": ("محاولات كثيرة لبدء جلسة زائر. حاول مرة أخرى بعد قليل."),
+                "retryable": True,
+            },
             headers={"Retry-After": str(retry_after)},
         )
 
@@ -79,7 +83,13 @@ def start_guest_session(
         except CaptchaVerificationError as exc:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=str(exc),
+                detail={
+                    "code": "captcha_failed",
+                    "message_ar": (
+                        "تعذّر التحقق من أنك لست برنامجاً آلياً. حاول مرة أخرى."
+                    ),
+                    "retryable": True,
+                },
             ) from exc
 
     token, ttl = issue_guest_token(device_id=payload.device_id, ip=ip)

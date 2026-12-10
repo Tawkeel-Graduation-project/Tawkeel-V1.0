@@ -140,6 +140,10 @@ class TokenRevocationStore:
         for k in expired:
             self._revoked.pop(k, None)
 
+    def clear(self) -> None:
+        with self._lock:
+            self._revoked.clear()
+
 
 _revocation_store = TokenRevocationStore()
 
@@ -152,3 +156,8 @@ def revoke_token(jti: str, *, exp: float | None = None) -> None:
 def is_token_revoked(jti: str) -> bool:
     """Return True if ``jti`` has been revoked."""
     return _revocation_store.is_revoked(jti)
+
+
+def clear_revoked_tokens() -> None:
+    """Clear the in-memory revocation registry (intended for test cleanup)."""
+    _revocation_store.clear()

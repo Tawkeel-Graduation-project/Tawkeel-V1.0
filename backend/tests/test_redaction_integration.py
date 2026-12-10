@@ -263,3 +263,72 @@ def test_migration_downgrade_then_upgrade(connection) -> None:
     }
     checks = inspector.get_check_constraints("redaction_placeholders")
     assert [c["name"] for c in checks] == ["ck_redaction_placeholders_scope_type"]
+
+
+def test_outbound_filter_persists_llm_pii_redacted_audit_event(
+    sessions, test_engine
+) -> None:
+    from services.audit.actions import AuditAction
+    from services.audit.timeline import SYSTEM_ACTOR_ID
+    from services.llm.redaction.outbound_filter import build_default_outbound_filter
+
+    from app.db.models import AuditEvent, Conversation, User
+
+    flt = build_default_outbound_filter(session_factory=sessions)
+
+    # 1. Unscoped call uses seeded SYSTEM_ACTOR_ID without FK errors.
+    flt.prepare([LLMMessage.user("الرقم القومي 29901011234567")])
+
+    with sessions() as s:
+        events = list(
+            s.scalars(
+                select(AuditEvent)
+                .where(
+                    AuditEvent.action == AuditAction.LLM_PII_REDACTED.value,
+                    AuditEvent.actor_id == SYSTEM_ACTOR_ID,
+                )
+                .order_by(AuditEvent.created_at.desc())
+            ).all()
+        )
+        assert events
+        assert events[0].after == {"detected_kinds": ["national_id"]}
+        assert "29901011234567" not in str(events[0].after)
+
+        # 2. Scoped conversation resolves actor_id to the owning user.
+        uid = uuid.uuid4()
+        conv_id = uuid.uuid4()
+        s.add(
+            User(
+                id=uid,
+                email=f"audit-{uid.hex[:8]}@example.com",
+                role="client",
+                password_hash="h",
+            )
+        )
+        s.flush()
+        s.add(Conversation(id=conv_id, user_id=uid, type="qa"))
+        s.commit()
+
+    with redaction_scope("conversation", conv_id):
+        flt.prepare([LLMMessage.user("هاتف 01012345678")])
+
+    with sessions() as s:
+        user_events = list(
+            s.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == AuditAction.LLM_PII_REDACTED.value,
+                    AuditEvent.actor_id == uid,
+                )
+            ).all()
+        )
+        assert len(user_events) == 1
+        assert user_events[0].after == {"detected_kinds": ["phone"]}
+        s.execute(
+            delete(AuditEvent).where(AuditEvent.actor_id.in_([uid, SYSTEM_ACTOR_ID]))
+        )
+        s.execute(
+            delete(RedactionPlaceholder).where(RedactionPlaceholder.scope_id == conv_id)
+        )
+        s.execute(delete(Conversation).where(Conversation.id == conv_id))
+        s.execute(delete(User).where(User.id == uid))
+        s.commit()

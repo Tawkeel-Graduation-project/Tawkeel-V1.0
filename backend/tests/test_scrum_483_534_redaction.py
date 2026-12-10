@@ -1,27 +1,31 @@
-"""Tests for SCRUM-483 (outbound redaction filter) and SCRUM-534 (crypto + HMAC)."""
+"""Tests for SCRUM-483 (outbound redaction filter) and SCRUM-534 (AES-GCM + HMAC)."""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import uuid
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from services.llm import outbound
-from services.llm.exceptions import OutboundBlockedError
+from services.llm.exceptions import LLMConfigurationError, OutboundBlockedError
 from services.llm.models import LLMMessage, MessageRole
 from services.llm.providers.openai import OpenAIProvider
 from services.llm.redaction.crypto import (
     RedactionCryptoError,
     hmac_lookup_key,
     open_value,
+    require_redaction_keys,
     seal_value,
 )
 from services.llm.redaction.detector_rules import RuleBasedDetector
 from services.llm.redaction.labels import EntityType
 from services.llm.redaction.normalize import lookup_key, normalize
 from services.llm.redaction.outbound_filter import build_default_outbound_filter
+from services.llm.redaction.scope import redaction_scope
 from services.llm.redaction.store import InMemoryPlaceholderStore, _open, _seal
 
 
@@ -40,7 +44,7 @@ def test_seal_and_open_encrypts_values_and_rejects_tampering() -> None:
 
     assert sealed_1 != secret
     assert secret not in sealed_1
-    assert sealed_1 != sealed_2  # random 16-byte nonce per call
+    assert sealed_1 != sealed_2  # random 12-byte GCM nonce per call
     assert _open(sealed_1) == secret
     assert _open(sealed_2) == secret
 
@@ -50,9 +54,44 @@ def test_seal_and_open_encrypts_values_and_rejects_tampering() -> None:
 
     with pytest.raises(RedactionCryptoError):
         open_value(
-            seal_value(secret, key="key-one-at-least-16-chars"),
-            key="key-two-at-least-16-chars",
+            seal_value(secret, key="key-one-at-least-32-characters-long"),
+            key="key-two-at-least-32-characters-long",
         )
+
+
+def test_crypto_never_falls_back_to_jwt_secret_key(monkeypatch) -> None:
+    monkeypatch.delenv("REDACTION_ENCRYPTION_KEY", raising=False)
+    monkeypatch.delenv("REDACTION_HMAC_KEY", raising=False)
+
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(RedactionCryptoError, match="REDACTION_ENCRYPTION_KEY"):
+            seal_value("29901011234567")
+        with pytest.raises(RedactionCryptoError, match="REDACTION_HMAC_KEY"):
+            hmac_lookup_key(EntityType.NATIONAL_ID.value, "29901011234567")
+        with pytest.raises(LLMConfigurationError, match="REDACTION_ENCRYPTION_KEY"):
+            require_redaction_keys(SimpleNamespace())
+    finally:
+        get_settings.cache_clear()
+
+
+def test_rotating_jwt_secret_does_not_affect_redaction_crypto(monkeypatch) -> None:
+    sealed = seal_value("29901011234567")
+    key_before = lookup_key(EntityType.NATIONAL_ID, "29901011234567")
+
+    monkeypatch.setenv(
+        "JWT_SECRET_KEY", "rotated_jwt_secret_key_completely_different_99"
+    )
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        assert open_value(sealed) == "29901011234567"
+        assert lookup_key(EntityType.NATIONAL_ID, "29901011234567") == key_before
+    finally:
+        get_settings.cache_clear()
 
 
 def test_lookup_key_is_server_keyed_hmac_not_plain_sha256() -> None:
@@ -66,12 +105,14 @@ def test_lookup_key_is_server_keyed_hmac_not_plain_sha256() -> None:
     assert keyed == lookup_key(EntityType.NATIONAL_ID, "٢٩٩٠١٠١١٢٣٤٥٦٧")
 
     other = hmac_lookup_key(
-        EntityType.NATIONAL_ID.value, norm, key="different-server-hmac-key"
+        EntityType.NATIONAL_ID.value,
+        norm,
+        key="different-server-hmac-key-min-32chars",
     )
     assert other != keyed
 
 
-def test_rule_based_detector_covers_all_entity_types() -> None:
+def test_rule_based_detector_covers_all_entity_types_without_false_positives() -> None:
     detector = RuleBasedDetector()
     text = (
         "الموكل أحمد محمود رقمه القومي ٢٩٩٠١٠١١٢٣٤٥٦٧ "
@@ -79,90 +120,118 @@ def test_rule_based_detector_covers_all_entity_types() -> None:
         "وعنوانه شارع التحرير 15 الجيزة."
     )
     spans = detector.detect(text)
-    kinds = {s.entity_type for s in spans}
-    assert kinds == {
+    by_kind = {s.entity_type: s.text for s in spans}
+    assert set(by_kind) == {
         EntityType.PERSON,
         EntityType.NATIONAL_ID,
         EntityType.PHONE,
         EntityType.EMAIL,
         EntityType.ADDRESS,
     }
+    assert by_kind[EntityType.PERSON] == "أحمد محمود"
     for s in spans:
         assert text[s.start : s.end] == s.text
 
+    # Common Arabic legal questions must not trigger false-positive redactions.
+    assert detector.detect("ما حكم معاش التقاعد المبكر في القانون المصري؟") == []
+    assert detector.detect("هل يجوز للمحامي تقديم مذكرة دفاع أمام المحكمة؟") == []
 
-def test_openai_provider_redacts_restores_and_audits_kinds_only() -> None:
+
+def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:
     audited: list[list[str]] = []
     store = InMemoryPlaceholderStore()
     flt = build_default_outbound_filter(
         store=store,
         audit_writer=lambda kinds: audited.append(kinds),
     )
-    outbound.register_outbound_filter(flt)
-    try:
-        provider = OpenAIProvider(
-            model_name="gpt-4o-mini",
-            api_key="sk-test-secret-key",
-            allow_unredacted=False,
+    monkeypatch.setattr(outbound, "_filter", flt)
+
+    provider = OpenAIProvider(
+        model_name="gpt-4o-mini",
+        api_key="sk-test-secret-key",
+        allow_unredacted=False,
+    )
+    sent_bodies: list[dict] = []
+
+    def _fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        sent_bodies.append(body)
+        resp_json = {
+            "id": "chatcmpl-1",
+            "model": "gpt-4o-mini",
+            "choices": [
+                {
+                    "message": {"content": "تم استلام [رقم_قومي_1] و [هاتف_1]."},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+            },
+        }
+        return _FakeHttpResponse(json.dumps(resp_json).encode("utf-8"))
+
+    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        res = provider.generate(
+            [
+                LLMMessage(
+                    role=MessageRole.USER,
+                    content="رقمي القومي 29901011234567 وهاتفي 01012345678",
+                )
+            ]
         )
-        sent_bodies: list[dict] = []
 
-        def _fake_urlopen(req, timeout=None):
-            body = json.loads(req.data.decode("utf-8"))
-            sent_bodies.append(body)
-            resp_json = {
-                "id": "chatcmpl-1",
-                "model": "gpt-4o-mini",
-                "choices": [
-                    {
-                        "message": {"content": "تم استلام [رقم_قومي_1] و [هاتف_1]."},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 5,
-                    "total_tokens": 15,
-                },
-            }
-            return _FakeHttpResponse(json.dumps(resp_json).encode("utf-8"))
+    assert len(sent_bodies) == 1
+    outbound_text = sent_bodies[0]["messages"][0]["content"]
+    assert "29901011234567" not in outbound_text
+    assert "01012345678" not in outbound_text
+    assert "[رقم_قومي_1]" in outbound_text
+    assert "[هاتف_1]" in outbound_text
 
-        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-            res = provider.generate(
-                [
-                    LLMMessage(
-                        role=MessageRole.USER,
-                        content="رقمي القومي 29901011234567 وهاتفي 01012345678",
-                    )
-                ]
-            )
+    # Restored for the user
+    assert "29901011234567" in res.content
+    assert "01012345678" in res.content
 
-        assert len(sent_bodies) == 1
-        outbound_text = sent_bodies[0]["messages"][0]["content"]
-        assert "29901011234567" not in outbound_text
-        assert "01012345678" not in outbound_text
-        assert "[رقم_قومي_1]" in outbound_text
-        assert "[هاتف_1]" in outbound_text
-
-        # Restored for the user
-        assert "29901011234567" in res.content
-        assert "01012345678" in res.content
-
-        # Audit records kinds only, never values
-        assert audited == [["national_id", "phone"]]
-        assert "29901011234567" not in str(audited)
-        assert "01012345678" not in str(audited)
-    finally:
-        outbound.register_outbound_filter(None)
+    # Audit records kinds only, never values
+    assert audited == [["national_id", "phone"]]
+    assert "29901011234567" not in str(audited)
+    assert "01012345678" not in str(audited)
 
 
-def test_outbound_fails_closed_when_filter_raises_or_missing() -> None:
+def test_auditing_filter_tracks_only_placeholders_used_in_turn() -> None:
+    audited: list[list[str]] = []
+    store = InMemoryPlaceholderStore()
+    flt = build_default_outbound_filter(
+        store=store,
+        audit_writer=lambda kinds: audited.append(kinds),
+    )
+    conv_id = uuid.uuid4()
+    with redaction_scope("conversation", conv_id):
+        flt.prepare(
+            [LLMMessage(role=MessageRole.USER, content="الموكل أحمد محمود 01012345678")]
+        )
+        # Clean turn with no PII must not re-audit prior-turn kinds.
+        flt.prepare([LLMMessage(role=MessageRole.USER, content="ما هي المادة 111؟")])
+        # Turn mentioning prior-turn phone without prefix still caught via store.
+        call = flt.prepare(
+            [LLMMessage(role=MessageRole.USER, content="تواصلوا على 01012345678")]
+        )
+
+    assert "[هاتف_1]" in call.messages[0].content
+    assert audited == [["person", "phone"], ["phone"]]
+
+
+def test_outbound_fails_closed_when_filter_or_audit_raises_or_missing(
+    monkeypatch,
+) -> None:
     class _BrokenFilter:
         def prepare(self, messages):
             raise RuntimeError("detector failure")
 
-    # Missing filter blocks OpenAIProvider construction and prepare_outbound.
-    outbound.register_outbound_filter(None)
+    # Missing filter blocks OpenAIProvider construction.
+    monkeypatch.setattr(outbound, "_filter", None)
     with pytest.raises(OutboundBlockedError):
         OpenAIProvider(
             model_name="gpt-4o-mini",
@@ -171,18 +240,33 @@ def test_outbound_fails_closed_when_filter_raises_or_missing() -> None:
         )
 
     # Failing filter blocks before urlopen is ever called.
-    outbound.register_outbound_filter(_BrokenFilter())
-    try:
-        provider = OpenAIProvider(
-            model_name="gpt-4o-mini",
-            api_key="sk-test-secret-key",
-            allow_unredacted=False,
-        )
-        with patch("urllib.request.urlopen") as mock_urlopen:
-            with pytest.raises(OutboundBlockedError):
-                provider.generate(
-                    [LLMMessage(role=MessageRole.USER, content="29901011234567")]
-                )
-            mock_urlopen.assert_not_called()
-    finally:
-        outbound.register_outbound_filter(None)
+    monkeypatch.setattr(outbound, "_filter", _BrokenFilter())
+    provider = OpenAIProvider(
+        model_name="gpt-4o-mini",
+        api_key="sk-test-secret-key",
+        allow_unredacted=False,
+    )
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        with pytest.raises(OutboundBlockedError):
+            provider.generate(
+                [LLMMessage(role=MessageRole.USER, content="29901011234567")]
+            )
+        mock_urlopen.assert_not_called()
+
+    # Failing audit writer also blocks before urlopen is called (fail-closed).
+    def _failing_audit(_kinds):
+        raise RuntimeError("audit db down")
+
+    monkeypatch.setattr(
+        outbound,
+        "_filter",
+        build_default_outbound_filter(
+            store=InMemoryPlaceholderStore(), audit_writer=_failing_audit
+        ),
+    )
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        with pytest.raises(OutboundBlockedError):
+            provider.generate(
+                [LLMMessage(role=MessageRole.USER, content="29901011234567")]
+            )
+        mock_urlopen.assert_not_called()

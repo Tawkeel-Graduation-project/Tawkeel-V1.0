@@ -10,8 +10,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
-from services.llm.outbound import register_outbound_filter
-from services.llm.redaction.outbound_filter import build_default_outbound_filter
+from services.llm.outbound import get_outbound_filter, register_outbound_filter
+from services.llm.redaction.crypto import require_redaction_keys
+from services.llm.redaction.outbound_filter import (
+    AuditingOutboundFilter,
+    build_default_outbound_filter,
+)
 from services.llm.usage import configure_meter, get_meter
 
 from app.account.router import router as account_router
@@ -43,6 +47,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Fail now, not at the first question: a missing OPENAI_API_KEY or no
     # redaction filter for an online provider is a configuration error, and
     # so is an online model without a price or a monthly budget (SCRUM-484).
+    if (
+        settings.llm_provider == "openai"
+        and not settings.llm_allow_unredacted
+        and isinstance(get_outbound_filter(), AuditingOutboundFilter)
+    ):
+        require_redaction_keys(settings)
     provider = get_llm_provider(settings)
     configure_meter(build_meter(settings))
     get_meter().require_configured(provider.name, provider.model_name)

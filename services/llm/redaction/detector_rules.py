@@ -21,10 +21,10 @@ _NATIONAL_ID_RE = re.compile(
     r"(?!\d)"
 )
 
-# Egyptian mobile numbers: 010/011/012/015 + 8 digits, optional +20 / 0020.
+# Egyptian mobile numbers: domestic 01[0125]xxxxxxxx or explicit +20/0020 prefix.
 _PHONE_RE = re.compile(
     r"(?<!\d)"
-    r"(?:(?:\+|00)?20[\s-]?)?0?1[0125](?:[\s-]?\d){8}"
+    r"(?:(?:\+|00)20[\s-]?0?1[0125](?:[\s-]?\d){8}|01[0125](?:[\s-]?\d){8})"
     r"(?!\d)"
 )
 
@@ -35,18 +35,85 @@ _EMAIL_RE = re.compile(
 )
 
 # Egyptian street / building / district address phrases.
+# Requires a word boundary and a literal dot on "ش." so words ending in "ش"
+# (e.g. "معاش") never match, and stops before other PII fields or punctuation.
 _ADDRESS_RE = re.compile(
-    r"(?:شارع|ش\.?|طريق|ميدان|حي|قرية|عمارة|برج)\s+"
-    r"[^\n،؛.!?]{3,60}"
+    r"(?<!\w)"
+    r"(?:شارع|ش\.|طريق|ميدان|حي|عمارة|برج)\s+"
+    r"(?:(?!\b(?:وهاتف|وبريد|ورقم|والرقم|والبريد|والهاتف)\b)[^\n،؛.!?@]){3,60}"
 )
 
-# Contextual person-name phrases (Arabic honorifics/roles and English titles).
-_PERSON_RE = re.compile(
-    r"(?:السيد|السيدة|الأستاذ|الأستاذة|الموكل|المدعي|المدعى عليه|المتهم|الشاهد|المحامي|"
-    r"Mr\.?|Mrs\.?|Ms\.?|Dr\.?)"
+_HONORIFIC_PERSON_RE = re.compile(
+    r"(?<!\w)"
+    r"(?:السيد|السيدة|الأستاذ|الأستاذة|أ\.|Mr\.?|Mrs\.?|Ms\.?|Dr\.?)"
     r"(?:\s*/\s*|\s*:\s*|\s+)"
     r"(?P<name>[A-Za-z\u0621-\u064A]{2,}(?:\s+[A-Za-z\u0621-\u064A]{2,}){1,3})"
 )
+
+_ROLE_PERSON_RE = re.compile(
+    r"(?<!\w)"
+    r"(?:اسم\s+الموكل|الموكل|المدعي|المدعى\s+عليه|المتهم|الشاهد|المحامي)"
+    r"(?:\s*/\s*|\s*:\s*|\s+)"
+    r"(?P<name>[A-Za-z\u0621-\u064A]{2,}(?:\s+[A-Za-z\u0621-\u064A]{2,}){1,3})"
+)
+
+_NON_NAME_WORDS: frozenset[str] = frozenset(
+    {
+        "رقمه",
+        "رقم",
+        "القومي",
+        "هاتف",
+        "هاتفه",
+        "وهاتف",
+        "بريد",
+        "بريده",
+        "وبريد",
+        "عنوان",
+        "عنوانه",
+        "وعنوانه",
+        "في",
+        "من",
+        "إلى",
+        "الى",
+        "على",
+        "عن",
+        "مع",
+        "ضد",
+        "أن",
+        "ان",
+        "إن",
+        "الذي",
+        "التي",
+        "تقديم",
+        "طلب",
+        "يريد",
+        "يعمل",
+        "يسكن",
+        "يقيم",
+        "لديه",
+        "حيث",
+        "قد",
+        "لم",
+        "لا",
+        "هل",
+        "ما",
+    }
+)
+
+
+def _trim_person_name(raw_name: str, base_start: int) -> tuple[int, int, str] | None:
+    """Stop name capture at non-name Arabic stopwords; require >= 2 name words."""
+    words = list(re.finditer(r"[A-Za-z\u0621-\u064A]{2,}", raw_name))
+    kept: list[re.Match[str]] = []
+    for w in words:
+        if w.group(0) in _NON_NAME_WORDS:
+            break
+        kept.append(w)
+    if len(kept) < 2:
+        return None
+    rel_start = kept[0].start()
+    rel_end = kept[-1].end()
+    return base_start + rel_start, base_start + rel_end, raw_name[rel_start:rel_end]
 
 
 class RuleBasedDetector:
@@ -72,7 +139,7 @@ class RuleBasedDetector:
 
         for m in _PHONE_RE.finditer(norm):
             digits = re.sub(r"\D", "", m.group(0))
-            if len(digits) in (10, 11, 12, 14):
+            if len(digits) in (11, 12, 13, 14, 15):
                 spans.append(
                     Span(
                         entity_type=EntityType.PHONE,
@@ -93,24 +160,30 @@ class RuleBasedDetector:
             )
 
         for m in _ADDRESS_RE.finditer(norm):
-            spans.append(
-                Span(
-                    entity_type=EntityType.ADDRESS,
-                    start=m.start(),
-                    end=m.end(),
-                    text=text[m.start() : m.end()],
+            raw = m.group(0).rstrip()
+            end = m.start() + len(raw)
+            if end > m.start():
+                spans.append(
+                    Span(
+                        entity_type=EntityType.ADDRESS,
+                        start=m.start(),
+                        end=end,
+                        text=text[m.start() : end],
+                    )
                 )
-            )
 
-        for m in _PERSON_RE.finditer(text):
-            start, end = m.span("name")
-            spans.append(
-                Span(
-                    entity_type=EntityType.PERSON,
-                    start=start,
-                    end=end,
-                    text=text[start:end],
-                )
-            )
+        for pattern in (_HONORIFIC_PERSON_RE, _ROLE_PERSON_RE):
+            for m in pattern.finditer(text):
+                trimmed = _trim_person_name(m.group("name"), m.start("name"))
+                if trimmed is not None:
+                    start, end, val = trimmed
+                    spans.append(
+                        Span(
+                            entity_type=EntityType.PERSON,
+                            start=start,
+                            end=end,
+                            text=val,
+                        )
+                    )
 
         return spans

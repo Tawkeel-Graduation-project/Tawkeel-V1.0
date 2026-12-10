@@ -4,7 +4,7 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -14,6 +14,7 @@ from services.availability.slots import WeeklySlot
 from services.intake.service import IntakeTurnError, close_if_abandoned, take_turn
 from services.intake.summary import (
     SummaryConflictError,
+    SummaryNotApprovedError,
     SummaryValidationError,
     approve_summary,
     update_summary,
@@ -23,6 +24,8 @@ from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, INTAKE, bind_usage, check_budget
+from services.matching.rules import NOTES_AR, RANKING_RULE_AR
+from services.matching.service import match_intake
 from services.rag.answer_cache import AnswerCache
 from services.rag.chat import (
     QA_CONVERSATION,
@@ -70,6 +73,9 @@ from app.client.schemas import (
     ClientRequestResponse,
     IntakeResponse,
     IntakeTurnRequest,
+    LawyerMatchesResponse,
+    MatchedLawyerResponse,
+    MatchNoteResponse,
     SendRequestBody,
     SentRequestResponse,
     StartIntakeRequest,
@@ -604,6 +610,53 @@ def approve_client_intake_summary(
     db.commit()
     db.refresh(run)
     return _intake_response(db, run)
+
+
+@router.get("/intakes/{intake_id}/lawyers", response_model=LawyerMatchesResponse)
+def match_client_intake_lawyers(
+    intake_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+) -> LawyerMatchesResponse:
+    """Verified lawyers for this intake, filtered and ranked by fixed rules
+    (SCRUM-352): niche, then budget; rating, then the next free slot. Read from
+    the approved summary only (409 before approval). Lawyers who declined this
+    intake are left out. No paid placement."""
+    run = _owned_intake(db, intake_id, current_user)
+    try:
+        found = match_intake(db, run, now=datetime.now(UTC))
+    except SummaryNotApprovedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The summary has not been approved",
+        ) from exc
+    lawyers = []
+    for match in found.result.matches:
+        profile, user = found.profiles[match.candidate.id]
+        lawyers.append(
+            MatchedLawyerResponse(
+                id=profile.id,
+                full_name=user.full_name,
+                niches=profile.niches or [],
+                city=profile.city,
+                fee_min=profile.fee_min,
+                fee_max=profile.fee_max,
+                years_experience=profile.years_experience,
+                bio=profile.bio,
+                availability=[WeeklySlotBody.of(s) for s in match.candidate.slots],
+                rating=match.candidate.rating,
+                within_budget=match.within_budget,
+                nearest=match.nearest,
+            )
+        )
+    return LawyerMatchesResponse(
+        ranking_rule=RANKING_RULE_AR,
+        notes=[
+            MatchNoteResponse(code=code, message_ar=NOTES_AR[code])
+            for code in found.result.notes
+        ],
+        lawyers=lawyers,
+    )
 
 
 @router.post(

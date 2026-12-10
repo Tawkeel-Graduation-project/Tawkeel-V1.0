@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -42,6 +43,11 @@ class User(Base):
 
 class LawyerProfile(Base):
     __tablename__ = "lawyer_profiles"
+    __table_args__ = (
+        CheckConstraint(
+            "rating IS NULL OR rating BETWEEN 1 AND 5", name="ck_lawyer_profiles_rating"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), unique=True)
@@ -55,6 +61,10 @@ class LawyerProfile(Base):
     verified_at: Mapped[datetime | None] = mapped_column(default=None)
     verified_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     bar_card_number: Mapped[str | None] = mapped_column(String(64), default=None)
+    # 1.0-5.0, one decimal; NULL until rated. Used to rank matches (SCRUM-352).
+    rating: Mapped[float | None] = mapped_column(
+        Numeric(2, 1, asdecimal=False), default=None
+    )
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

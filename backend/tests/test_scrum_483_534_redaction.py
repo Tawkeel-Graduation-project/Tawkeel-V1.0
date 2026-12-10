@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -48,9 +49,13 @@ def test_seal_and_open_encrypts_values_and_rejects_tampering() -> None:
     assert _open(sealed_1) == secret
     assert _open(sealed_2) == secret
 
-    tampered = sealed_1[:-2] + ("A" if sealed_1[-2] != "A" else "B") + sealed_1[-1]
-    with pytest.raises(RedactionCryptoError):
-        _open(tampered)
+    for sample in (secret, "01012345678", "a@b.eg"):
+        sealed = _seal(sample)
+        raw = bytearray(base64.urlsafe_b64decode(sealed))
+        raw[len(raw) // 2] ^= 0x01
+        tampered = base64.urlsafe_b64encode(bytes(raw)).decode()
+        with pytest.raises(RedactionCryptoError):
+            _open(tampered)
 
     with pytest.raises(RedactionCryptoError):
         open_value(
@@ -170,6 +175,8 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
     assert [(s.entity_type, s.text) for s in role_spans] == [
         (EntityType.PERSON, "أحمد")
     ]
+    def_spans = detector.detect("المدعي عليه كريم حضر الجلسة")
+    assert [(s.entity_type, s.text) for s in def_spans] == [(EntityType.PERSON, "كريم")]
 
 
 def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:
@@ -348,7 +355,6 @@ def test_default_audit_writer_fails_closed_when_db_commit_fails(monkeypatch) -> 
 def test_open_value_reads_legacy_v1_and_reuses_legacy_placeholder(
     monkeypatch,
 ) -> None:
-    import base64
     import hmac
 
     def _make_legacy_v1(secret_text: str, raw_key: str) -> str:

@@ -27,7 +27,7 @@ _AAD = b"tawkeel:redaction:placeholder:v1"
 _ENC_INFO = b"tawkeel:redaction:aes256gcm:v1"
 _HMAC_INFO = b"tawkeel:redaction:hmac-sha256:v1"
 
-# Read-only legacy format (main before SCRUM-534 cryptography migration).
+# Read-only legacy format; remove after re-seal job (SCRUM-616, target 2027-01-15).
 _LEGACY_VERSION_PREFIX = b"v1:"
 _LEGACY_NONCE_LEN = 16
 _LEGACY_MAC_LEN = 32

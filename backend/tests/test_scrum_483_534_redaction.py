@@ -159,6 +159,7 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
     # Phone numbers without +/00 or leading 0 must still be detected as PHONE.
     for phone in (
         "201012345678",
+        "0201012345678",
         "1012345678",
         "0020-010-1234-5678",
         "+20 10 1234 5678",
@@ -184,6 +185,15 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
     assert [(s.entity_type, s.text) for s in surname_spans] == [
         (EntityType.PERSON, "أحمد السيد")
     ]
+    assert [
+        (s.entity_type, s.text) for s in detector.detect("السيدة شهد محمود اتصلت بي")
+    ] == [(EntityType.PERSON, "شهد محمود")]
+    assert [(s.entity_type, s.text) for s in detector.detect("الموكل شهد أحمد")] == [
+        (EntityType.PERSON, "شهد أحمد")
+    ]
+    assert [(s.entity_type, s.text) for s in detector.detect("الأستاذ طالب حسن")] == [
+        (EntityType.PERSON, "طالب حسن")
+    ]
 
     # Ordinary legal phrases after a role (adjectives with «ال», entities, verbs)
     # must not be misclassified as person names.
@@ -194,6 +204,7 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
         "الشاهد الوحيد في القضية",
         "المدعى عليه شركة الأمل للتجارة",
         "المتهم هرب",
+        "المحامي سيتواصل معي",
     ):
         assert detector.detect(legal_phrase) == [], legal_phrase
 

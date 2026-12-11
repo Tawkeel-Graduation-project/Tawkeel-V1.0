@@ -25,6 +25,20 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def scan_text(rel_path: str, text: str) -> list[str]:
+    """Scan text from ``rel_path`` for potential committed secrets."""
+    findings: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for label, pattern in _PATTERNS:
+            for match in pattern.finditer(line):
+                token = match.group(0)
+                if token.startswith("sk-test-") or "replace_with" in token:
+                    continue
+                findings.append(f"{rel_path}:{lineno}: potential {label}")
+                break
+    return findings
+
+
 def scan_repository(repo_root: Path = _REPO_ROOT) -> list[str]:
     """Return human-readable findings for any tracked file containing a secret."""
     proc = subprocess.run(
@@ -45,12 +59,7 @@ def scan_repository(repo_root: Path = _REPO_ROOT) -> list[str]:
             text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            if "sk-test-" in line or "replace_with" in line:
-                continue
-            for label, pattern in _PATTERNS:
-                if pattern.search(line):
-                    findings.append(f"{rel_path}:{lineno}: potential {label}")
+        findings.extend(scan_text(rel_path, text))
     return findings
 
 

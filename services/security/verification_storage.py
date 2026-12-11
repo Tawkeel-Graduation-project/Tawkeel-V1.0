@@ -35,7 +35,7 @@ _ALLOWED_DOC_PREFIXES: tuple[bytes, ...] = (
     b"%PDF-",  # PDF
 )
 
-# Read-only legacy format (main before AES-256-GCM migration).
+# Read-only legacy format; remove after re-seal job (SCRUM-616, target 2027-01-15).
 _LEGACY_MAGIC = b"TWKDOC1:"
 _LEGACY_NONCE_LEN = 16
 _LEGACY_MAC_LEN = 32

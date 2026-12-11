@@ -21,10 +21,10 @@ _NATIONAL_ID_RE = re.compile(
     r"(?!\d)"
 )
 
-# Egyptian mobile numbers: 010/011/012/015 + 8 digits, optional +20 / 0020 / 20.
+# Egyptian mobile numbers: 010/011/012/015 + 8 digits, optional +20 / 0020 / 020 / 20.
 _PHONE_RE = re.compile(
     r"(?<!\d)"
-    r"(?:(?:\+|00)?20[\s-]?)?0?1[0125](?:[\s-]?\d){8}"
+    r"(?:(?:\+|00|0)?20[\s-]?)?0?1[0125](?:[\s-]?\d){8}"
     r"(?!\d)"
 )
 
@@ -104,10 +104,26 @@ _NON_NAME_WORDS: frozenset[str] = frozenset(
         "حضر",
         "قال",
         "ذكر",
-        "طالب",
         "يدعي",
         "أنكر",
         "اعترف",
+        "اتصل",
+        "اتصلت",
+        "بي",
+        "بنا",
+        "به",
+        "بها",
+        "لي",
+        "لنا",
+        "له",
+        "لها",
+        "سيتواصل",
+        "يتواصل",
+        "تواصل",
+        "معي",
+        "معنا",
+        "معه",
+        "معها",
         "بموجب",
         "بحسب",
         "وفقا",
@@ -162,7 +178,6 @@ _NON_NAME_WORDS: frozenset[str] = frozenset(
         "تخلف",
         "تغيب",
         "غاب",
-        "شهد",
         "يشهد",
         "حلف",
         "خالف",
@@ -195,8 +210,8 @@ def _trim_person_name(
     if after_role and words[0].group(0).startswith("ال"):
         return None
     kept: list[re.Match[str]] = []
-    for w in words:
-        if w.group(0) in _NON_NAME_WORDS:
+    for idx, w in enumerate(words):
+        if (after_role or idx > 0) and w.group(0) in _NON_NAME_WORDS:
             break
         kept.append(w)
     if not kept:
@@ -262,23 +277,28 @@ class RuleBasedDetector:
                     )
                 )
 
+        person_spans: list[Span] = []
         for pattern, after_role in (
-            (_HONORIFIC_PERSON_RE, False),
             (_ROLE_PERSON_RE, True),
+            (_HONORIFIC_PERSON_RE, False),
         ):
             for m in pattern.finditer(text):
+                if not after_role and any(
+                    s.start <= m.start() < s.end for s in person_spans
+                ):
+                    continue
                 trimmed = _trim_person_name(
                     m.group("name"), m.start("name"), after_role=after_role
                 )
                 if trimmed is not None:
                     start, end, val = trimmed
-                    spans.append(
-                        Span(
-                            entity_type=EntityType.PERSON,
-                            start=start,
-                            end=end,
-                            text=val,
-                        )
+                    span = Span(
+                        entity_type=EntityType.PERSON,
+                        start=start,
+                        end=end,
+                        text=val,
                     )
+                    person_spans.append(span)
+                    spans.append(span)
 
         return spans

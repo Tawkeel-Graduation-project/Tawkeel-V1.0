@@ -217,9 +217,15 @@ def test_role_isolation_across_admin_client_lawyer_endpoints() -> None:
 
 
 def test_secret_scanner_passes_on_repository() -> None:
+    from scripts.check_secrets import scan_repository, scan_text
+
+    # Safe placeholder/test tokens on a line must not hide a real secret on that line.
+    assert scan_text("example.env", "OPENAI_API_KEY=sk-test-fakekey1234567890") == []
+    sample_aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
+    assert scan_text("example.env", f"JWT=replace_with_key {sample_aws_key}") != []
+
     repo_root = Path(__file__).resolve().parents[2]
     if not (repo_root / ".git").exists() or shutil.which("git") is None:
         pytest.skip("No git repository present")
-    from scripts.check_secrets import scan_repository
 
     assert scan_repository() == []

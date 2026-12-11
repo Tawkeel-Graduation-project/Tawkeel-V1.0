@@ -155,7 +155,7 @@ const OUTAGE_TITLE_AR = chatNoticeCopy.temporarily_unavailable.title;
 export function chatServiceDisplay(code: string | undefined, backendRetryable: boolean | undefined): ChatServiceDisplay {
   switch (code) {
     case "rate_limited":
-      return { title: "أرسلت طلبات كثيرة في وقت قصير", retryable: true, showLawyerCta: false };
+      return { title: "تمهّل قليلاً", retryable: true, showLawyerCta: false };
     case "user_limit_reached":
       return { title: USER_LIMIT_TITLE_AR, retryable: false, showLawyerCta: false };
     case "invalid_request":

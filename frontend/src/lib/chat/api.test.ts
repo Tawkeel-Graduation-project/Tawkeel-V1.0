@@ -105,7 +105,7 @@ describe("failedFields", () => {
     ["timeout", true, OUTAGE_TITLE, true, true],
     ["configuration_error", false, OUTAGE_TITLE, false, true],
     ["budget_exceeded", false, OUTAGE_TITLE, false, true],
-    ["rate_limited", true, "أرسلت طلبات كثيرة في وقت قصير", true, false],
+    ["rate_limited", true, "تمهّل قليلاً", true, false],
     ["user_limit_reached", false, USER_LIMIT_TITLE_AR, false, false],
     ["invalid_request", false, "تعذّر معالجة السؤال", false, false],
     ["something_new", undefined, OUTAGE_TITLE, true, true],

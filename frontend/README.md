@@ -8,6 +8,7 @@ npm install
 npm run dev        # http://localhost:3000
 npm run build && npm start
 npm run lint
+npm test           # Vitest unit tests (src/**/*.test.ts)
 ```
 
 > Next.js 16 changes some APIs: error boundaries receive `retry` instead of `reset`, and `cacheComponents` is on.

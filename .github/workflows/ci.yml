@@ -58,6 +58,31 @@ jobs:
           TEST_DATABASE_URL: postgresql://test_user:test_password@localhost:5432/tawkeel_test
         run: uv run pytest -q
 
+  frontend:
+    name: Frontend lint, test and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Unit tests
+        run: npm test
+      # No NEXT_PUBLIC_API_URL: the build uses practice mode, like a fresh checkout.
+      - name: Build
+        run: npm run build
+
   docker-build:
     name: Build Docker image
     runs-on: ubuntu-latest

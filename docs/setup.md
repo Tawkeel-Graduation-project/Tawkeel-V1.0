@@ -184,7 +184,10 @@ npm run dev        # Starts Next.js dev server at http://localhost:3000
 npm run build      # Creates production build
 npm start          # Runs production server
 npm run lint       # Runs ESLint checks
+npm test           # Runs the Vitest unit tests (src/**/*.test.ts)
 ```
+
+CI runs `npm ci`, `npm run lint`, `npm test` and `npm run build` for every pull request (the `frontend` job in `.github/workflows/ci.yml`).
 
 ## Defaults adopted in SCRUM-293 (pending backend-owner confirmation)
 

@@ -5,11 +5,10 @@ import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowDown, Briefcase, RotateCcw, Scale, WifiOff } from "lucide-react";
 import type { ChatMessage, ChatStatus, Citation } from "@/lib/chat/types";
 import { streamLegalResponse } from "@/lib/chat/mock-stream";
-import { ChatApiError, askLegalAssistantStream, chatUsesBackend } from "@/lib/chat/api";
+import { askLegalAssistantStream, chatUsesBackend, failedFields } from "@/lib/chat/api";
 import { useAuth } from "@/lib/auth/auth-context";
-import { startIntake } from "@/lib/intake/api";
+import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy, intakeErrorMessage } from "@/lib/intake/copy";
-import { USER_LIMIT_TITLE_AR } from "@/lib/errors";
 import { Button } from "@/components/ui";
 import { ChatEmptyState } from "./chat-empty-state";
 import { ChatInput } from "./chat-input";
@@ -69,6 +68,9 @@ export function ChatScreen() {
   const [requestOpen, setRequestOpen] = useState(false);
   const [requestLoading, setRequestLoading] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
+  // False when starting the request failed in a way a retry can't fix
+  // (e.g. the AI budget is used up): the dialog then offers no retry.
+  const [requestRetryable, setRequestRetryable] = useState(true);
   /** Returned by the first start, so a second click reuses the same intake. */
   const [intakeConversationId, setIntakeConversationId] = useState<string | null>(null);
 
@@ -221,33 +223,15 @@ export function ChatScreen() {
             setStatus("idle");
             setMessages((prev) => prev.filter((m) => m.id !== assistantId));
           } else {
-            const kind = err instanceof ChatApiError ? err.message : "general";
-            // SCRUM-527: the backend's own Arabic message (stream error event,
-            // 503 budget_exceeded, 429 user_limit_reached) is shown as is, and
-            // "retry" only when it says retrying can help.
-            const service = err instanceof ChatApiError && kind === "service" ? err : null;
-            const msg = service?.messageAr
-              ? service.messageAr
-              : kind === "network"
-                ? "تعذّر الاتصال بالمساعد القانوني. تحقّق من اتصالك ثم أعد المحاولة."
-                : kind === "unauthorized"
-                  ? "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى."
-                  : "حدث خطأ غير متوقع أثناء معالجة السؤال القانوني.";
+            // SCRUM-527 / SCRUM-615: the backend's own Arabic message is shown
+            // as is, with the title and actions its code calls for.
+            const fields = failedFields(err);
             setStatus("error");
-            setErrorText(msg);
+            setErrorText(fields.errorMessage);
             // Sentences already streamed are dropped on purpose: their
             // citations only come with the final reply, and an answer is
             // never shown without its sources.
-            const failed: ChatMessage = {
-              ...assistantMessage,
-              status: "error",
-              errorType: service ? "temporarily_unavailable" : kind === "network" ? "network" : "general",
-              errorMessage: msg,
-              ...(service?.code === "user_limit_reached" ? { errorTitle: USER_LIMIT_TITLE_AR } : {}),
-              ...(service
-                ? { notice: { kind: "temporarily_unavailable", message: msg, retryable: service.retryable ?? true } }
-                : {}),
-            };
+            const failed: ChatMessage = { ...assistantMessage, status: "error", ...fields };
             setMessages((prev) =>
               prev.some((m) => m.id === assistantId)
                 ? prev.map((m) => (m.id === assistantId ? failed : m))
@@ -336,12 +320,14 @@ export function ChatScreen() {
 
   function openRequestLawyer() {
     setRequestError(null);
+    setRequestRetryable(true);
     setRequestOpen(true);
   }
 
   const closeRequestLawyer = useCallback(() => {
     setRequestOpen(false);
     setRequestError(null);
+    setRequestRetryable(true);
   }, []);
 
   async function handleConfirmRequestLawyer() {
@@ -357,6 +343,7 @@ export function ChatScreen() {
       router.push(`/client/requests/${intake.id}`);
     } catch (err) {
       setRequestError(intakeErrorMessage(err));
+      setRequestRetryable(!(err instanceof IntakeError && err.retryable === false));
     } finally {
       setRequestLoading(false);
     }
@@ -527,6 +514,7 @@ export function ChatScreen() {
         open={requestOpen}
         loading={requestLoading}
         error={requestError}
+        canRetry={requestRetryable}
         onConfirm={handleConfirmRequestLawyer}
         onCancel={closeRequestLawyer}
       />

@@ -17,7 +17,12 @@
 
 import type { ChatClaim, ChatErrorType, ChatMessage, ChatNotice, ChatReplyKind, Citation } from "./types";
 import { noticeConsentRequired } from "@/lib/legal/api";
-import { RATE_LIMIT_MESSAGE_AR } from "@/lib/errors";
+import {
+  CONSENT_REQUIRED_MESSAGE_AR,
+  CONSENT_REQUIRED_TITLE_AR,
+  RATE_LIMIT_MESSAGE_AR,
+  chatServiceDisplay,
+} from "@/lib/errors";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
 
@@ -104,16 +109,20 @@ export function toAssistantFields(reply: ReplyResponse): AssistantFields {
   };
 }
 
+export type ChatApiErrorKind = "network" | "unauthorized" | "consent_required" | "general" | "service";
+
 /**
  * Thrown when no answer came back. `message` is the kind: "network",
- * "unauthorized", "general", or "service" for a failure the backend explained
- * in Arabic (SCRUM-527): the stream's last `error` event, or a 503
- * `budget_exceeded` / 429 `user_limit_reached` body. Then `messageAr` is
- * shown as is and `retryable` decides whether "retry" is offered.
+ * "unauthorized", "consent_required" (403: the terms and privacy notice must
+ * be accepted first, SCRUM-615), "general", or "service" for a failure the
+ * backend explained in Arabic (SCRUM-527): the stream's last `error` event,
+ * or a 503 `budget_exceeded` / 429 `user_limit_reached` body. Then
+ * `messageAr` is shown as is, `retryable` decides whether "retry" is offered
+ * and `code` picks the title.
  */
 export class ChatApiError extends Error {
   constructor(
-    kind: "network" | "unauthorized" | "general" | "service",
+    kind: ChatApiErrorKind,
     public messageAr?: string,
     public retryable?: boolean,
     public code?: string,
@@ -122,14 +131,57 @@ export class ChatApiError extends Error {
   }
 }
 
+/** The error fields of the assistant message when no answer came back. */
+export type FailedFields = Required<Pick<ChatMessage, "errorType" | "errorMessage">> &
+  Pick<ChatMessage, "errorTitle" | "notice">;
+
+/**
+ * What the chat shows for anything `askLegalAssistantStream` threw
+ * (SCRUM-527, SCRUM-615): the backend's Arabic message as is, with the title
+ * and actions its `code` calls for; fixed Arabic text otherwise.
+ */
+export function failedFields(err: unknown): FailedFields {
+  const kind = err instanceof ChatApiError ? err.message : "general";
+  if (err instanceof ChatApiError && kind === "service" && err.messageAr) {
+    const display = chatServiceDisplay(err.code, err.retryable);
+    return {
+      errorType: "temporarily_unavailable",
+      errorMessage: err.messageAr,
+      errorTitle: display.title,
+      notice: {
+        kind: "temporarily_unavailable",
+        message: err.messageAr,
+        retryable: display.retryable,
+        showLawyerCta: display.showLawyerCta,
+      },
+    };
+  }
+  if (kind === "consent_required") {
+    // Retry helps once the consent gate has been accepted.
+    return {
+      errorType: "general",
+      errorMessage: CONSENT_REQUIRED_MESSAGE_AR,
+      errorTitle: CONSENT_REQUIRED_TITLE_AR,
+      notice: { kind: "temporarily_unavailable", message: CONSENT_REQUIRED_MESSAGE_AR, retryable: true, showLawyerCta: false },
+    };
+  }
+  if (kind === "network") {
+    return { errorType: "network", errorMessage: "تعذّر الاتصال بالمساعد القانوني. تحقّق من اتصالك ثم أعد المحاولة." };
+  }
+  if (kind === "unauthorized") {
+    return { errorType: "general", errorMessage: "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى." };
+  }
+  return { errorType: "general", errorMessage: "حدث خطأ غير متوقع أثناء معالجة السؤال القانوني." };
+}
+
 interface ServiceError {
   code?: unknown;
   message_ar?: unknown;
   retryable?: unknown;
 }
 
-/** A backend-explained failure, or null if `data` isn't one. */
-function serviceError(data: ServiceError | null | undefined): ChatApiError | null {
+/** A backend-explained failure, or null if `data` isn't one. Exported for tests. */
+export function serviceError(data: ServiceError | null | undefined): ChatApiError | null {
   if (!data || typeof data.message_ar !== "string" || !data.message_ar.trim()) return null;
   return new ChatApiError(
     "service",
@@ -139,9 +191,14 @@ function serviceError(data: ServiceError | null | undefined): ChatApiError | nul
   );
 }
 
-/** The error for a failed response: the backend's Arabic message when it sent one. */
-async function failure(res: Response): Promise<ChatApiError> {
-  await noticeConsentRequired(res);
+/**
+ * The error for a failed response: the backend's Arabic message when it sent
+ * one. A 403 consent_required also opens <ConsentGate>. Exported for tests.
+ */
+export async function failure(res: Response): Promise<ChatApiError> {
+  if (await noticeConsentRequired(res)) {
+    return new ChatApiError("consent_required", CONSENT_REQUIRED_MESSAGE_AR, true, "consent_required");
+  }
   if (res.status === 401) return new ChatApiError("unauthorized");
   let explained: ChatApiError | null = null;
   try {
@@ -248,6 +305,10 @@ export async function askLegalAssistantStream(
         } else if (event.type === "reply") {
           return { conversationId: started, fields: toAssistantFields(event.reply) };
         } else if (event.type === "error") {
+          // Nothing useful follows an error event: release the connection
+          // now instead of reading on (SCRUM-615). Not awaited, so a slow
+          // or failing cancel never hides the message.
+          reader.cancel().catch(() => {});
           throw serviceError(event.error) ?? new ChatApiError("general");
         }
       }

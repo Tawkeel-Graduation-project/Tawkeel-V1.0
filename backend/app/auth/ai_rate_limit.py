@@ -1,4 +1,4 @@
-"""Per-user and per-IP rate limiting for all AI endpoints (SCRUM-520)."""
+"""Per-user rate limiting for all AI endpoints (SCRUM-520)."""
 
 from __future__ import annotations
 
@@ -10,9 +10,15 @@ from functools import lru_cache
 from threading import Lock
 from typing import Callable
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, status
 
+from app.auth.dependencies import get_current_user
 from app.core.config import get_settings
+from app.db.models import User
+
+AI_RATE_LIMIT_MESSAGE_AR = (
+    "لقد أرسلت عدداً كبيراً من الطلبات خلال وقت قصير. حاول مرة أخرى بعد دقيقة."
+)
 
 
 @dataclass
@@ -74,17 +80,19 @@ def get_ai_rate_limiter() -> AIRateLimiter:
 
 
 def enforce_ai_rate_limit(
-    request: Request,
+    current_user: User = Depends(get_current_user),
     limiter: AIRateLimiter = Depends(get_ai_rate_limiter),
 ) -> None:
-    """FastAPI dependency enforcing rate limits on every AI endpoint."""
-    ip = request.client.host if request.client else "unknown"
-    auth = request.headers.get("authorization", "")
-    key = f"ai:auth:{hash(auth)}" if auth else f"ai:ip:{ip}"
-    retry_after = limiter.check(key)
+    """FastAPI dependency enforcing per-user rate limits on every AI endpoint."""
+    user_key = str(current_user.id or current_user.email)
+    retry_after = limiter.check(f"ai:user:{user_key}")
     if retry_after is not None:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="AI rate limit exceeded",
+            detail={
+                "code": "rate_limited",
+                "message_ar": AI_RATE_LIMIT_MESSAGE_AR,
+                "retryable": True,
+            },
             headers={"Retry-After": str(retry_after)},
         )

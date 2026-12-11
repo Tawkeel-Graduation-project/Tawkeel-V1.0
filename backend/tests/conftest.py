@@ -12,18 +12,33 @@ os.environ.setdefault(
     "JWT_SECRET_KEY",
     "test_jwt_secret_key_at_least_32_characters_long_for_testing",
 )
+os.environ.setdefault(
+    "REDACTION_ENCRYPTION_KEY",
+    "test_redaction_encryption_key_at_least_32_chars_separate",
+)
+os.environ.setdefault(
+    "REDACTION_HMAC_KEY",
+    "test_redaction_hmac_key_at_least_32_characters_separate",
+)
+os.environ.setdefault(
+    "VERIFICATION_ENCRYPTION_KEY",
+    "test_verification_encryption_key_at_least_32_chars_sep",
+)
 
 
 @pytest.fixture(autouse=True)
 def _reset_ai_rate_limiter():
     from app.auth.ai_rate_limit import get_ai_rate_limiter
+    from app.auth.guest_abuse import get_guest_abuse_limiter
+    from app.auth.security import clear_revoked_tokens
 
     get_ai_rate_limiter.cache_clear()
+    get_guest_abuse_limiter.cache_clear()
+    clear_revoked_tokens()
     yield
     get_ai_rate_limiter.cache_clear()
-
-
-import pytest  # noqa: E402
+    get_guest_abuse_limiter.cache_clear()
+    clear_revoked_tokens()
 
 
 @pytest.fixture(autouse=True)

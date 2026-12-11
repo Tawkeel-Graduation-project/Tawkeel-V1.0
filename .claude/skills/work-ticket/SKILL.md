@@ -1,12 +1,12 @@
 ---
 name: work-ticket
-description: Take one Tawkeel Jira ticket (or up to 3 small related tickets combined) from start to pull request — read the Jira ticket, its parent story and the PRD, branch, plan, build with tests, check, open the PR and update the Jira ticket. Use when a developer types /work-ticket SCRUM-<n>, or says "start SCRUM-n" or "ship SCRUM-n".
+description: Take one Tawkeel ticket (or up to 3 small related tickets combined) from start to pull request — read the ticket in Jira and its GitHub issue, its parent story and the PRD, branch, plan, build with tests, check, open the PR and update both Jira and the GitHub Project. Use when a developer types /work-ticket SCRUM-<n> or /work-ticket #<issue>, or says "start SCRUM-n" or "ship SCRUM-n".
 disable-model-invocation: true
 ---
 
 # Work a ticket
 
-`/work-ticket SCRUM-<n>` takes Jira ticket `SCRUM-<n>` from start to an open pull request in this repo (`Tawkeel-Graduation-project/Tawkeel-V1.0`). A plain number (`/work-ticket 352`) means `SCRUM-352`. `/work-ticket SCRUM-<n> SCRUM-<m> …` does up to 3 tickets in **one** pull request, only if they pass the combine rules (step 2b). `/work-ticket SCRUM-<n> ship` runs only the shipping part (step 6 on).
+`/work-ticket SCRUM-<n>` takes Jira ticket `SCRUM-<n>` from start to an open pull request in this repo (`Tawkeel-Graduation-project/Tawkeel-V1.0`). A plain number (`/work-ticket 352`) means `SCRUM-352`. `/work-ticket #460` means GitHub issue #460: read its title (`SCRUM-<n>: …`) to get the Jira key. `/work-ticket SCRUM-<n> SCRUM-<m> …` does up to 3 tickets in **one** pull request, only if they pass the combine rules (step 2b). `/work-ticket SCRUM-<n> ship` runs only the shipping part (step 6 on).
 
 **Why combine:** every pull request runs CI (lint, tests with a database, Docker build). Fewer, small-but-related PRs save CI minutes and review time. Big or risky work stays alone so reviews stay careful.
 
@@ -23,14 +23,48 @@ Always write tests for business rules, request states, approval gates, permissio
 
 Always run code review and a security review on the diff before opening the PR.
 
-## Jira
+## Tracking: Jira and GitHub (during the move)
+
+The team is moving from Jira to GitHub. Until the developer says the move is finished, **every ticket lives in both places, and the skill updates both**: status, comments, labels. Never update only one.
+
+Each Jira ticket `SCRUM-<n>` has one GitHub issue titled `SCRUM-<n>: <summary>` (with the same key in the Project's **Jira key** field). Issues made after the move may have no Jira ticket: then work on GitHub only, and say so in the report.
+
+**If Jira and GitHub disagree** (status, assignee, description, acceptance criteria), Jira is the source of truth for now. Tell the developer what differs; don't fix the other side quietly.
+
+### Jira
 
 - Site: `nouramshousha.atlassian.net`, project key `SCRUM`, board 1 (sprints named `SCRUM Sprint <n>`).
 - Use the Atlassian (Jira) MCP tools. If they are not connected, stop and ask the developer to add them: `claude mcp add --transport http atlassian https://mcp.atlassian.com/v1/mcp`, then `/mcp` to sign in.
-- Statuses: **Idea** (not ready) → **To Do** (ready) → **In Progress** → **Done**. There is no "In review" status.
+- Statuses: **Idea** (not ready) → **To Do** (ready) → **In Progress** → **In Review** → **Done**.
 - Work types: Epic → Story / Task / Bug → Subtask. Subtasks of one story are the usual unit of work.
 - Labels show the area and the release: `frontend`, `backend`, `agent`, `security`, `eval`, `bug`, `ocr`, and `jan-must` / `jan-should` / `jan-mvp` / `final-june`.
-- **Only change tickets assigned to the developer running this skill.** Never move, reassign or edit someone else's ticket. Comments on other tickets are fine when you need to ask something.
+
+### GitHub
+
+- Repo `Tawkeel-Graduation-project/Tawkeel-V1.0`, org Project **#1 "Tawkeel Board"**. Use `gh` (run `gh auth status` first; if the `project` scope is missing: `gh auth refresh -s project`).
+- Issue types match Jira: Epic, Story, Task, Bug, Subtask. The parent story is the issue's **Parent issue**.
+- Project fields: **Status** (To Do → In Progress → In Review → Done), **Sprint** (iteration), **Module** (the epic), **Priority**, **Jira key**. Area and release are labels, as in Jira.
+- Find the issue for a Jira key (check the exact prefix, so `SCRUM-61` does not match `SCRUM-614`):
+
+```bash
+gh issue list --state all --search "SCRUM-<n> in:title" --json number,title \
+  --jq '.[] | select(.title | startswith("SCRUM-<n>:"))'
+```
+
+- Move an issue on the board (Status option ids: To Do `64e38e2e`, In Progress `0497951a`, In Review `e793e9e8`, Done `2670c2d9`):
+
+```bash
+ITEM=$(gh api graphql -F n=<issue> -f query='query($n:Int!){repository(owner:"Tawkeel-Graduation-project",name:"Tawkeel-V1.0"){issue(number:$n){projectItems(first:5){nodes{id project{number}}}}}}' \
+  --jq '.data.repository.issue.projectItems.nodes[] | select(.project.number==1) | .id')
+gh project item-edit --project-id PVT_kwDOE_MN2s4Bnf1L --id "$ITEM" \
+  --field-id PVTSSF_lADOE_MN2s4Bnf1LzhmEK9U --single-select-option-id <option-id>
+```
+
+### Both
+
+- **Only change tickets assigned to the developer running this skill** (Jira assignee and GitHub assignee). Never move, reassign or edit someone else's ticket. Comments on other tickets are fine when you need to ask something.
+- "Move the ticket to X" in this skill means: move the Jira ticket **and** set the GitHub issue's Project Status to X.
+- "Comment on the ticket" means: the same comment on the Jira ticket **and** on the GitHub issue (`gh issue comment <issue> --body …`), @mentioning the person in each (Jira name / GitHub login, from the table below).
 
 ## Who owns what
 
@@ -64,6 +98,7 @@ If the working tree is not clean, stop and tell the developer. Do not stash or r
 
 With the Jira tools, read:
 - the ticket: summary, description, acceptance criteria ("Done when"), labels, assignee, status, sprint, comments;
+- its GitHub issue (`gh issue view <issue> --comments --json title,body,assignees,labels,state,projectItems,comments`): comments posted only on GitHub count too;
 - its **parent** story (and the epic) — acceptance criteria often live on the story;
 - its links: "is blocked by" tickets and their status;
 - the PRD section for the story id.
@@ -75,18 +110,20 @@ With the Jira tools, read:
 - there are no acceptance criteria on the ticket, its story or in the PRD.
 
 **Waiting for someone.** When you stop for someone (a decision, a missing detail, a layer question):
-1. Post the question as a Jira comment on the ticket and @mention that person.
-2. Add the label `needs-decision` (business or product point for Noura) or `needs-info` (a missing detail).
+1. Comment on the ticket (Jira and GitHub) with the question and @mention that person.
+2. Add the label `needs-decision` (business or product point for Noura) or `needs-info` (a missing detail), in Jira and on the GitHub issue (`gh issue edit <issue> --add-label needs-decision`). If the GitHub label does not exist yet: `gh label create needs-decision` / `gh label create needs-info`.
 3. Tell the developer the ticket now waits. Do not start building.
 
-When the answer comes, remove the label and go on.
+When the answer comes (on either side), remove the label in both places and go on.
 
 ## 2b. Combine small tickets (save CI minutes)
 
 Do this for every `/work-ticket` run, even with one ticket.
 
-1. List the developer's other ready tickets:
+1. List the developer's other ready tickets in Jira:
    `project = SCRUM AND assignee = currentUser() AND status = "To Do" AND sprint in openSprints() ORDER BY rank`
+   and on the board, to catch issues made only on GitHub:
+   `gh project item-list 1 --owner Tawkeel-Graduation-project --limit 1000 --format json --jq '.items[] | select(.status == "To Do" and (.assignees // [] | index("<login>"))) | {n: .content.number, t: .title, sprint: .sprint.title}'` (keep the current sprint only)
 2. Read each candidate (step 2) and keep it **only if all of these are true**, for it **and** for `SCRUM-<n>`:
    - same parent story (or, for bugs and tasks, the same epic and the same area label);
    - assigned to the same developer;
@@ -105,7 +142,7 @@ Do this for every `/work-ticket` run, even with one ticket.
 
 ## 3. Claim it
 
-- Move the ticket to **In Progress** in Jira (only if it is assigned to the developer).
+- Move the ticket to **In Progress** in Jira **and** on the GitHub board (only if it is assigned to the developer).
 - Create the branch, using the repo's naming:
 
 ```bash
@@ -128,7 +165,7 @@ Show the plan, then continue unless the developer asked to approve plans first. 
 - Frontend: read the right guide in `node_modules/next/dist/docs/` before writing Next.js code (see `frontend/AGENTS.md`). For UI work, follow the repo's design skills (`unslop-ui`, `web-design-guidelines`).
 - Stay inside the ticket(s). Write extra work down for the final report instead of doing it.
 - **Gap, bug, edge case or design change:** don't decide it in code.
-  - A business or product point: Jira comment, @mention Noura, label `needs-decision`.
+  - A business or product point: comment on the ticket (Jira and GitHub), @mention Noura, label `needs-decision`.
   - A layer point: ask the layer owner the same way.
   - A docs change (API contract, AI behaviour, security design, configuration): update the right file in `docs/` in the same PR. A change to an API the frontend uses also updates the contract tests (`backend/tests/test_frontend_contract.py`).
 - **Never:**
@@ -196,6 +233,7 @@ gh pr create --base main
 PR title: `<type>: <what changed> (SCRUM-<n>)`, like the repo's commits.
 
 PR body:
+- `Closes #<issue>` for each GitHub issue (one line each), so merging closes it;
 - the Jira key(s) with links (`https://nouramshousha.atlassian.net/browse/SCRUM-<n>`);
 - the PRD story id and the acceptance criteria covered;
 - the security points touched (or "none");
@@ -206,7 +244,7 @@ PR body:
 
 Ask for the review from step "Reviews" (`gh pr edit --add-reviewer <login>`).
 
-Then in Jira, on each ticket: add a comment with the PR link. Leave the status **In Progress** until the PR is merged (there is no "In review" status).
+Then on each ticket, in Jira **and** GitHub: comment with the PR link, and move it to **In Review**. (The `Closes #<issue>` line also links the PR to the issue on GitHub.)
 
 ## 8. Report
 
@@ -214,11 +252,15 @@ Five lines at most:
 - what changed;
 - how it was checked;
 - the PR link;
-- anything left or found (with the Jira comment link);
-- the developer's next ready ticket: `project = SCRUM AND assignee = currentUser() AND status = "To Do" AND sprint in openSprints() ORDER BY rank`.
+- anything left or found (with the Jira and GitHub comment links), and any place where Jira and GitHub disagreed;
+- the developer's next ready ticket (same queries as step 2b, Jira and GitHub).
 
 ## 9. After merge
 
-- Move the ticket(s) to **Done** (only the developer's own).
-- If every subtask of the parent story is now Done, tell the developer so they can close the story — don't close it yourself unless it is theirs.
-- If this was a backend change that a frontend ticket waits on, comment on that frontend ticket, one line per endpoint, e.g. "POST /client/requests is merged to main. Contract test updated."
+- Move the ticket(s) to **Done** in Jira and on the GitHub board (only the developer's own). The GitHub issue closes itself from `Closes #<issue>`; check it did, and that its Status is Done.
+- If every subtask of the parent story is now Done (Jira, or the parent issue's sub-issues progress on GitHub), tell the developer so they can close the story — don't close it yourself unless it is theirs.
+- If this was a backend change that a frontend ticket waits on, comment on that frontend ticket (Jira and GitHub), one line per endpoint, e.g. "POST /client/requests is merged to main. Contract test updated."
+
+## When the move is finished
+
+When the developer says the team has stopped using Jira: delete the "Tracking" rules about Jira and "Jira is the source of truth", make GitHub issues (`#<issue>`) the main input, and drop the JQL queries and Jira steps. Keep the `SCRUM-<n>` titles for history.

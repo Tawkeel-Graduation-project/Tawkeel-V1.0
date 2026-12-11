@@ -9,11 +9,18 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from functools import lru_cache
 from threading import Lock
-from typing import Callable
+from typing import Any, Callable
 
 import jwt
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 
+from app.auth.dependencies import bearer_scheme
 from app.core.config import JWT_ALGORITHM, get_settings
+
+GUEST_RATE_LIMIT_MESSAGE_AR = (
+    "لقد أرسلت عدداً كبيراً من الطلبات خلال وقت قصير. حاول مرة أخرى بعد قليل."
+)
 
 
 @dataclass
@@ -122,3 +129,54 @@ def issue_guest_token(*, device_id: str, ip: str) -> tuple[str, int]:
         payload, s.jwt_secret_key.get_secret_value(), algorithm=JWT_ALGORITHM
     )
     return token, ttl
+
+
+def decode_guest_token(token: str) -> dict[str, Any]:
+    """Decode and validate a signed guest JWT."""
+    s = get_settings()
+    payload = jwt.decode(
+        token,
+        s.jwt_secret_key.get_secret_value(),
+        algorithms=[JWT_ALGORITHM],
+        options={"require": ["exp", "sub", "iat"]},
+    )
+    if payload.get("role") != "guest" or not payload.get("device_id"):
+        raise jwt.InvalidTokenError("Not a valid guest token")
+    return payload
+
+
+def enforce_guest_ai_rate_limit(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    limiter: GuestAbuseLimiter = Depends(get_guest_abuse_limiter),
+) -> dict[str, Any]:
+    """Validate guest token and enforce per-IP and per-device AI rate limits.
+
+    Dependency ready for guest AI endpoints once implemented (SCRUM-489/538).
+    """
+    unauthorized = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate guest credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if credentials is None or not credentials.credentials:
+        raise unauthorized
+    try:
+        claims = decode_guest_token(credentials.credentials)
+    except jwt.PyJWTError as exc:
+        raise unauthorized from exc
+
+    ip = request.client.host if request.client else "unknown"
+    device_id = str(claims["device_id"])
+    retry_after = limiter.check_ai_call(ip=ip, device_id=device_id)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "rate_limited",
+                "message_ar": GUEST_RATE_LIMIT_MESSAGE_AR,
+                "retryable": True,
+            },
+            headers={"Retry-After": str(retry_after)},
+        )
+    return claims

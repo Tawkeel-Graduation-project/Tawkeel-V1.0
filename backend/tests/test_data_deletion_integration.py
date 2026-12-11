@@ -465,8 +465,8 @@ def test_lawyer_without_open_cases_is_anonymized(db, api, store) -> None:
         ]
     )
     db.commit()
-    store.save(profile.id, "id_card", b"id")
-    store.save(profile.id, "selfie", b"me")
+    store.save(profile.id, "id_card", b"\xff\xd8\xff\xe0id")
+    store.save(profile.id, "selfie", b"\x89PNG\r\n\x1a\nme")
 
     resp = _delete(api, lawyer)
     assert resp.status_code == 200, resp.text

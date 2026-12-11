@@ -105,7 +105,11 @@ def get_verification_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Verification document not found",
         ) from exc
-    return Response(content=content, media_type="application/octet-stream")
+    return Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # --- LLM usage (SCRUM-484) ------------------------------------------------------

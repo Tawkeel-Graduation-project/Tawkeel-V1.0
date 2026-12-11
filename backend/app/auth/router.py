@@ -1,10 +1,11 @@
 """FastAPI router for authentication endpoints."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
 from services.legal.consent import missing_account_consents
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import get_current_user
+from app.auth.dependencies import bearer_scheme, get_current_user
 from app.auth.email import normalize_email
 from app.auth.rate_limit import RateLimiter, get_login_rate_limiter
 from app.auth.schemas import (
@@ -14,7 +15,11 @@ from app.auth.schemas import (
     UserRegister,
     UserResponse,
 )
-from app.auth.security import create_access_token
+from app.auth.security import (
+    create_access_token,
+    decode_access_token,
+    revoke_token,
+)
 from app.auth.service import authenticate_user, register_user
 from app.core.config import get_settings
 from app.db.models import User
@@ -99,3 +104,17 @@ def get_me(
         **UserResponse.model_validate(current_user).model_dump(),
         consent_required=missing_account_consents(db, current_user.id),
     )
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    _current_user: User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> None:
+    """Revoke the current bearer access token's JTI until expiration (SCRUM-569)."""
+    if credentials is not None and credentials.credentials:
+        payload = decode_access_token(credentials.credentials)
+        jti = payload.get("jti")
+        exp = payload.get("exp")
+        if jti:
+            revoke_token(str(jti), exp=float(exp) if exp is not None else None)

@@ -275,58 +275,91 @@ def load_dataset(path: Path) -> list[dict[str, Any]]:
 
 
 async def run_live_evaluation(
-    eval_set_path: Path, output_path: Path | None, verified_only: bool
-) -> None:
-    """Connect to live database and embedder, verifying readiness before run."""
-    _ = load_dataset(eval_set_path)
+    eval_set_path: Path,
+    output_path: Path | None,
+    verified_only: bool,
+    *,
+    embedder: QueryEmbedderProtocol | None = None,
+    retriever: RetrieverProtocol | None = None,
+) -> dict[str, Any]:
+    """Run the questions against the app's real embedder and ``legal_chunks``.
 
-    # 1. Check real embedder implementation
+    Uses the same pieces as the chat: ``OllamaEmbedder`` for the query and
+    ``PgVectorRetriever`` over the database (SCRUM-583). Tests pass their own
+    ``embedder`` and ``retriever``. Refuses to run on an empty table, so no
+    number is ever reported without real data.
+    """
+    questions = load_dataset(eval_set_path)
+    if embedder is not None and retriever is not None:
+        return _finish(
+            await evaluate_retrieval(
+                questions, retriever, embedder, verified_only=verified_only
+            ),
+            output_path,
+        )
+
+    import os
+
+    from services.rag.embedder import (
+        DEFAULT_API_BASE,
+        DEFAULT_EMBEDDING_MODEL,
+        OllamaEmbedder,
+    )
+    from services.rag.retrieval import PgVectorRetriever
+    from sqlalchemy import create_engine, func, select
+    from sqlalchemy.orm import Session
+
+    from app.core.config import get_settings
+    from app.db.models import LegalChunk
+
+    live_embedder = embedder or OllamaEmbedder(
+        model=os.environ.get("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        api_base=os.environ.get("EMBEDDING_API_BASE")
+        or os.environ.get("LLM_API_BASE")
+        or DEFAULT_API_BASE,
+    )
     try:
-        import services.rag.retrieval as rag_retrieval
-
-        # Check if an embedder implementation class exists beyond the Protocol
-        embedder_cls = getattr(rag_retrieval, "SnowflakeQueryEmbedder", None)
-        if embedder_cls is None:
-            raise RuntimeError(
-                "Real QueryEmbedder (snowflake-arctic-embed-l-v2.0) is not yet "
-                "implemented in services.rag.retrieval. "
-                "Evaluation aborted without inventing numbers."
-            )
-    except Exception as exc:
-        if isinstance(exc, RuntimeError):
-            raise
-        raise RuntimeError(
-            f"Failed to check QueryEmbedder: {exc}. "
-            "Evaluation aborted without inventing numbers."
-        ) from exc
-
-    # 2. Check database connectivity and embedded chunks count
-    try:
-        from sqlalchemy import create_engine, func, select
-
-        from app.core.config import get_settings
-        from app.db.models import LegalChunk
-
-        settings = get_settings()
         engine = create_engine(
-            settings.sqlalchemy_database_url,
+            get_settings().sqlalchemy_database_url,
             connect_args={"connect_timeout": 3},
         )
-        with engine.connect() as conn:
-            query = select(func.count(LegalChunk.id)).where(
-                LegalChunk.embedding.is_not(None)
+        with Session(engine) as session:
+            count = session.scalar(
+                select(func.count(LegalChunk.id)).where(
+                    LegalChunk.embedding.is_not(None)
+                )
             )
-            count = conn.scalar(query)
             if not count:
                 raise RuntimeError(
                     "Database table 'legal_chunks' has 0 embedded records. "
-                    "Evaluation aborted without inventing numbers."
+                    "Load a corpus first (scripts/load_corpus.py)."
                 )
+            report = await evaluate_retrieval(
+                questions,
+                retriever or PgVectorRetriever(session),
+                live_embedder,
+                verified_only=verified_only,
+            )
+    except RuntimeError:
+        raise
     except Exception as exc:
+        first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
         raise RuntimeError(
-            f"Database retrieval check failed: {exc}. "
-            "Evaluation aborted without inventing numbers."
+            f"Live retrieval evaluation failed ({type(exc).__name__}): {first_line}. "
+            "Check DATABASE_URL and the .env settings, and that Ollama is running."
         ) from exc
+    return _finish(report, output_path)
+
+
+def _finish(report: dict[str, Any], output_path: Path | None) -> dict[str, Any]:
+    print(format_console_report(report))
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        print(f"Report written to {output_path}")
+    return report
 
 
 def main() -> None:

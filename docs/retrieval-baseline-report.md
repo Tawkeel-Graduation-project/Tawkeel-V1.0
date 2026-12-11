@@ -71,6 +71,16 @@ uv run python scripts/eval_retrieval.py --verified-only
 uv run python scripts/eval_retrieval.py --output data/eval/results/my_run.json
 ```
 
+For Labour Law 14/2025 (SCRUM-583), load it first with `scripts/load_corpus.py`, then:
+
+```bash
+uv run python scripts/eval_retrieval.py \
+  --dataset data/eval/retrieval_eval_set_law14_2025.jsonl \
+  --output data/eval/results/retrieval_law14_2025.json
+```
+
+The live run uses the same embedder (`OllamaEmbedder`) and retriever (`PgVectorRetriever`) as the chat, so `DATABASE_URL` and Ollama must be set up. It refuses to run on an empty `legal_chunks` table.
+
 ---
 
 ## 5. Baseline Results

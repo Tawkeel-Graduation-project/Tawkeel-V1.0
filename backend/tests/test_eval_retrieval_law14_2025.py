@@ -116,3 +116,33 @@ async def test_scrum_583_end_to_end_scoring() -> None:
     assert first["retrieved_articles"] == [None, "1", "90", "issuing:1"]
     assert (first["hit_at_1"], first["hit_at_3"]) == (False, True)
     assert second["reciprocal_rank"] == 0.25
+
+
+# --- live mode (SCRUM-583) ----------------------------------------------------
+
+
+class FakeEmbedder:
+    async def embed_query(self, text: str) -> list[float]:
+        return [0.0]
+
+
+@pytest.mark.anyio
+async def test_scrum_583_live_mode_writes_a_report(tmp_path: Path) -> None:
+    from scripts.eval_retrieval import run_live_evaluation
+
+    dataset = tmp_path / "set.jsonl"
+    dataset.write_text(
+        json.dumps(
+            {"id": "a", "question": "س", "law": LAW, "relevant_articles": ["90"]},
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "report.json"
+    retriever = FixedRetriever([(chunk(LAW, "90"), 0.1)])
+    report = await run_live_evaluation(
+        dataset, out, False, embedder=FakeEmbedder(), retriever=retriever
+    )
+    assert report["hit_at_1"] == 1.0
+    assert json.loads(out.read_text(encoding="utf-8"))["evaluated_count"] == 1

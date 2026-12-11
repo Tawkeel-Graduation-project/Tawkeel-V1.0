@@ -280,7 +280,15 @@ export async function askLegalAssistantStream(
   let started = conversationId ?? "";
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch (err) {
+        // Only a failed read is a connection problem (SCRUM-617).
+        if ((err as Error)?.name === "AbortError") throw err;
+        throw new ChatApiError("network");
+      }
+      const { value, done } = chunk;
       buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
       let newline: number;
       while ((newline = buffer.indexOf("\n")) >= 0) {
@@ -305,10 +313,6 @@ export async function askLegalAssistantStream(
         } else if (event.type === "reply") {
           return { conversationId: started, fields: toAssistantFields(event.reply) };
         } else if (event.type === "error") {
-          // Nothing useful follows an error event: release the connection
-          // now instead of reading on (SCRUM-615). Not awaited, so a slow
-          // or failing cancel never hides the message.
-          reader.cancel().catch(() => {});
           throw serviceError(event.error) ?? new ChatApiError("general");
         }
       }
@@ -316,7 +320,14 @@ export async function askLegalAssistantStream(
     }
   } catch (err) {
     if ((err as Error)?.name === "AbortError" || err instanceof ChatApiError) throw err;
-    throw new ChatApiError("network");
+    // A malformed line or reply is the server's fault, not the connection's
+    // (SCRUM-617): the general error, not "check your connection".
+    throw new ChatApiError("general");
+  } finally {
+    // Release the connection on every way out: reply, error event, bad line,
+    // end of stream (SCRUM-615, SCRUM-617). Not awaited, so a slow or failing
+    // cancel never delays the answer or hides the message.
+    reader.cancel().catch(() => {});
   }
   // The stream ended without a reply (server stopped mid-answer).
   throw new ChatApiError("general");

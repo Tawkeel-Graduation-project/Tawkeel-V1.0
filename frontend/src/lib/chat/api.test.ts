@@ -144,41 +144,92 @@ describe("failedFields", () => {
 });
 
 describe("askLegalAssistantStream", () => {
-  async function streamWith(lines: string[]) {
+  const REPLY = {
+    kind: "answer",
+    claims: [{ text: "للعامل الحق في إجازة سنوية.", source_ids: ["م 47"], supported: true }],
+    citations: [],
+    has_unsupported_claims: false,
+    clarification_question: null,
+    notice: null,
+  };
+
+  /**
+   * A fake response body. It sends `lines`, then by default hangs like an
+   * open connection; `end: "close"` closes it, `end: "fail"` breaks the
+   * connection on the next read.
+   */
+  async function streamWith(lines: string[], end: "hang" | "close" | "fail" = "hang") {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "http://api.test");
     vi.resetModules();
     const { askLegalAssistantStream } = await import("./api");
     const encoder = new TextEncoder();
-    const cancel = vi.fn();
+    const sourceCancel = vi.fn();
+    const readerCancel = vi.spyOn(ReadableStreamDefaultReader.prototype, "cancel");
     let sent = false;
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
-        // Send the events once, then hang like an open connection would.
         if (!sent) {
           sent = true;
-          controller.enqueue(encoder.encode(lines.map((l) => `${l}\n`).join("")));
+          if (lines.length) controller.enqueue(encoder.encode(lines.map((l) => `${l}\n`).join("")));
+          return;
         }
+        if (end === "close") controller.close();
+        if (end === "fail") controller.error(new TypeError("network connection lost"));
       },
-      cancel,
+      cancel: sourceCancel,
     });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 200 })));
-    return { ask: () => askLegalAssistantStream("سؤال", null, "token", {}), cancel };
+    return { ask: () => askLegalAssistantStream("سؤال", null, "token", {}), sourceCancel, readerCancel };
   }
 
   afterEach(() => vi.unstubAllEnvs());
 
   it("an error event throws the backend's message and cancels the reader", async () => {
-    const { ask, cancel } = await streamWith([
+    const { ask, sourceCancel } = await streamWith([
       JSON.stringify({ type: "started", conversation_id: "c1" }),
       JSON.stringify({ type: "error", error: { code: "timeout", message_ar: "انتهت المهلة.", retryable: true } }),
     ]);
     await expect(ask()).rejects.toMatchObject({ message: "service", messageAr: "انتهت المهلة.", code: "timeout" });
-    expect(cancel).toHaveBeenCalledOnce();
+    expect(sourceCancel).toHaveBeenCalledOnce();
   });
 
   it("an error event without a message is a general error, reader still cancelled", async () => {
-    const { ask, cancel } = await streamWith([JSON.stringify({ type: "error", error: {} })]);
+    const { ask, sourceCancel } = await streamWith([JSON.stringify({ type: "error", error: {} })]);
     await expect(ask()).rejects.toMatchObject({ message: "general" });
-    expect(cancel).toHaveBeenCalledOnce();
+    expect(sourceCancel).toHaveBeenCalledOnce();
+  });
+
+  it("SCRUM-617: a reply returns the answer and releases the open connection", async () => {
+    const { ask, sourceCancel } = await streamWith([
+      JSON.stringify({ type: "started", conversation_id: "c1" }),
+      JSON.stringify({ type: "reply", reply: REPLY }),
+    ]);
+    const result = await ask();
+    expect(result.conversationId).toBe("c1");
+    expect(result.fields.content).toBe("للعامل الحق في إجازة سنوية.");
+    expect(sourceCancel).toHaveBeenCalledOnce();
+  });
+
+  it("SCRUM-617: a stream that ends without a reply is a general error, reader released", async () => {
+    const { ask, readerCancel } = await streamWith([JSON.stringify({ type: "started", conversation_id: "c1" })], "close");
+    await expect(ask()).rejects.toMatchObject({ message: "general" });
+    expect(readerCancel).toHaveBeenCalledOnce();
+  });
+
+  it("SCRUM-617: a malformed line is the general error, not a network error", async () => {
+    const { ask, sourceCancel } = await streamWith(["{not json"]);
+    await expect(ask()).rejects.toMatchObject({ message: "general" });
+    expect(sourceCancel).toHaveBeenCalledOnce();
+  });
+
+  it("SCRUM-617: a reply with the wrong shape is the general error", async () => {
+    const { ask } = await streamWith([JSON.stringify({ type: "reply", reply: { kind: "answer" } })]);
+    await expect(ask()).rejects.toMatchObject({ message: "general" });
+  });
+
+  it("SCRUM-617: a connection that breaks while reading is still a network error", async () => {
+    const { ask, readerCancel } = await streamWith([JSON.stringify({ type: "started", conversation_id: "c1" })], "fail");
+    await expect(ask()).rejects.toMatchObject({ message: "network" });
+    expect(readerCancel).toHaveBeenCalledOnce();
   });
 });

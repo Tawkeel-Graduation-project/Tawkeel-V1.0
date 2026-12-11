@@ -160,9 +160,13 @@ export function chatServiceDisplay(code: string | undefined, backendRetryable: b
       return { title: USER_LIMIT_TITLE_AR, retryable: false, showLawyerCta: false };
     case "invalid_request":
       return { title: "تعذّر معالجة السؤال", retryable: false, showLawyerCta: false };
+    case "budget_exceeded":
+      // An outage, but requesting a lawyer starts the intake, which needs the
+      // same AI budget: the button would only lead to a blocked dialog.
+      return { title: OUTAGE_TITLE_AR, retryable: backendRetryable ?? false, showLawyerCta: false };
     default:
-      // temporarily_unavailable, timeout, configuration_error, budget_exceeded,
-      // and any code this screen doesn't know yet.
+      // temporarily_unavailable, timeout, configuration_error, and any code
+      // this screen doesn't know yet.
       return { title: OUTAGE_TITLE_AR, retryable: backendRetryable ?? true, showLawyerCta: true };
   }
 }

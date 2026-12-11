@@ -62,11 +62,8 @@
  */
 import type { ChatMessage, Citation } from "@/lib/chat/types";
 import { errorCode, noticeConsentRequired } from "@/lib/legal/api";
-<<<<<<< HEAD
-import { RATE_LIMIT_MESSAGE_AR } from "@/lib/errors";
-=======
 import { sameSlots, slotErrors, sortSlots, type WeeklySlot } from "@/lib/availability/slots";
->>>>>>> origin/main
+import { RATE_LIMIT_MESSAGE_AR } from "@/lib/errors";
 import {
   ALL_FIELDS,
   NICHE_LABELS,

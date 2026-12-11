@@ -22,10 +22,11 @@ We keep to three rules:
 | Personal Data Protection Law 151/2020 | 28 bis (هـ), 15 Jul 2020 | [mcit.gov.eg](https://mcit.gov.eg/Upcont/Documents/Reports%20and%20Documents_1232021000_Law_No_151_2020_Personal_Data_Protection.pdf), the communications ministry | 30 Oct 2026 |
 | Consumer Protection Law 181/2018 | 37 (تابع), 13 Sep 2018 | WIPO Lex, file `eg065ar.pdf` | 30 Sep 2026 |
 
-- **Labour law:** our PDF has 112 pages and is 600 KB. Manshurat lists its download as 934.55 KB, so ours is probably a different file of the same issue. The text in `docs/legal/inputs/law-14-2025.txt` comes from the manshurat copy.
+- **Labour law:** our PDF has 112 pages and is 600 KB. Manshurat lists its download as 934.55 KB, so ours is probably a different file of the same issue.
+- **Which labour text the chat uses:** `backend/data/laws/labor-14-2025.jsonl`, read by OCR from our own PDF (SCRUM-582). `docs/legal/inputs/law-14-2025.txt` comes from the manshurat copy and is only a reference for legal reviews; it is not loaded into the chat.
 - The `access_date` field in the consumer records says 30 Oct 2026. The file was saved a month earlier, as in the table.
 
-File fingerprints (SHA-256), to prove which PDFs we used:
+The three PDFs are not in this repository. Esraa keeps them in her private data-layer repository (`gazette_pdfs/`); ask her for a copy. File fingerprints (SHA-256), to check a copy is the same file:
 
 ```text
 labour    4e6dd6d27d1680dc36aa8767539aa24277306831f73eca3e0b0b08a4e96a62c0

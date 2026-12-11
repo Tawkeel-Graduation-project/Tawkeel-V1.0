@@ -4,8 +4,15 @@ Computes Hit@1, Hit@3, Hit@5 and MRR over a target question evaluation set.
 Supports both all questions and lawyer-verified subsets. Embedder and
 retriever are fully injectable to allow testing without live DB dependencies.
 
+A question may name its law (``"law": "قانون العمل رقم 14 لسنة 2025"``): then
+only chunks whose source starts with that name count. Issuing articles
+(مواد الإصدار) are written ``"issuing:1"``, so they never match body article 1
+(SCRUM-583).
+
 Usage (from backend/):
     uv run python scripts/eval_retrieval.py
+    uv run python scripts/eval_retrieval.py \
+        --dataset data/eval/retrieval_eval_set_law14_2025.jsonl
     uv run python scripts/eval_retrieval.py --verified-only
     uv run python scripts/eval_retrieval.py --output data/eval/results/custom.json
 """
@@ -31,17 +38,27 @@ DEFAULT_EVAL_SET = BACKEND_DIR / "data" / "eval" / "retrieval_eval_set.jsonl"
 DEFAULT_OUTPUT = BACKEND_DIR / "data" / "eval" / "results" / "retrieval_baseline.json"
 
 ARTICLE_REGEX = re.compile(r"\b(\d+)\b")
+ISSUING_PREFIX = "issuing:"
+# Added to a law's source name for its issuing articles (scripts/load_corpus.py).
+ISSUING_MARK = "(مواد الإصدار)"
 
 
 def normalize_article_number(article: object) -> str | None:
-    """Extract standard numeric article string (e.g. '12' from 'المادة 12')."""
+    """Extract standard numeric article string (e.g. '12' from 'المادة 12').
+
+    ``"issuing:1"`` keeps its prefix, so issuing article 1 stays apart from
+    body article 1.
+    """
     if article is None:
         return None
     text = str(article).strip()
+    prefix = ""
+    if text.startswith(ISSUING_PREFIX):
+        prefix, text = ISSUING_PREFIX, text[len(ISSUING_PREFIX) :]
     match = ARTICLE_REGEX.search(text)
     if match:
-        return str(int(match.group(1)))
-    return text if text else None
+        return prefix + str(int(match.group(1)))
+    return prefix + text if text else None
 
 
 def calculate_hit_at_k(
@@ -92,15 +109,27 @@ class RetrieverProtocol(Protocol):
     async def retrieve(self, query_or_embedding: Any, *, limit: int) -> list[Any]: ...
 
 
-def extract_article_from_chunk(chunk_item: Any) -> str | None:
-    """Extract article number from chunk row, tuple, or dict."""
+def extract_article_from_chunk(chunk_item: Any, law: str | None = None) -> str | None:
+    """Extract article number from chunk row, tuple, or dict.
+
+    With ``law``, a chunk from another source returns None. A chunk from the
+    issuing articles returns ``"issuing:<n>"``.
+    """
     if isinstance(chunk_item, tuple) and chunk_item:
         chunk_item = chunk_item[0]
     if hasattr(chunk_item, "article_number"):
-        return normalize_article_number(chunk_item.article_number)
-    if isinstance(chunk_item, dict):
-        return normalize_article_number(chunk_item.get("article_number"))
-    return normalize_article_number(chunk_item)
+        number = chunk_item.article_number
+        source = getattr(chunk_item, "source_name", None) or ""
+    elif isinstance(chunk_item, dict):
+        number = chunk_item.get("article_number")
+        source = chunk_item.get("source_name") or ""
+    else:
+        return normalize_article_number(chunk_item)
+    if law and not source.startswith(law):
+        return None
+    if ISSUING_MARK in source and number is not None:
+        number = ISSUING_PREFIX + str(number)
+    return normalize_article_number(number)
 
 
 async def evaluate_retrieval(
@@ -147,7 +176,10 @@ async def evaluate_retrieval(
         else:
             results = await retriever.retrieve(q_text, limit=top_k)
 
-        retrieved_articles = [extract_article_from_chunk(chunk) for chunk in results]
+        law = item.get("law")
+        retrieved_articles = [
+            extract_article_from_chunk(chunk, law) for chunk in results
+        ]
 
         h1 = calculate_hit_at_k(retrieved_articles, expected, 1)
         h3 = calculate_hit_at_k(retrieved_articles, expected, 3)

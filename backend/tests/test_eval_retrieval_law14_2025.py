@@ -1,0 +1,118 @@
+"""SCRUM-583: retrieval questions for Labour Law 14/2025, and scoring that keeps
+issuing articles and other laws apart.
+
+The 35 questions are the ones in retrieval_eval_set.jsonl (Law 12/2003), with
+the Law 14/2025 articles that answer them. None is lawyer-checked yet.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from scripts.eval_retrieval import (
+    evaluate_retrieval,
+    extract_article_from_chunk,
+    normalize_article_number,
+)
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+NEW_SET = DATA / "eval" / "retrieval_eval_set_law14_2025.jsonl"
+OLD_SET = DATA / "eval" / "retrieval_eval_set.jsonl"
+LAW_FILE = DATA / "laws" / "labor-14-2025.jsonl"
+LAW = "قانون العمل رقم 14 لسنة 2025"
+ISSUING = LAW + " (مواد الإصدار)"
+OLD_LAW = "قانون العمل رقم 12 لسنة 2003"
+
+
+def load(path: Path) -> list[dict[str, Any]]:
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def chunk(source: str, number: str) -> SimpleNamespace:
+    return SimpleNamespace(source_name=source, article_number=number)
+
+
+class FixedRetriever:
+    def __init__(self, results: list[Any]) -> None:
+        self.results = results
+
+    async def retrieve(self, query_or_embedding: Any, *, limit: int) -> list[Any]:
+        return self.results[:limit]
+
+
+# --- the question set ---------------------------------------------------------
+
+
+def test_scrum_583_same_questions_as_the_2003_set() -> None:
+    new, old = load(NEW_SET), load(OLD_SET)
+    assert [(q["id"], q["question"]) for q in new] == [
+        (q["id"], q["question"]) for q in old
+    ]
+
+
+def test_scrum_583_every_article_exists_in_law_14_2025() -> None:
+    records = load(LAW_FILE)
+    body = {r["article_id"] for r in records if r["part"] == "code"}
+    issuing = {r["article_id"] for r in records if r["part"] == "promulgation"}
+    for q in load(NEW_SET):
+        assert q["law"] == LAW
+        assert q["relevant_articles"], q["id"]
+        for article in q["relevant_articles"]:
+            if article.startswith("issuing:"):
+                assert article.removeprefix("issuing:") in issuing, q["id"]
+            else:
+                assert article in body, q["id"]
+
+
+def test_scrum_583_not_lawyer_checked_and_explained() -> None:
+    for q in load(NEW_SET):
+        assert q["lawyer_verified"] is False
+        assert q["notes"].strip()
+
+
+# --- scoring ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("issuing:1", "issuing:1"), ("issuing:01", "issuing:1"), ("90", "90")],
+)
+def test_scrum_583_issuing_prefix_is_kept(value: str, expected: str) -> None:
+    assert normalize_article_number(value) == expected
+
+
+def test_scrum_583_issuing_chunk_is_not_body_article() -> None:
+    assert extract_article_from_chunk(chunk(ISSUING, "1"), LAW) == "issuing:1"
+    assert extract_article_from_chunk(chunk(LAW, "1"), LAW) == "1"
+
+
+def test_scrum_583_chunk_from_another_law_never_counts() -> None:
+    assert extract_article_from_chunk(chunk(OLD_LAW, "90"), LAW) is None
+
+
+def test_scrum_583_without_a_law_old_behaviour_is_unchanged() -> None:
+    assert extract_article_from_chunk(chunk(OLD_LAW, "33")) == "33"
+    assert extract_article_from_chunk({"article_number": "المادة 33"}) == "33"
+
+
+@pytest.mark.anyio
+async def test_scrum_583_end_to_end_scoring() -> None:
+    questions = [
+        {"id": "a", "question": "س1", "law": LAW, "relevant_articles": ["90"]},
+        {"id": "b", "question": "س2", "law": LAW, "relevant_articles": ["issuing:1"]},
+    ]
+    # Old law article 90 first, then body article 1, then the right ones.
+    retriever = FixedRetriever(
+        [chunk(OLD_LAW, "90"), chunk(LAW, "1"), chunk(LAW, "90"), chunk(ISSUING, "1")]
+    )
+    report = await evaluate_retrieval(questions, retriever)
+    first, second = report["per_question"]
+    assert first["retrieved_articles"] == [None, "1", "90", "issuing:1"]
+    assert (first["hit_at_1"], first["hit_at_3"]) == (False, True)
+    assert second["reciprocal_rank"] == 0.25

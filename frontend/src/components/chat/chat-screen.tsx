@@ -468,7 +468,10 @@ export function ChatScreen() {
 
             {status === "loading" ? <ChatTypingIndicator /> : null}
 
-            {errorText ? (
+            {/* The failed answer's own card (ChatErrorMessage) already shows the
+                message and only the actions that can help: no second bar then
+                (SCRUM-615). The bar stays for failures with no card. */}
+            {errorText && messages.at(-1)?.status !== "error" ? (
               <div className="flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
                 <div className="flex items-center gap-2">
                   <AlertCircle aria-hidden className="size-4 shrink-0" />

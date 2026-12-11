@@ -107,6 +107,7 @@ export function ChatMessageItem({
             <ChatErrorMessage
               type={message.errorType ?? "general"}
               errorMessage={message.errorMessage ?? message.notice?.message}
+              title={message.errorTitle}
               retryable={message.notice?.retryable}
               showLawyerCta={message.notice?.showLawyerCta}
               onRetry={onRetry}

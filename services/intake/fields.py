@@ -94,9 +94,14 @@ FIELD_DESCRIPTIONS: dict[IntakeField, str] = {
     IntakeField.NICHE: "Legal area: one key from the niche list.",
     IntakeField.PARTIES: (
         "Who is involved and their relation to the client "
-        "(e.g. employer, landlord, spouse)."
+        "(e.g. employer, landlord, spouse). In a labour case also the employer's "
+        "kind (private company, government, household) and the client's job and "
+        "wage, as the client says them."
     ),
-    IntakeField.KEY_DATES: "When the main events happened (dates as the client says).",
+    IntakeField.KEY_DATES: (
+        "When the main events happened (dates as the client says). In a labour "
+        "case: when the job started and the last working day, or still working."
+    ),
     IntakeField.URGENCY: "One of: urgent (days), soon (weeks), normal.",
     IntakeField.CITY: "City/governorate where the case is or the client lives.",
     IntakeField.BUDGET: "Budget range for the lawyer's fees, as the client says it.",
@@ -135,3 +140,50 @@ TEMPLATE_QUESTIONS: dict[IntakeField, str] = {
     ),
     IntakeField.PREFERRED_TIMES: "إيه الأيام والأوقات اللي تناسبك تقابل فيها المحامي؟",
 }
+
+
+# Labour versions of some questions (SCRUM-614), asked instead of the ones above
+# once the case type is labour. They ask what a labour lawyer needs first: who
+# the employer is (private, government or a household: Law 14/2025, issuing
+# art. 1 leaves state employees and domestic workers out), when the job started
+# and ended, which work papers exist, and the short labour time limits (arts.
+# 146, 149, 167). DRAFT from the AI pre-review in
+# docs/legal/reviews/SCRUM-420-summary.md: not lawyer-checked yet; the decision
+# is recorded in SCRUM-422. The answers are read exactly as the generic ones.
+LABOR_TEMPLATE_QUESTIONS: dict[IntakeField, str] = {
+    IntakeField.PARTIES: (
+        "مين صاحب الشغل؟ اسم الشركة أو المكان، وهو شركة خاصة ولا حكومة "
+        "ولا شغل في بيت؟ وانت كنت شغال إيه ومرتبك كام تقريباً؟ "
+        "(ولو انت صاحب الشغل، قولي مين العامل)"
+    ),
+    IntakeField.KEY_DATES: (
+        "اشتغلت هناك من إمتى؟ ولسه شغال، ولا آخر يوم شغل ليك كان إمتى تقريباً؟ "
+        "مش لازم تاريخ بالظبط."
+    ),
+    IntakeField.URGENCY: (
+        "الموضوع مستعجل؟ مثلاً لو اترفدت أو اتوقفت عن الشغل من أيام قليلة. "
+        "يعني في حاجة لازم تتعمل خلال أيام، ولا خلال أسابيع، ولا مش مستعجل؟"
+    ),
+    IntakeField.CITY: (
+        "الشغل كان في أنهي مدينة أو محافظة؟ ولو ساكن في مكان تاني قولي فين."
+    ),
+    IntakeField.DOCUMENTS: (
+        "معاك أي ورق من الشغل؟ زي العقد، برنت التأمينات، قسايم المرتب أو "
+        "تحويلات البنك، جواب فصل أو إنذار، أو أي ورقة مضيت عليها زي استقالة. "
+        "ولو مفيش قول «مفيش»."
+    ),
+    IntakeField.DEADLINES: (
+        "في جلسة في المحكمة أو شكوى في مكتب العمل مستنية رد؟ أو اتوقفت عن "
+        "الشغل، أو اتبلغت إن استقالتك اتقبلت، من أيام قليلة؟ "
+        "ولو مفيش قول «مفيش»."
+    ),
+}
+
+_NICHE_QUESTIONS: dict[str, dict[IntakeField, str]] = {
+    "labor": LABOR_TEMPLATE_QUESTIONS,
+}
+
+
+def question_for(field: IntakeField, niche: str | None) -> str:
+    """The question to ask for ``field``, in the case type's words if it has them."""
+    return _NICHE_QUESTIONS.get(niche or "", {}).get(field, TEMPLATE_QUESTIONS[field])

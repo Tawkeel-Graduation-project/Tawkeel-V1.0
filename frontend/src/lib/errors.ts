@@ -123,6 +123,15 @@ export const chatNoticeActions: Record<
   answer_failed: { retryable: true, showLawyerCta: true },
 };
 
+/**
+ * A 429 from the per-minute AI rate limit carries no Arabic message (only
+ * user_limit_reached does), so the screens use this one (SCRUM-527).
+ */
+export const RATE_LIMIT_MESSAGE_AR = "أرسلت طلبات كثيرة في وقت قصير. انتظر دقيقة ثم حاول مرة أخرى.";
+
+/** Title for 429 user_limit_reached: the user's own daily limit, not an outage. */
+export const USER_LIMIT_TITLE_AR = "وصلت إلى حد الاستخدام اليومي";
+
 /** Normalise anything thrown into an error kind. */
 export function getErrorKind(error: unknown): AppErrorKind {
   if (error instanceof AppError) return error.kind;

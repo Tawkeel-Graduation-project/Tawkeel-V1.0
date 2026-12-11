@@ -53,6 +53,8 @@ export interface ChatMessage {
   hasNoSource?: boolean;
   errorType?: ChatErrorType;
   errorMessage?: string;
+  /** Replaces the error box's default title for its type (SCRUM-527). */
+  errorTitle?: string;
   /** When present, rendered one per line instead of `content`. */
   claims?: ChatClaim[];
   hasUnsupportedClaims?: boolean;

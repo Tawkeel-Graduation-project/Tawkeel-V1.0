@@ -7,8 +7,9 @@ import type { ChatMessage, ChatStatus, Citation } from "@/lib/chat/types";
 import { streamLegalResponse } from "@/lib/chat/mock-stream";
 import { ChatApiError, askLegalAssistantStream, chatUsesBackend } from "@/lib/chat/api";
 import { useAuth } from "@/lib/auth/auth-context";
-import { IntakeError, startIntake } from "@/lib/intake/api";
-import { intakeErrorCopy } from "@/lib/intake/copy";
+import { startIntake } from "@/lib/intake/api";
+import { intakeErrorCopy, intakeErrorMessage } from "@/lib/intake/copy";
+import { USER_LIMIT_TITLE_AR } from "@/lib/errors";
 import { Button } from "@/components/ui";
 import { ChatEmptyState } from "./chat-empty-state";
 import { ChatInput } from "./chat-input";
@@ -221,19 +222,31 @@ export function ChatScreen() {
             setMessages((prev) => prev.filter((m) => m.id !== assistantId));
           } else {
             const kind = err instanceof ChatApiError ? err.message : "general";
-            const msg =
-              kind === "network"
+            // SCRUM-527: the backend's own Arabic message (stream error event,
+            // 503 budget_exceeded, 429 user_limit_reached) is shown as is, and
+            // "retry" only when it says retrying can help.
+            const service = err instanceof ChatApiError && kind === "service" ? err : null;
+            const msg = service?.messageAr
+              ? service.messageAr
+              : kind === "network"
                 ? "تعذّر الاتصال بالمساعد القانوني. تحقّق من اتصالك ثم أعد المحاولة."
                 : kind === "unauthorized"
                   ? "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى."
                   : "حدث خطأ غير متوقع أثناء معالجة السؤال القانوني.";
             setStatus("error");
             setErrorText(msg);
+            // Sentences already streamed are dropped on purpose: their
+            // citations only come with the final reply, and an answer is
+            // never shown without its sources.
             const failed: ChatMessage = {
               ...assistantMessage,
               status: "error",
-              errorType: kind === "network" ? "network" : "general",
+              errorType: service ? "temporarily_unavailable" : kind === "network" ? "network" : "general",
               errorMessage: msg,
+              ...(service?.code === "user_limit_reached" ? { errorTitle: USER_LIMIT_TITLE_AR } : {}),
+              ...(service
+                ? { notice: { kind: "temporarily_unavailable", message: msg, retryable: service.retryable ?? true } }
+                : {}),
             };
             setMessages((prev) =>
               prev.some((m) => m.id === assistantId)
@@ -343,8 +356,7 @@ export function ChatScreen() {
       setIntakeConversationId(intake.conversationId);
       router.push(`/client/requests/${intake.id}`);
     } catch (err) {
-      const code = err instanceof IntakeError ? err.code : "unknown";
-      setRequestError(intakeErrorCopy[code]);
+      setRequestError(intakeErrorMessage(err));
     } finally {
       setRequestLoading(false);
     }

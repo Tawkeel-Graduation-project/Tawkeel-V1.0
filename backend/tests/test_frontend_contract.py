@@ -27,8 +27,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from services.availability.service import BLOCK_REASON_MAX
+from services.availability.slots import GRANULARITY_MINUTES, MAX_SLOTS, TIMEZONE
 from services.intake.fields import ALL_FIELDS, SUMMARY_MAX_LENGTH, Urgency
 from services.intake.niches import Niche
+from services.lawyers import profile as lawyer_profile
 from services.requests.states import RequestStatus
 
 from app.main import app
@@ -53,6 +56,18 @@ class Call:
     # "*" means "each value of a dict" (e.g. intake ``fields``).
     reads: tuple[str, ...] = ()
 
+
+_LAWYER_PROFILE = (
+    "id",
+    "full_name",
+    "niches",
+    "city",
+    "fee_min",
+    "fee_max",
+    "years_experience",
+    "bio",
+    "verified",
+)
 
 _INTAKE_REQUEST = (
     "id",
@@ -87,9 +102,19 @@ _INTAKE_READS = (
     "case_summary.cited_articles.title",
     "summary_flags",
     "approved_at",
+    "preferred_times_structured.weekday",
+    "preferred_times_structured.start",
+    "preferred_times_structured.end",
     "created_at",
     *(f"request.{f}" for f in _INTAKE_REQUEST),
     *(f"previous_requests.{f}" for f in _INTAKE_REQUEST),
+)
+_BLOCK_READS = ("id", "start_at", "end_at", "reason")
+_AVAILABILITY_READS = (
+    "slots.weekday",
+    "slots.start",
+    "slots.end",
+    *(f"blocks.{f}" for f in _BLOCK_READS),
 )
 _LAWYER_REQUEST_READS = (
     "id",
@@ -233,7 +258,7 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "PATCH",
         "/client/intakes/{intake_id}/summary",
         200,
-        sends=("fields",),
+        sends=("fields", "preferred_times_structured"),
         reads=_INTAKE_READS,
     ),
     Call(
@@ -241,7 +266,12 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "POST",
         "/client/intakes/{intake_id}/approve",
         200,
-        sends=("confirmed", "fields", "share_summary_version"),
+        sends=(
+            "confirmed",
+            "fields",
+            "share_summary_version",
+            "preferred_times_structured",
+        ),
         reads=_INTAKE_READS,
     ),
     Call(
@@ -316,6 +346,24 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         sends=("reason",),
         reads=_LAWYER_REQUEST_READS,
     ),
+    # --- lawyer profile (lib/lawyer/profile.ts, SCRUM-351) -------------------
+    Call("lawyer/profile.ts", "GET", "/lawyer/profile", 200, reads=_LAWYER_PROFILE),
+    Call(
+        "lawyer/profile.ts",
+        "PATCH",
+        "/lawyer/profile",
+        200,
+        sends=(
+            "full_name",
+            "niches",
+            "city",
+            "fee_min",
+            "fee_max",
+            "years_experience",
+            "bio",
+        ),
+        reads=_LAWYER_PROFILE,
+    ),
     # --- lawyer cases (lib/lawyer/cases.ts) ----------------------------------
     Call("lawyer/cases.ts", "GET", "/lawyer/cases", 200, reads=_LAWYER_CASE_READS),
     Call(
@@ -332,6 +380,36 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         200,
         sends=("notes",),
         reads=_LAWYER_CASE_READS,
+    ),
+    # --- lawyer availability (lib/lawyer/availability.ts, SCRUM-379) ----------
+    Call(
+        "lawyer/availability.ts",
+        "GET",
+        "/lawyer/availability",
+        200,
+        reads=_AVAILABILITY_READS,
+    ),
+    Call(
+        "lawyer/availability.ts",
+        "PUT",
+        "/lawyer/availability/slots",
+        200,
+        sends=("slots",),
+        reads=_AVAILABILITY_READS,
+    ),
+    Call(
+        "lawyer/availability.ts",
+        "POST",
+        "/lawyer/availability/blocks",
+        201,
+        sends=("start_at", "end_at", "reason"),
+        reads=_BLOCK_READS,
+    ),
+    Call(
+        "lawyer/availability.ts",
+        "DELETE",
+        "/lawyer/availability/blocks/{block_id}",
+        204,
     ),
     # --- audit trail (lib/audit/timeline.ts) ---------------------------------
     Call(
@@ -582,3 +660,30 @@ def test_summary_length_limits_match() -> None:
     block = _ts_block(_frontend("intake/api.ts"), "SUMMARY_MAX_LENGTH: Record")
     frontend = {k: int(v) for k, v in _ts_keys(block).items()}
     assert frontend == {f.value: n for f, n in SUMMARY_MAX_LENGTH.items()}
+
+
+@needs_frontend
+def test_lawyer_profile_limits_match() -> None:
+    """The profile editor checks the same limits as the API (SCRUM-351)."""
+    block = _ts_block(_frontend("lawyer/profile.ts"), "PROFILE_LIMITS")
+    frontend = {k: int(v) for k, v in re.findall(r"(\w+):\s*([\d_]+)", block)}
+    assert frontend == {
+        "nameMin": lawyer_profile.FULL_NAME_MIN,
+        "nameMax": lawyer_profile.FULL_NAME_MAX,
+        "cityMax": lawyer_profile.CITY_MAX,
+        "bioMax": lawyer_profile.BIO_MAX,
+        "yearsMax": lawyer_profile.YEARS_MAX,
+        "feeMax": lawyer_profile.FEE_MAX,
+        "nichesMax": lawyer_profile.MAX_NICHES,
+    }
+
+
+@needs_frontend
+def test_availability_limits_match() -> None:
+    """SCRUM-379: the editors check the same limits the API enforces."""
+    slots = _frontend("availability/slots.ts")
+    assert f'TIMEZONE = "{TIMEZONE}"' in slots
+    assert f"MAX_SLOTS = {MAX_SLOTS};" in slots
+    assert f"GRANULARITY_MINUTES = {GRANULARITY_MINUTES};" in slots
+    blocks = _frontend("lawyer/availability.ts")
+    assert f"BLOCK_REASON_MAX = {BLOCK_REASON_MAX};" in blocks

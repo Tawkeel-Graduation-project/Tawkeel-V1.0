@@ -46,10 +46,10 @@ from services.intake.fields import (
     ALL_FIELDS,
     OPTIONAL_FIELDS,
     REQUIRED_FIELDS,
-    TEMPLATE_QUESTIONS,
     FieldStatus,
     IntakeField,
     Urgency,
+    question_for,
 )
 from services.intake.grounding import STATED_URGENCY, grounded, keep_in_field
 from services.intake.niches import NICHE_LABELS, Niche, parse_niche
@@ -746,7 +746,10 @@ async def run_turn(
     else:
         target = next_missing(fields)  # not None: intake has not ended
         assert target is not None
-        question = TEMPLATE_QUESTIONS[target]
+        niche = fields[IntakeField.NICHE.value]
+        question = question_for(
+            target, niche["value"] if niche["status"] == "provided" else None
+        )
 
     message = f"{OPENING_TEXT}\n{question}" if opening else question
     asked[target.value] = asked.get(target.value, 0) + 1

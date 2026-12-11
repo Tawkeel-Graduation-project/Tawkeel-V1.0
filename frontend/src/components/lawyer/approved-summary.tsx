@@ -3,6 +3,7 @@ import { Card, CardBody, CardHeader, Badge } from "@/components/ui";
 import { ALL_FIELDS, FIELD_LABELS, displayValue, type IntakeFieldKey } from "@/lib/intake/fields";
 import type { CitedArticle } from "@/lib/intake/api";
 import { summaryValue, type ApprovedSummary } from "@/lib/lawyer/api";
+import { slotText, sortSlots } from "@/lib/availability/slots";
 import { formatRequestDate } from "@/components/requests/request-status-badge";
 import { cn } from "@/lib/cn";
 
@@ -12,8 +13,9 @@ const LONG_FIELDS: IntakeFieldKey[] = ["facts", "parties", "key_dates", "documen
 
 /**
  * The summary exactly as the client approved it (SCRUM-357; reused by the
- * case page). Overview first, then the 10 fields, then the articles the
- * assistant cited in the client's chat, labelled as reference only.
+ * case page). Overview first, then the 10 fields and the weekly times the
+ * client picked (SCRUM-379), then the articles the assistant cited in the
+ * client's chat, labelled as reference only.
  */
 export function ApprovedSummaryView({ summary }: { summary: ApprovedSummary | null }) {
   if (!summary) {
@@ -71,6 +73,20 @@ export function ApprovedSummaryView({ summary }: { summary: ApprovedSummary | nu
                 </div>
               );
             })}
+            {summary.preferredTimes.length > 0 ? (
+              <div data-field="preferred_times_structured" className="min-w-0 sm:col-span-2">
+                <dt className="text-xs font-semibold text-muted">الأوقات المناسبة للعميل كل أسبوع (بتوقيت القاهرة)</dt>
+                <dd className="mt-1">
+                  <ul className="flex flex-wrap gap-1.5">
+                    {sortSlots(summary.preferredTimes).map((s) => (
+                      <li key={`${s.weekday}-${s.start}`}>
+                        <Badge tone="neutral">{slotText(s)}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            ) : null}
           </dl>
         </CardBody>
       </Card>

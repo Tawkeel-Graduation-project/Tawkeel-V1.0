@@ -4,8 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ChevronLeft, MessagesSquare, RotateCcw, Send, UserRound } from "lucide-react";
 import { useAuth } from "@/lib/auth/auth-context";
-import { IntakeError, listClientRequests, type ClientRequest } from "@/lib/intake/api";
-import { intakeErrorCopy } from "@/lib/intake/copy";
+import { listClientRequests, type ClientRequest } from "@/lib/intake/api";
+import { intakeErrorMessage } from "@/lib/intake/copy";
 import { NICHE_LABELS } from "@/lib/intake/fields";
 import { REQUEST_STATUS_MESSAGES, canChooseAnotherLawyer } from "@/lib/requests/status";
 import {
@@ -42,9 +42,8 @@ export function ClientRequestsList() {
       try {
         setState({ status: "success", requests: await listClientRequests(token) });
       } catch (err) {
-        const code = err instanceof IntakeError ? err.code : "unknown";
         // A failed background refresh keeps the list that is already shown.
-        if (!quiet) setState({ status: "error", message: intakeErrorCopy[code] });
+        if (!quiet) setState({ status: "error", message: intakeErrorMessage(err) });
       } finally {
         setRefreshing(false);
       }

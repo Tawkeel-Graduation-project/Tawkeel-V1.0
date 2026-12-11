@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -44,7 +45,12 @@ def test_seal_and_open_encrypts_values_and_rejects_tampering() -> None:
     assert _open(sealed_1) == secret
     assert _open(sealed_2) == secret
 
-    tampered = sealed_1[:-2] + ("A" if sealed_1[-2] != "A" else "B") + sealed_1[-1]
+    # Flip a real byte, not a base64 character: the last character before "="
+    # also carries padding bits the decoder ignores, so swapping it could leave
+    # the bytes unchanged and make this test flaky.
+    raw = bytearray(base64.urlsafe_b64decode(sealed_1))
+    raw[-1] ^= 0x01
+    tampered = base64.urlsafe_b64encode(bytes(raw)).decode("ascii")
     with pytest.raises(RedactionCryptoError):
         _open(tampered)
 

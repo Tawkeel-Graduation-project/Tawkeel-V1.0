@@ -49,11 +49,14 @@ def test_seal_and_open_encrypts_values_and_rejects_tampering() -> None:
     assert _open(sealed_1) == secret
     assert _open(sealed_2) == secret
 
+    # Flip a real byte, not a base64 character: the last character before "="
+    # also carries padding bits the decoder ignores, so swapping it could leave
+    # the bytes unchanged and make this test flaky.
     for sample in (secret, "01012345678", "a@b.eg"):
         sealed = _seal(sample)
         raw = bytearray(base64.urlsafe_b64decode(sealed))
         raw[len(raw) // 2] ^= 0x01
-        tampered = base64.urlsafe_b64encode(bytes(raw)).decode()
+        tampered = base64.urlsafe_b64encode(bytes(raw)).decode("ascii")
         with pytest.raises(RedactionCryptoError):
             _open(tampered)
 

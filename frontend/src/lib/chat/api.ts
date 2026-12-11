@@ -17,6 +17,7 @@
 
 import type { ChatClaim, ChatErrorType, ChatMessage, ChatNotice, ChatReplyKind, Citation } from "./types";
 import { noticeConsentRequired } from "@/lib/legal/api";
+import { RATE_LIMIT_MESSAGE_AR } from "@/lib/errors";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
 
@@ -103,8 +104,56 @@ export function toAssistantFields(reply: ReplyResponse): AssistantFields {
   };
 }
 
-/** Thrown for transport failures: "network", "unauthorized" or "general". */
-export class ChatApiError extends Error {}
+/**
+ * Thrown when no answer came back. `message` is the kind: "network",
+ * "unauthorized", "general", or "service" for a failure the backend explained
+ * in Arabic (SCRUM-527): the stream's last `error` event, or a 503
+ * `budget_exceeded` / 429 `user_limit_reached` body. Then `messageAr` is
+ * shown as is and `retryable` decides whether "retry" is offered.
+ */
+export class ChatApiError extends Error {
+  constructor(
+    kind: "network" | "unauthorized" | "general" | "service",
+    public messageAr?: string,
+    public retryable?: boolean,
+    public code?: string,
+  ) {
+    super(kind);
+  }
+}
+
+interface ServiceError {
+  code?: unknown;
+  message_ar?: unknown;
+  retryable?: unknown;
+}
+
+/** A backend-explained failure, or null if `data` isn't one. */
+function serviceError(data: ServiceError | null | undefined): ChatApiError | null {
+  if (!data || typeof data.message_ar !== "string" || !data.message_ar.trim()) return null;
+  return new ChatApiError(
+    "service",
+    data.message_ar,
+    typeof data.retryable === "boolean" ? data.retryable : undefined,
+    typeof data.code === "string" ? data.code : undefined,
+  );
+}
+
+/** The error for a failed response: the backend's Arabic message when it sent one. */
+async function failure(res: Response): Promise<ChatApiError> {
+  await noticeConsentRequired(res);
+  if (res.status === 401) return new ChatApiError("unauthorized");
+  let explained: ChatApiError | null = null;
+  try {
+    const body = (await res.clone().json()) as { detail?: ServiceError };
+    explained = serviceError(body?.detail);
+  } catch {
+    /* not JSON */
+  }
+  if (explained) return explained;
+  if (res.status === 429) return new ChatApiError("service", RATE_LIMIT_MESSAGE_AR, true, "rate_limited");
+  return new ChatApiError("general");
+}
 
 export async function askLegalAssistant(
   question: string,
@@ -127,10 +176,7 @@ export async function askLegalAssistant(
     if ((err as Error)?.name === "AbortError") throw err;
     throw new ChatApiError("network");
   }
-  if (!res.ok) {
-    await noticeConsentRequired(res);
-    throw new ChatApiError(res.status === 401 ? "unauthorized" : "general");
-  }
+  if (!res.ok) throw await failure(res);
   const data = (await res.json()) as ChatResponse;
   return { conversationId: data.conversation_id, fields: toAssistantFields(data.reply) };
 }
@@ -168,10 +214,8 @@ export async function askLegalAssistantStream(
     if ((err as Error)?.name === "AbortError") throw err;
     throw new ChatApiError("network");
   }
-  if (!res.ok || !res.body) {
-    await noticeConsentRequired(res);
-    throw new ChatApiError(res.status === 401 ? "unauthorized" : "general");
-  }
+  if (!res.ok) throw await failure(res);
+  if (!res.body) throw new ChatApiError("general");
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -189,7 +233,9 @@ export async function askLegalAssistantStream(
         const event = JSON.parse(line) as
           | { type: "started"; conversation_id: string }
           | { type: "claim"; claim: { text: string; source_ids: string[]; supported: boolean } }
-          | { type: "reply"; reply: ReplyResponse };
+          | { type: "reply"; reply: ReplyResponse }
+          // The model failed after the answer started: a short Arabic message.
+          | { type: "error"; error: ServiceError };
         if (event.type === "started") {
           started = event.conversation_id;
           handlers.onStarted?.(started);
@@ -201,12 +247,14 @@ export async function askLegalAssistantStream(
           });
         } else if (event.type === "reply") {
           return { conversationId: started, fields: toAssistantFields(event.reply) };
+        } else if (event.type === "error") {
+          throw serviceError(event.error) ?? new ChatApiError("general");
         }
       }
       if (done) break;
     }
   } catch (err) {
-    if ((err as Error)?.name === "AbortError") throw err;
+    if ((err as Error)?.name === "AbortError" || err instanceof ChatApiError) throw err;
     throw new ChatApiError("network");
   }
   // The stream ended without a reply (server stopped mid-answer).

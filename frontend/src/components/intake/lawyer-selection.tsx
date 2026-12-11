@@ -11,7 +11,7 @@ import {
   type Intake,
   type Lawyer,
 } from "@/lib/intake/api";
-import { intakeErrorCopy } from "@/lib/intake/copy";
+import { intakeErrorMessage } from "@/lib/intake/copy";
 import { ActivityTimeline } from "@/components/audit/activity-timeline";
 import { LegalTextDetails, useLegalText } from "@/components/legal/legal-text";
 import { NICHE_LABELS } from "@/lib/intake/fields";
@@ -82,8 +82,7 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
     try {
       setState({ status: "success", lawyers: await listLawyers(token) });
     } catch (err) {
-      const code = err instanceof IntakeError ? err.code : "unknown";
-      setState({ status: "error", message: intakeErrorCopy[code] });
+      setState({ status: "error", message: intakeErrorMessage(err) });
     }
   }, [token]);
 
@@ -123,7 +122,7 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
       setAgreed(false);
     } catch (err) {
       const code = err instanceof IntakeError ? err.code : "unknown";
-      setError(intakeErrorCopy[code]);
+      setError(intakeErrorMessage(err));
       if (code === "stale_consent") {
         setAgreed(false);
         void shareText.reload();

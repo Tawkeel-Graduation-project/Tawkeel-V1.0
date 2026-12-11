@@ -28,6 +28,7 @@ from services.intake.agent import (
 )
 from services.intake.fields import (
     ALL_FIELDS,
+    LABOR_TEMPLATE_QUESTIONS,
     OPTIONAL_FIELDS,
     REQUIRED_FIELDS,
     TEMPLATE_QUESTIONS,
@@ -155,7 +156,10 @@ class TestOpening:
         out = await opened(provider, context=["صاحب العمل فصلني من غير إخطار"])
 
         assert out.source == "template" and out.model_ok
-        assert out.agent_message == f"{OPENING_TEXT}\n{TEMPLATE_QUESTIONS[F.PARTIES]}"
+        # The case type is labour, so the labour version is asked (SCRUM-614).
+        assert out.agent_message == (
+            f"{OPENING_TEXT}\n{LABOR_TEMPLATE_QUESTIONS[F.PARTIES]}"
+        )
         assert out.target_field == "parties"
         assert value(out.state, F.NICHE) == "labor"
         assert out.state["asked"] == {"parties": 1}

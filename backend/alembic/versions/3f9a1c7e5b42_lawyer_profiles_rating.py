@@ -22,7 +22,8 @@ CHECK = "ck_lawyer_profiles_rating"
 
 
 def upgrade() -> None:
-    # Nullable: existing lawyers stay unrated (listed after rated ones).
+    # Nullable, and NULL until reviews exist (SCRUM-579 computes it); only the
+    # seed sets demo values. Unrated lawyers are listed after rated ones.
     op.add_column(
         "lawyer_profiles", sa.Column("rating", sa.Numeric(2, 1), nullable=True)
     )

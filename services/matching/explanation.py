@@ -3,12 +3,15 @@
 A fixed Arabic template filled from the lawyer's own profile fields and the
 match flags; no LLM and no client text (SCRUM-255: explanations use only
 profile data). A missing field is left out, never guessed.
+
+The wording fits any lawyer, man or woman: no "متخصص/أتعابه/تقييمه", which
+are masculine (the profile has no gender field).
 """
 
 from services.intake.niches import NICHE_LABELS, Niche
 from services.matching.rules import Match
 
-FALLBACK_AR = "محامٍ موثَّق على المنصة"
+FALLBACK_AR = "حساب موثَّق على المنصة"
 _SEP = "، "
 
 
@@ -28,11 +31,11 @@ def years_text(years: int | None) -> str | None:
 def _fees(match: Match) -> str | None:
     low, high = match.candidate.fee_min, match.candidate.fee_max
     if low is not None and high is not None:
-        text = f"أتعابه {low}–{high} ج.م"
+        text = f"الأتعاب {low}–{high} ج.م"
     elif low is not None:
-        text = f"أتعابه من {low} ج.م"
+        text = f"الأتعاب من {low} ج.م"
     elif high is not None:
-        text = f"أتعابه حتى {high} ج.م"
+        text = f"الأتعاب حتى {high} ج.م"
     else:
         return None
     if match.nearest:
@@ -46,7 +49,7 @@ def _rating(rating: float | None) -> str | None:
     if rating is None:
         return None
     value = f"{rating:.1f}".removesuffix(".0")
-    return f"تقييمه {value} من 5"
+    return f"التقييم {value} من 5"
 
 
 def explain(match: Match, *, niche: str | None) -> str:
@@ -54,7 +57,7 @@ def explain(match: Match, *, niche: str | None) -> str:
     parts: list[str | None] = []
     label = NICHE_LABELS.get(niche) if niche and niche != Niche.UNSURE else None
     if match.niche_match and label:
-        parts.append(f"متخصص في {label}")
+        parts.append(f"تخصص {label}")
     parts.append(_fees(match))
     parts.append(years_text(match.candidate.years_experience))
     parts.append(_rating(match.candidate.rating))

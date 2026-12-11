@@ -79,7 +79,15 @@ def ids(result) -> list[int]:
         # Review fix: a year or a phone number is not the budget.
         ("ميزانيتي 500 جنيه ومحتاج قبل 2027", 500),
         ("اتصل 01012345678", None),
+        # Review fix: a lone "ألف" is one thousand.
+        ("من ٥٠٠ إلى ألف", 1000),
+        ("من 500 لألف", 1000),
+        ("ألف جنيه", 1000),
+        ("الف", 1000),
+        ("5 ألف", 5000),  # still x1000 after a number, not 5000 and 1000
+        ("ألف وخمسمية", 1000),  # "خمسمية" is a number word: not guessed
         ("ألفين جنيه", None),  # number words are not guessed
+        ("مش عارف الفلوس", None),  # "الف" inside a word is not "thousand"
         ("مش عارف", None),
         ("", None),
         (None, None),
@@ -215,6 +223,24 @@ def test_scrum_352_same_rating_sorts_by_next_free_slot() -> None:
         now=NOW,
     )
     assert ids(result) == [3, 2, 1]
+
+
+def test_scrum_352_nobody_rated_sorts_by_next_free_slot() -> None:
+    """Ratings stay NULL until reviews exist (SCRUM-579): with nobody rated,
+    the next free slot decides the order, then the id."""
+    soon = [WeeklySlot(0, time(12), time(14))]  # today 12:00
+    later = [WeeklySlot(3, time(9), time(12))]  # Thursday
+    result = match_lawyers(
+        [
+            lawyer(1, slots=()),  # no availability: last
+            lawyer(2, slots=later),
+            lawyer(4, slots=soon),
+            lawyer(3, slots=soon),
+        ],
+        Criteria(niche="labor", budget_max=None),
+        now=NOW,
+    )
+    assert ids(result) == [3, 4, 2, 1]
 
 
 def test_scrum_352_ties_are_broken_by_id_so_the_order_never_changes() -> None:

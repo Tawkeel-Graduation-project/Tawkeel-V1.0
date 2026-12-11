@@ -320,6 +320,7 @@ def delete_user_personal_data(
             "verified_at",
             "verified_by",
             "bar_card_number",
+            "rating",
         ):
             setattr(profile, name, None)
         profile.verified = False

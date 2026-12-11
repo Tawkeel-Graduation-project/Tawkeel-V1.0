@@ -38,20 +38,20 @@ def match(
 
 def test_scrum_353_full_profile() -> None:
     assert explain(match(), niche="labor") == (
-        "متخصص في عمل وعمال، أتعابه 300–600 ج.م وتبدأ في حدود ميزانيتك، "
-        "خبرة 8 سنوات، تقييمه 4.5 من 5، في القاهرة"
+        "تخصص عمل وعمال، الأتعاب 300–600 ج.م وتبدأ في حدود ميزانيتك، "
+        "خبرة 8 سنوات، التقييم 4.5 من 5، في القاهرة"
     )
 
 
 def test_scrum_353_nearest_match_says_so() -> None:
     line = explain(match(within_budget=False, nearest=True), niche="labor")
-    assert "أتعابه 300–600 ج.م (الأقرب لميزانيتك)" in line
+    assert "الأتعاب 300–600 ج.م (الأقرب لميزانيتك)" in line
     assert "حدود ميزانيتك" not in line
 
 
 def test_scrum_353_unknown_budget_shows_fees_without_a_claim() -> None:
     line = explain(match(within_budget=None), niche="labor")
-    assert "أتعابه 300–600 ج.م،" in line
+    assert "الأتعاب 300–600 ج.م،" in line
     assert "ميزانيتك" not in line
 
 
@@ -62,7 +62,7 @@ def test_scrum_353_missing_fields_are_left_out_not_guessed() -> None:
         ),
         niche="labor",
     )
-    assert line == "متخصص في عمل وعمال"
+    assert line == "تخصص عمل وعمال"
 
 
 def test_scrum_353_no_niche_claim_when_the_niche_did_not_match() -> None:
@@ -71,8 +71,8 @@ def test_scrum_353_no_niche_claim_when_the_niche_did_not_match() -> None:
 
 
 def test_scrum_353_one_sided_fee_range() -> None:
-    assert "أتعابه من 300 ج.م" in explain(match(fee_max=None), niche="labor")
-    assert "أتعابه حتى 600 ج.م" in explain(match(fee_min=None), niche="labor")
+    assert "الأتعاب من 300 ج.م" in explain(match(fee_max=None), niche="labor")
+    assert "الأتعاب حتى 600 ج.م" in explain(match(fee_min=None), niche="labor")
 
 
 def test_scrum_353_nothing_to_say_has_a_plain_fallback() -> None:
@@ -88,7 +88,7 @@ def test_scrum_353_nothing_to_say_has_a_plain_fallback() -> None:
         ),
         niche=None,
     )
-    assert line == "محامٍ موثَّق على المنصة"
+    assert line == "حساب موثَّق على المنصة"
 
 
 def test_scrum_353_uses_only_profile_fields() -> None:
@@ -117,3 +117,31 @@ def test_scrum_353_years_use_arabic_number_agreement(years, text) -> None:
 
 def test_scrum_353_zero_years_is_left_out() -> None:
     assert years_text(0) is None
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        {},
+        {"fee_max": None},
+        {"fee_min": None},
+        {"rating": None, "city": None},
+    ],
+)
+def test_scrum_353_wording_fits_any_lawyer(profile) -> None:
+    """Review fix: no masculine-only words; the profile has no gender field."""
+    for flags in ({}, {"nearest": True}, {"within_budget": False}):
+        line = explain(match(**flags, **profile), niche="labor")
+        for word in ("متخصص", "أتعابه", "تقييمه", "خبرته", "محامٍ"):
+            assert word not in line
+    assert "محامٍ" not in explain(
+        match(
+            niche_match=False,
+            fee_min=None,
+            fee_max=None,
+            years_experience=None,
+            rating=None,
+            city=None,
+        ),
+        niche=None,
+    )

@@ -61,7 +61,9 @@ class LawyerProfile(Base):
     verified_at: Mapped[datetime | None] = mapped_column(default=None)
     verified_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     bar_card_number: Mapped[str | None] = mapped_column(String(64), default=None)
-    # 1.0-5.0, one decimal; NULL until rated. Used to rank matches (SCRUM-352).
+    # 1.0-5.0, one decimal. Used to rank matches (SCRUM-352). Stays NULL outside
+    # the seed until reviews exist: SCRUM-579 computes it (with a minimum number
+    # of reviews). Matching treats NULL as "no rating" and sorts by the next key.
     rating: Mapped[float | None] = mapped_column(
         Numeric(2, 1, asdecimal=False), default=None
     )

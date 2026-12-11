@@ -7,12 +7,14 @@ test made.
 
 import os
 import uuid
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
 from services.intake.agent import new_intake_state
 from services.intake.summary import approve_summary
 from services.matching.rules import RANKING_RULE_AR
+from services.security.deletion import delete_user_personal_data
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -197,8 +199,8 @@ def test_scrum_352_owner_gets_the_ranked_list(api, db) -> None:
     assert all(item["nearest"] is False for item in ours)
     # SCRUM-353: the "why suggested" line, from profile data only.
     assert ours[0]["explanation"] == (
-        "متخصص في عمل وعمال، أتعابه 300–600 ج.م وتبدأ في حدود ميزانيتك، "
-        "خبرة 7 سنوات، تقييمه 4.9 من 5، في طنطا"
+        "تخصص عمل وعمال، الأتعاب 300–600 ج.م وتبدأ في حدود ميزانيتك، "
+        "خبرة 7 سنوات، التقييم 4.9 من 5، في طنطا"
     )
 
 
@@ -224,6 +226,27 @@ def test_scrum_352_lawyers_who_declined_this_intake_are_left_out(api, db) -> Non
     resp = client.get(f"/client/intakes/{wf.id}/lawyers")
 
     assert [item["id"] for item in _ours(resp, declined, other)] == [str(other.id)]
+
+
+def test_scrum_352_deleted_lawyers_never_appear(api, db) -> None:
+    """A lawyer who deleted their account is not matched: neither after the
+    real deletion, nor if only ``deleted_at`` is set (verified left on)."""
+    client, act_as = api
+    owner = _user(db)
+    wf = _intake(db, owner)
+    deleted = _lawyer(db, rating=5.0)
+    tombstoned = _lawyer(db, rating=5.0)
+    kept = _lawyer(db, rating=4.0)
+    delete_user_personal_data(db, user_id=deleted.user_id)
+    db.get(User, tombstoned.user_id).deleted_at = datetime(2026, 12, 1)
+    db.commit()
+    act_as(owner)
+
+    resp = client.get(f"/client/intakes/{wf.id}/lawyers")
+
+    assert resp.status_code == 200
+    ours = _ours(resp, deleted, tombstoned, kept)
+    assert [item["id"] for item in ours] == [str(kept.id)]
 
 
 def test_scrum_352_not_approved_is_409(api, db) -> None:

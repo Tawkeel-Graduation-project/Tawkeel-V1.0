@@ -8,6 +8,8 @@ import { chatNoticeActions, chatNoticeCopy } from "@/lib/errors";
 interface ChatErrorMessageProps {
   type?: ChatErrorType | "no_source" | "clarification";
   errorMessage?: string;
+  /** Replaces the default title for the type. */
+  title?: string;
   /** The model's follow-up question (type "clarification"). */
   clarificationQuestion?: string;
   /** Overrides the default for the type (backend `notice.retryable`). */
@@ -30,6 +32,7 @@ function LawyerCta() {
 export function ChatErrorMessage({
   type = "general",
   errorMessage,
+  title: titleOverride,
   clarificationQuestion,
   retryable,
   showLawyerCta,
@@ -109,7 +112,9 @@ export function ChatErrorMessage({
   // "invalid_question" is the user's to fix, so it uses the softer warning tone.
   const isWarning = type === "invalid_question";
 
-  const title = isAssistantKind
+  const title = titleOverride
+    ? titleOverride
+    : isAssistantKind
     ? chatNoticeCopy[type].title
     : isNetwork
       ? "تعذّر الاتصال بخادم الاسترجاع القانوني"

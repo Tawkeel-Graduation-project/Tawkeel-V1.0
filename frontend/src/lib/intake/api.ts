@@ -63,6 +63,7 @@
 import type { ChatMessage, Citation } from "@/lib/chat/types";
 import { errorCode, noticeConsentRequired } from "@/lib/legal/api";
 import { sameSlots, slotErrors, sortSlots, type WeeklySlot } from "@/lib/availability/slots";
+import { RATE_LIMIT_MESSAGE_AR } from "@/lib/errors";
 import {
   ALL_FIELDS,
   NICHE_LABELS,
@@ -234,11 +235,21 @@ export type IntakeErrorCode =
   | "conflict"
   | "stale_consent"
   | "consent_required"
+  | "service"
   | "network"
   | "unknown";
 
 export class IntakeError extends Error {
-  constructor(public code: IntakeErrorCode) {
+  /**
+   * `messageAr`: the backend's own Arabic message (SCRUM-527), e.g. for
+   * 503 budget_exceeded / 429 user_limit_reached on start and turns.
+   */
+  constructor(
+    public code: IntakeErrorCode,
+    public messageAr?: string,
+    /** False when trying again can't help (e.g. the budget is used up). */
+    public retryable?: boolean,
+  ) {
     super(code);
   }
 }
@@ -554,6 +565,9 @@ async function callJson(
   if (!res.ok) {
     if (await noticeConsentRequired(res)) throw new IntakeError("consent_required");
     if ((await errorCode(res)) === "stale_version") throw new IntakeError("stale_consent");
+    const explained = await serviceDetail(res);
+    if (explained) throw new IntakeError("service", explained.messageAr, explained.retryable);
+    if (res.status === 429) throw new IntakeError("service", RATE_LIMIT_MESSAGE_AR, true);
     throw new IntakeError(errors[res.status] ?? "unknown");
   }
   return res.json();
@@ -633,6 +647,19 @@ const real = {
     return newestFirst(data.map(fromClientRequest));
   },
 };
+
+/** `message_ar` and `retryable` inside a FastAPI `{ detail: {...} }` body, if any. */
+async function serviceDetail(res: Response): Promise<{ messageAr: string; retryable?: boolean } | null> {
+  try {
+    const body = (await res.clone().json()) as { detail?: { message_ar?: unknown; retryable?: unknown } };
+    const message = body?.detail?.message_ar;
+    if (typeof message !== "string" || !message.trim()) return null;
+    const retryable = body?.detail?.retryable;
+    return { messageAr: message, retryable: typeof retryable === "boolean" ? retryable : undefined };
+  } catch {
+    return null;
+  }
+}
 
 function newestFirst(requests: ClientRequest[]): ClientRequest[] {
   return [...requests].sort((a, b) => b.createdAt.localeCompare(a.createdAt));

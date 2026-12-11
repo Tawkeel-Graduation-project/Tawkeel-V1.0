@@ -1,7 +1,7 @@
 """lawyer_profiles.rating: 1.0-5.0, used to rank lawyer matches (SCRUM-352)
 
 Revision ID: 3f9a1c7e5b42
-Revises: 8c4e2f6a9d17
+Revises: a4c9e1b8d720
 Create Date: 2026-12-10 18:00:00.000000
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "3f9a1c7e5b42"
-down_revision: Union[str, Sequence[str], None] = "8c4e2f6a9d17"
+down_revision: Union[str, Sequence[str], None] = "a4c9e1b8d720"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

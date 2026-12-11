@@ -4,9 +4,14 @@ Run from backend/, with .env loaded and Ollama running:
 
     uv run python -m scripts.load_corpus                # data/labor_law.jsonl
     uv run python -m scripts.load_corpus path/to/law.jsonl
+    uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl
 
-Each JSONL line: {"id", "source_name", "article_number", "heading", "text"}
-(the format written by scripts/embedding_eval/parse_law.py).
+Two JSONL formats are read:
+
+- {"id", "source_name", "article_number", "heading", "text"}, written by
+  scripts/embedding_eval/parse_law.py (data/labor_law.jsonl, Law 12/2003);
+- the Official Gazette records in data/laws/ (SCRUM-582), recognised by their
+  "law_number" and "part" fields: see ``gazette_article``.
 
 Safe to re-run: an article already stored (same source and article number)
 is skipped, so only new articles are embedded. The original text is stored
@@ -17,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,11 +49,39 @@ SOURCE_NAMES_AR = {
 }
 
 
+# Shown after the law's name for its issuing articles (مواد الإصدار), so they
+# never share a source with the law's own articles, which are numbered too.
+ISSUING_SUFFIX = " (مواد الإصدار)"
+
+# The heading line a Gazette record starts with: «مادة (١) :» or «( المادة الأولى )».
+_ARTICLE_HEADING_RE = re.compile(
+    r"^(?:مادة\s*\(\s*[0-9٠-٩]+\s*\)\s*:?|\(\s*المادة\s+[\u0621-\u064a ]+\))$"
+)
+
+
 @dataclass(frozen=True)
 class Article:
     source_name: str
     article_number: str | None
     text: str
+
+
+def gazette_article(record: dict) -> Article:
+    """One Official Gazette record from data/laws/ as an Article (SCRUM-582).
+
+    The source is the law's Arabic name and number («قانون العمل رقم 14 لسنة
+    2025»), with «(مواد الإصدار)» added for issuing articles. The heading line is
+    dropped: the article number is stored apart, as for Law 12/2003.
+    """
+    number, year = str(record["law_number"]).split("/")
+    source = f"{record['law_name_ar']} رقم {number} لسنة {year}"
+    if record["part"] == "promulgation":
+        source += ISSUING_SUFFIX
+    elif record["part"] != "code":
+        raise ValueError(f"{record.get('id')}: unknown part {record['part']!r}")
+    first, _, rest = str(record.get("text") or "").strip().partition("\n")
+    text = rest if _ARTICLE_HEADING_RE.match(first.strip()) else f"{first}\n{rest}"
+    return Article(source, str(record["article_id"]), text.strip())
 
 
 def read_corpus(path: Path) -> list[Article]:
@@ -61,6 +95,11 @@ def read_corpus(path: Path) -> list[Article]:
                 record = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"{path}:{line_no}: not valid JSON") from exc
+            if "law_number" in record and "part" in record:
+                article = gazette_article(record)
+                if article.text:
+                    articles.append(article)
+                continue
             text = str(record.get("text") or "").strip()
             if not text:
                 continue

@@ -116,3 +116,30 @@ async def test_scrum_583_end_to_end_scoring() -> None:
     assert first["retrieved_articles"] == [None, "1", "90", "issuing:1"]
     assert (first["hit_at_1"], first["hit_at_3"]) == (False, True)
     assert second["reciprocal_rank"] == 0.25
+
+
+# --- after review (#545) ------------------------------------------------------
+
+
+def test_scrum_583_old_set_scoring_ignores_issuing_marks() -> None:
+    """Without a law, an issuing chunk still scores as its digits (Law 12/2003)."""
+    old_issuing = chunk("قانون العمل رقم 12 لسنة 2003 (مواد الإصدار)", "4")
+    assert extract_article_from_chunk(old_issuing) == "4"
+
+
+def test_scrum_583_plain_values_never_count_for_a_named_law() -> None:
+    assert extract_article_from_chunk("90", LAW) is None
+    assert extract_article_from_chunk(("90",), LAW) is None
+    assert extract_article_from_chunk("90") == "90"
+
+
+def test_scrum_583_law_names_compare_after_normalising_digits_and_spaces() -> None:
+    arabic_digits = chunk("قانون العمل رقم ١٤ لسنة ٢٠٢٥", "90")
+    extra_spaces = chunk("قانون العمل  رقم 14 لسنة 2025 ", "90")
+    assert extract_article_from_chunk(arabic_digits, LAW) == "90"
+    assert extract_article_from_chunk(extra_spaces, LAW) == "90"
+
+
+def test_scrum_583_a_longer_name_is_another_law() -> None:
+    assert extract_article_from_chunk(chunk(LAW + "0", "90"), LAW) is None
+    assert extract_article_from_chunk(chunk(LAW + " المعدل", "90"), LAW) is None

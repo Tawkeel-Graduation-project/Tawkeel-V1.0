@@ -5,9 +5,10 @@ Supports both all questions and lawyer-verified subsets. Embedder and
 retriever are fully injectable to allow testing without live DB dependencies.
 
 A question may name its law (``"law": "قانون العمل رقم 14 لسنة 2025"``): then
-only chunks whose source starts with that name count. Issuing articles
-(مواد الإصدار) are written ``"issuing:1"``, so they never match body article 1
-(SCRUM-583).
+only chunks from that law count, and its issuing articles (مواد الإصدار) are
+written ``"issuing:1"``, so they never match body article 1 (SCRUM-583). Sets
+that name no law are scored as before. The Law 14/2025 set needs the loader
+from SCRUM-582 (#540), which stores those law names.
 
 Usage (from backend/):
     uv run python scripts/eval_retrieval.py
@@ -39,8 +40,15 @@ DEFAULT_OUTPUT = BACKEND_DIR / "data" / "eval" / "results" / "retrieval_baseline
 
 ARTICLE_REGEX = re.compile(r"\b(\d+)\b")
 ISSUING_PREFIX = "issuing:"
-# Added to a law's source name for its issuing articles (scripts/load_corpus.py).
-ISSUING_MARK = "(مواد الإصدار)"
+# Added after a law's name for its issuing articles, for the Gazette records
+# in data/laws/ (scripts/load_corpus.py, SCRUM-582).
+ISSUING_SUFFIX = " (مواد الإصدار)"
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def normalize_law_name(name: str) -> str:
+    """Western digits and single spaces, so «رقم ١٤» and «رقم 14» compare equal."""
+    return " ".join(name.translate(_ARABIC_DIGITS).split())
 
 
 def normalize_article_number(article: object) -> str | None:
@@ -112,8 +120,11 @@ class RetrieverProtocol(Protocol):
 def extract_article_from_chunk(chunk_item: Any, law: str | None = None) -> str | None:
     """Extract article number from chunk row, tuple, or dict.
 
-    With ``law``, a chunk from another source returns None. A chunk from the
-    issuing articles returns ``"issuing:<n>"``.
+    Without ``law`` (the Law 12/2003 set), scoring is unchanged: digits only.
+
+    With ``law``, only a chunk whose source is exactly that law, or that law
+    plus « (مواد الإصدار)», counts (digits and spaces normalised). An issuing
+    chunk returns ``"issuing:<n>"``. A plain value with no source returns None.
     """
     if isinstance(chunk_item, tuple) and chunk_item:
         chunk_item = chunk_item[0]
@@ -124,12 +135,15 @@ def extract_article_from_chunk(chunk_item: Any, law: str | None = None) -> str |
         number = chunk_item.get("article_number")
         source = chunk_item.get("source_name") or ""
     else:
-        return normalize_article_number(chunk_item)
-    if law and not source.startswith(law):
-        return None
-    if ISSUING_MARK in source and number is not None:
-        number = ISSUING_PREFIX + str(number)
-    return normalize_article_number(number)
+        return None if law else normalize_article_number(chunk_item)
+    if not law:
+        return normalize_article_number(number)
+    wanted, got = normalize_law_name(law), normalize_law_name(source)
+    if got == normalize_law_name(wanted + ISSUING_SUFFIX) and number is not None:
+        return normalize_article_number(ISSUING_PREFIX + str(number))
+    if got == wanted:
+        return normalize_article_number(number)
+    return None
 
 
 async def evaluate_retrieval(

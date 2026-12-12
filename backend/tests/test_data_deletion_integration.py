@@ -150,6 +150,7 @@ def _lawyer(db: Session) -> LawyerProfile:
         years_experience=7,
         bio="محامٍ عمالي",
         bar_card_number="BAR-1",
+        rating=4.5,
         verified=True,
         verified_at=datetime(2026, 1, 1),
     )
@@ -478,7 +479,7 @@ def test_lawyer_without_open_cases_is_anonymized(db, api, store) -> None:
     assert [p.niches, p.city, p.fee_min, p.fee_max, p.bio, p.bar_card_number] == [
         None
     ] * 6
-    assert (p.years_experience, p.verified_at) == (None, None)
+    assert (p.years_experience, p.verified_at, p.rating) == (None, None, None)
     declined = db.get(Request, pending.id)
     assert (declined.status, declined.decline_reason) == ("declined", None)
     # the client's history with this lawyer stays

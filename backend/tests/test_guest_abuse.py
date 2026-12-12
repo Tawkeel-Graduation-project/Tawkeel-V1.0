@@ -14,7 +14,12 @@ from services.security.captcha import (
     TurnstileVerifier,
 )
 
-from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
+from app.auth.guest_abuse import (
+    GuestAbuseLimiter,
+    enforce_guest_ai_rate_limit,
+    get_guest_abuse_limiter,
+    issue_guest_token,
+)
 from app.guest.router import get_captcha_verifier
 from app.main import app
 
@@ -100,6 +105,8 @@ def test_guest_session_endpoint_blocks_bad_captcha_and_rate_limits() -> None:
             json={"device_id": "device-12345678", "captcha_token": "bot-token"},
         )
         assert bad.status_code == 403
+        assert bad.json()["detail"]["code"] == "captcha_failed"
+        assert "message_ar" in bad.json()["detail"]
 
         ok = client.post(
             "/guest/session",
@@ -113,7 +120,7 @@ def test_guest_session_endpoint_blocks_bad_captcha_and_rate_limits() -> None:
         assert data["guest_token"]
         assert data["expires_in"] > 0
 
-        # 3rd attempt hits device limit (2) and returns 429 with Retry-After.
+        # 3rd attempt hits device limit (2) and returns structured 429 + Retry-After.
         limited = client.post(
             "/guest/session",
             json={
@@ -122,6 +129,31 @@ def test_guest_session_endpoint_blocks_bad_captcha_and_rate_limits() -> None:
             },
         )
         assert limited.status_code == 429
+        assert limited.json()["detail"]["code"] == "rate_limited"
+        assert "message_ar" in limited.json()["detail"]
+        assert limited.json()["detail"]["retryable"] is True
         assert "Retry-After" in limited.headers
     finally:
         app.dependency_overrides.clear()
+
+
+def test_guest_ai_rate_limit_enforces_token_and_structured_429() -> None:
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+
+    token, _ = issue_guest_token(device_id="device-abcdefgh", ip="10.0.0.5")
+    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    req = SimpleNamespace(client=SimpleNamespace(host="10.0.0.5"))
+    limiter = GuestAbuseLimiter(ai_ip_limit=1, ai_device_limit=5)
+
+    claims = enforce_guest_ai_rate_limit(req, credentials=creds, limiter=limiter)
+    assert claims["device_id"] == "device-abcdefgh"
+
+    with pytest.raises(HTTPException) as exc:
+        enforce_guest_ai_rate_limit(req, credentials=creds, limiter=limiter)
+    assert exc.value.status_code == 429
+    assert exc.value.detail["code"] == "rate_limited"
+    assert "message_ar" in exc.value.detail
+    assert exc.value.detail["retryable"] is True

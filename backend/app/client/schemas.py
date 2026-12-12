@@ -59,6 +59,39 @@ class ClientLawyerResponse(LawyerSummaryResponse):
     availability: list[WeeklySlotBody]
 
 
+class MatchNoteResponse(BaseModel):
+    """Why the list is wider or shorter than expected (SCRUM-352)."""
+
+    code: Literal[
+        "niche_unknown",
+        "no_niche_match",
+        "budget_unknown",
+        "no_budget_fit",
+        "no_fee_info",
+    ]
+    message_ar: str
+
+
+class MatchedLawyerResponse(ClientLawyerResponse):
+    """A matched lawyer (SCRUM-352). ``within_budget`` is None when the
+    intake has no readable budget; ``nearest`` marks a lawyer shown only
+    because nobody fit the budget. ``explanation``: why this lawyer was
+    suggested, one Arabic line from profile data only (SCRUM-353)."""
+
+    rating: float | None
+    within_budget: bool | None
+    nearest: bool
+    explanation: str
+
+
+class LawyerMatchesResponse(BaseModel):
+    """``GET /client/intakes/{id}/lawyers``: ranked, no paid placement."""
+
+    ranking_rule: str
+    notes: list[MatchNoteResponse]
+    lawyers: list[MatchedLawyerResponse]
+
+
 class SendRequestBody(BaseModel):
     """Send the approved summary to a lawyer; the server supplies the summary."""
 

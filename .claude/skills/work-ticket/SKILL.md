@@ -98,7 +98,7 @@ If the working tree is not clean, stop and tell the developer. Do not stash or r
 
 With the Jira tools, read:
 - the ticket: summary, description, acceptance criteria ("Done when"), labels, assignee, status, sprint, comments;
-- its GitHub issue (`gh issue view <issue> --comments --json title,body,assignees,labels,state,projectItems,comments`): comments posted only on GitHub count too;
+- its GitHub issue (`gh issue view <issue> --json title,body,assignees,labels,state,projectItems,comments`): comments posted only on GitHub count too;
 - its **parent** story (and the epic) — acceptance criteria often live on the story;
 - its links: "is blocked by" tickets and their status;
 - the PRD section for the story id.

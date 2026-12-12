@@ -290,6 +290,31 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "bio",
         ),
     ),
+    # Ranked lawyers for an approved intake (SCRUM-611).
+    Call(
+        "intake/api.ts",
+        "GET",
+        "/client/intakes/{intake_id}/lawyers",
+        200,
+        reads=(
+            "ranking_rule",
+            "notes.code",
+            "notes.message_ar",
+            "lawyers.id",
+            "lawyers.full_name",
+            "lawyers.niches",
+            "lawyers.city",
+            "lawyers.fee_min",
+            "lawyers.fee_max",
+            "lawyers.years_experience",
+            "lawyers.bio",
+            "lawyers.availability",
+            "lawyers.rating",
+            "lawyers.within_budget",
+            "lawyers.nearest",
+            "lawyers.explanation",
+        ),
+    ),
     # The frontend re-reads the intake after sending.
     Call(
         "intake/api.ts",

@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-12T08:53:47.014606+00:00",
+  "timestamp": "2026-12-12T11:37:31.259940+00:00",
   "total_in_dataset": 35,
   "evaluated_count": 35,
   "verified_only": false,
@@ -274,7 +274,8 @@
       "topic": "leaves_and_holidays",
       "lawyer_verified": false,
       "expected_articles": [
-        "129"
+        "129",
+        "121"
       ],
       "retrieved_articles": [
         "129",

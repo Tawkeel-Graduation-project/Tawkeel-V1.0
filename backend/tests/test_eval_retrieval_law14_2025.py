@@ -118,7 +118,6 @@ async def test_scrum_583_end_to_end_scoring() -> None:
     assert second["reciprocal_rank"] == 0.25
 
 
-<<<<<<< HEAD
 # --- live mode (SCRUM-583) ----------------------------------------------------
 
 
@@ -147,7 +146,8 @@ async def test_scrum_583_live_mode_writes_a_report(tmp_path: Path) -> None:
     )
     assert report["hit_at_1"] == 1.0
     assert json.loads(out.read_text(encoding="utf-8"))["evaluated_count"] == 1
-=======
+
+
 # --- after review (#545) ------------------------------------------------------
 
 
@@ -173,4 +173,53 @@ def test_scrum_583_law_names_compare_after_normalising_digits_and_spaces() -> No
 def test_scrum_583_a_longer_name_is_another_law() -> None:
     assert extract_article_from_chunk(chunk(LAW + "0", "90"), LAW) is None
     assert extract_article_from_chunk(chunk(LAW + " المعدل", "90"), LAW) is None
->>>>>>> origin/test/scrum-583-eval-law-14-2025
+
+
+# --- live mode guards, after review (#546) ------------------------------------
+
+
+def test_scrum_583_guard_refuses_a_law_that_is_not_loaded() -> None:
+    from scripts.eval_retrieval import missing_laws
+
+    questions = [{"law": LAW}]
+    only_2003 = {OLD_LAW: 208}
+    assert missing_laws(questions, only_2003) == [LAW]
+    loaded = {LAW: 298, ISSUING: 13, OLD_LAW: 208}
+    assert missing_laws(questions, loaded) == []
+    assert missing_laws(questions, {"قانون العمل رقم ١٤ لسنة ٢٠٢٥": 1}) == []
+    assert missing_laws([{}], {}) == ["(any law)"]
+    assert missing_laws([{}], {OLD_LAW: 1}) == []
+
+
+def test_scrum_583_output_file_depends_on_the_set() -> None:
+    from scripts.eval_retrieval import (
+        DEFAULT_EVAL_SET,
+        DEFAULT_OUTPUT,
+        default_output_for,
+    )
+
+    assert default_output_for(DEFAULT_EVAL_SET) == DEFAULT_OUTPUT
+    assert default_output_for(NEW_SET).name == "retrieval_law14_2025.json"
+
+
+@pytest.mark.anyio
+async def test_scrum_583_live_mode_needs_both_fakes_or_neither(tmp_path: Path) -> None:
+    from scripts.eval_retrieval import run_live_evaluation
+
+    with pytest.raises(ValueError, match="both"):
+        await run_live_evaluation(NEW_SET, None, False, retriever=FixedRetriever([]))
+
+
+@pytest.mark.anyio
+async def test_scrum_583_setup_errors_become_one_clear_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.core.config as config
+    from scripts.eval_retrieval import run_live_evaluation
+
+    def broken_settings() -> None:
+        raise KeyError("DATABASE_URL")
+
+    monkeypatch.setattr(config, "get_settings", broken_settings)
+    with pytest.raises(RuntimeError, match="Live retrieval evaluation failed"):
+        await run_live_evaluation(NEW_SET, None, False)

@@ -27,16 +27,24 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from services.rag.embedder import (
+# Run as a script, Python only sees backend/: add the repository root so that
+# ``services`` imports (as the eval scripts do).
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = BACKEND_DIR.parent
+for _path in (REPO_ROOT, BACKEND_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+from services.rag.embedder import (  # noqa: E402
     DEFAULT_API_BASE,
     DEFAULT_EMBEDDING_MODEL,
     OllamaEmbedder,
 )
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine, select  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
 
-from app.db.models import LegalChunk
-from app.db.vector_store import add_legal_chunk
+from app.db.models import LegalChunk  # noqa: E402
+from app.db.vector_store import add_legal_chunk  # noqa: E402
 
 DEFAULT_CORPUS = Path(__file__).resolve().parents[1] / "data" / "labor_law.jsonl"
 

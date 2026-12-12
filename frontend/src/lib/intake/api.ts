@@ -33,7 +33,13 @@
  * Choosing a lawyer and sending (SCRUM-345 screen; endpoints SCRUM-344/346):
  *
  *   GET  {API}/client/lawyers
- *     200 -> Lawyer[] (verified lawyers only)
+ *     200 -> Lawyer[] (verified lawyers only; the screen uses it for names)
+ *   GET  {API}/client/intakes/{id}/lawyers   (SCRUM-352/353, screen SCRUM-611)
+ *     200 -> { ranking_rule, notes: [{ code, message_ar }], lawyers: [Lawyer +
+ *              availability, rating, within_budget, nearest, explanation] }
+ *            filtered and ranked by fixed rules, in the order to show;
+ *            lawyers who declined this intake are left out
+ *     409 -> summary not approved yet
  *   POST {API}/client/intakes/{id}/send   { lawyer_id, share_summary_version }
  *     (each send is its own consent to share; stale text -> 409 stale_version)
  *     201 -> SentRequest (status "sent"; the server copies the APPROVED
@@ -64,6 +70,9 @@ import type { ChatMessage, Citation } from "@/lib/chat/types";
 import { errorCode, noticeConsentRequired } from "@/lib/legal/api";
 import { sameSlots, slotErrors, sortSlots, type WeeklySlot } from "@/lib/availability/slots";
 import { RATE_LIMIT_MESSAGE_AR } from "@/lib/errors";
+import { parseBudget } from "@/lib/matching/budget";
+import { explain } from "@/lib/matching/explanation";
+import { NOTES_AR, RANKING_RULE_AR, matchLawyers as matchRules, type MatchNoteCode } from "@/lib/matching/rules";
 import {
   ALL_FIELDS,
   NICHE_LABELS,
@@ -171,6 +180,33 @@ export interface Lawyer {
   feeMax: number | null;
   yearsExperience: number | null;
   bio: string | null;
+}
+
+/** A lawyer suggested for one intake, in the server's order (SCRUM-611). */
+export interface MatchedLawyer extends Lawyer {
+  availability: WeeklySlot[];
+  /** 1-5, null until the lawyer has a rating. */
+  rating: number | null;
+  /** Null when the intake has no readable budget. */
+  withinBudget: boolean | null;
+  /** Shown only because nobody fit the budget. */
+  nearest: boolean;
+  /** Why this lawyer was suggested: one Arabic line from profile data only. */
+  explanation: string;
+}
+
+export interface MatchNote {
+  code: MatchNoteCode;
+  messageAr: string;
+}
+
+/** The ranked suggestions for one intake (PRD C7, SCRUM-611). */
+export interface LawyerMatches {
+  /** How the list is ordered, in Arabic: shown on screen (PRD C7). */
+  rankingRule: string;
+  /** Why the list is wider or shorter than expected. */
+  notes: MatchNote[];
+  lawyers: MatchedLawyer[];
 }
 
 export interface SentRequest {
@@ -326,6 +362,15 @@ export function listLawyers(token: string | null): Promise<Lawyer[]> {
 }
 
 /**
+ * The lawyers suggested for an approved intake, filtered and ranked by fixed
+ * rules (SCRUM-611). Show them in this order: the server ranks them.
+ * Practice mode runs the same rules in the browser (lib/matching).
+ */
+export function matchIntakeLawyers(id: string, token: string | null): Promise<LawyerMatches> {
+  return API_URL ? real.matches(id, token) : mock.matches(id);
+}
+
+/**
  * Send the approved summary to one lawyer. Only the ids are sent: the server
  * attaches the summary the client approved, so nothing unapproved can leak.
  */
@@ -460,6 +505,34 @@ interface LawyerResponse {
   fee_max: number | null;
   years_experience: number | null;
   bio: string | null;
+}
+
+interface LawyerMatchesResponse {
+  ranking_rule: string;
+  notes: { code: MatchNoteCode; message_ar: string }[];
+  lawyers: (LawyerResponse & {
+    availability?: WeeklySlot[] | null;
+    rating: number | null;
+    within_budget: boolean | null;
+    nearest: boolean;
+    explanation: string;
+  })[];
+}
+
+/** Exported for tests. */
+export function fromMatches(data: LawyerMatchesResponse): LawyerMatches {
+  return {
+    rankingRule: data.ranking_rule,
+    notes: data.notes.map((n) => ({ code: n.code, messageAr: n.message_ar })),
+    lawyers: data.lawyers.map((l) => ({
+      ...fromLawyer(l),
+      availability: l.availability ?? [],
+      rating: l.rating,
+      withinBudget: l.within_budget,
+      nearest: l.nearest,
+      explanation: l.explanation,
+    })),
+  };
 }
 
 function fromRequest(data: SentRequestResponse): SentRequest {
@@ -628,6 +701,10 @@ const real = {
   async lawyers(token: string | null) {
     const data = (await callJson("/client/lawyers", token)) as LawyerResponse[];
     return data.map(fromLawyer);
+  },
+  async matches(id: string, token: string | null) {
+    const data = await callJson(`/client/intakes/${encodeURIComponent(id)}/lawyers`, token);
+    return fromMatches(data as LawyerMatchesResponse);
   },
   async send(id: string, lawyerId: string, shareSummaryVersion: string, token: string | null) {
     await callJson(
@@ -850,7 +927,35 @@ const mock = {
 
   async lawyers(): Promise<Lawyer[]> {
     await delay();
-    return MOCK_LAWYERS;
+    return MOCK_LAWYERS.map(toLawyer);
+  },
+
+  /** The same rules as the server (lib/matching), on the approved summary. */
+  async matches(id: string): Promise<LawyerMatches> {
+    await delay();
+    const intake = readAll().find((i) => i.id === id);
+    if (!intake) throw new IntakeError("not_found");
+    const approved = withIntakeDefaults(intake);
+    if (!approved.approvedAt) throw new IntakeError("conflict");
+    const values = summaryValues(approved);
+    const declined = declinedLawyerIds(approved);
+    const result = matchRules(
+      MOCK_LAWYERS.filter((l) => !declined.includes(l.id)).map((l) => ({ ...l, slots: l.availability })),
+      { niche: values.niche, budgetMax: parseBudget(values.budget) },
+      new Date(),
+    );
+    return {
+      rankingRule: RANKING_RULE_AR,
+      notes: result.notes.map((code) => ({ code, messageAr: NOTES_AR[code] })),
+      lawyers: result.matches.map((m) => ({
+        ...toLawyer(m.candidate),
+        availability: m.candidate.availability,
+        rating: m.candidate.rating,
+        withinBudget: m.withinBudget,
+        nearest: m.nearest,
+        explanation: explain(m, values.niche),
+      })),
+    };
   },
 
   async send(id: string, lawyerId: string): Promise<Intake> {
@@ -917,39 +1022,87 @@ function mockClientRequest(intake: Intake, request: SentRequest): ClientRequest 
   };
 }
 
-/** The verified lawyers from backend/scripts/seed.py (Omar is unverified, so not listed). */
-const MOCK_LAWYERS: Lawyer[] = [
+/** Practice lawyers: Arabic names and cities, ratings and weekly slots. */
+type MockLawyer = Lawyer & { rating: number | null; availability: WeeklySlot[] };
+
+const MOCK_LAWYERS: MockLawyer[] = [
   {
     id: "00000000-0000-4000-8000-000000000001",
-    fullName: "Manal Anwer",
+    fullName: "منال أنور",
     niches: ["labor", "civil"],
-    city: "Cairo",
+    city: "القاهرة",
     feeMin: 300,
     feeMax: 600,
     yearsExperience: 8,
-    bio: "Labor and civil disputes.",
+    bio: "قضايا العمل والمنازعات المدنية.",
+    rating: 4.6,
+    availability: [
+      { weekday: 0, start: "10:00", end: "14:00" },
+      { weekday: 2, start: "10:00", end: "14:00" },
+    ],
   },
   {
     id: "00000000-0000-4000-8000-000000000002",
-    fullName: "Esraa Alaa",
+    fullName: "إسراء علاء",
     niches: ["personal_status"],
-    city: "Tanta",
+    city: "طنطا",
     feeMin: 200,
     feeMax: 400,
     yearsExperience: 5,
-    bio: "Family and personal status cases.",
+    bio: "قضايا الأسرة والأحوال الشخصية.",
+    rating: 4.8,
+    availability: [{ weekday: 6, start: "17:00", end: "20:00" }],
   },
   {
     id: "00000000-0000-4000-8000-000000000003",
-    fullName: "Noura shousha",
+    fullName: "نورا شوشة",
     niches: ["commercial", "real_estate"],
-    city: "Alexandria",
+    city: "الإسكندرية",
     feeMin: 800,
     feeMax: 1500,
     yearsExperience: 15,
-    bio: "Commercial contracts and real estate.",
+    bio: "العقود التجارية والعقارات.",
+    rating: 4.9,
+    availability: [{ weekday: 1, start: "12:00", end: "16:00" }],
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000004",
+    fullName: "محمود الجندي",
+    niches: ["labor", "criminal"],
+    city: "المنصورة",
+    feeMin: 1000,
+    feeMax: 2500,
+    yearsExperience: 12,
+    bio: "قضايا العمل والقضايا الجنائية.",
+    rating: 4.6,
+    availability: [{ weekday: 3, start: "09:00", end: "13:00" }],
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000005",
+    fullName: "مصطفى الجمال",
+    niches: ["labor", "administrative"],
+    city: "الجيزة",
+    feeMin: 250,
+    feeMax: 500,
+    yearsExperience: 2,
+    bio: "قضايا العمل والقضايا الإدارية.",
+    rating: null,
+    availability: [{ weekday: 5, start: "11:00", end: "15:00" }],
   },
 ];
+
+function toLawyer(l: Lawyer): Lawyer {
+  return {
+    id: l.id,
+    fullName: l.fullName,
+    niches: l.niches,
+    city: l.city,
+    feeMin: l.feeMin,
+    feeMax: l.feeMax,
+    yearsExperience: l.yearsExperience,
+    bio: l.bio,
+  };
+}
 
 function emptyFields(): Record<IntakeFieldKey, IntakeFieldValue> {
   return Object.fromEntries(ALL_FIELDS.map((f) => [f, { status: "missing", value: null }])) as Record<

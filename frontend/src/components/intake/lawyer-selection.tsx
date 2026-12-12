@@ -1,15 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Briefcase, CheckCircle2, MapPin, RotateCcw, Send, Sparkles, UserRound, Wallet } from "lucide-react";
+import { CheckCircle2, ListOrdered, RotateCcw, Send, Sparkles, UserRound } from "lucide-react";
 import {
   declinedLawyerIds,
   getIntake,
   IntakeError,
   listLawyers,
+  matchIntakeLawyers,
   sendIntakeToLawyer,
   type Intake,
-  type Lawyer,
+  type LawyerMatches,
+  type MatchedLawyer,
 } from "@/lib/intake/api";
 import { intakeErrorMessage } from "@/lib/intake/copy";
 import { ActivityTimeline } from "@/components/audit/activity-timeline";
@@ -53,7 +55,7 @@ interface LawyerSelectionProps {
 type LoadState =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "success"; lawyers: Lawyer[] };
+  | { status: "success"; matches: LawyerMatches | null; names: Map<string, string> };
 
 /**
  * SCRUM-345: after the client approves the summary, they pick one lawyer from
@@ -77,14 +79,25 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
   const shareText = useLegalText("share_summary", !intake.request || choosingAgain);
   const [agreed, setAgreed] = useState(false);
 
+  // The ranked list is only needed while choosing. Fetched again each time
+  // the client chooses again, so the server re-ranks without whoever declined.
+  const listing = !intake.request || choosingAgain;
   const load = useCallback(async () => {
     setState({ status: "loading" });
-    try {
-      setState({ status: "success", lawyers: await listLawyers(token) });
-    } catch (err) {
-      setState({ status: "error", message: intakeErrorMessage(err) });
+    // The ranked list leaves out lawyers who declined; the plain list still
+    // names them, and the lawyer the request went to. Names are optional: if
+    // they fail, the ranked list still shows.
+    const [matches, all] = await Promise.allSettled([
+      listing ? matchIntakeLawyers(intake.id, token) : Promise.resolve(null),
+      listLawyers(token),
+    ]);
+    if (matches.status === "rejected") {
+      setState({ status: "error", message: intakeErrorMessage(matches.reason) });
+      return;
     }
-  }, [token]);
+    const names = new Map(all.status === "fulfilled" ? all.value.map((l) => [l.id, l.fullName]) : []);
+    setState({ status: "success", matches: matches.value, names });
+  }, [intake.id, token, listing]);
 
   useEffect(() => {
     // Fetch on mount and whenever the session changes.
@@ -92,18 +105,17 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
     void load();
   }, [load]);
 
-  const caseNiche = intake.fields.niche?.status === "provided" ? intake.fields.niche.value : null;
-  // Lawyers who already declined this intake are not offered again.
+  // Lawyers who already declined this intake are not offered again. The server
+  // leaves them out too; this also covers a decline after the list loaded.
+  // The order is the server's (SCRUM-611): never re-sorted here.
   const declined = declinedLawyerIds(intake);
-  const lawyers =
-    state.status === "success"
-      ? sortByMatch(
-          state.lawyers.filter((l) => !declined.includes(l.id)),
-          caseNiche,
-        )
-      : [];
+  const matches = state.status === "success" ? state.matches : null;
+  const lawyers = matches ? matches.lawyers.filter((l) => !declined.includes(l.id)) : [];
+  const notes = matches ? matches.notes : [];
   const nameOf = (lawyerId: string) =>
-    state.status === "success" ? state.lawyers.find((l) => l.id === lawyerId)?.fullName : undefined;
+    state.status === "success"
+      ? (state.names.get(lawyerId) ?? matches?.lawyers.find((l) => l.id === lawyerId)?.fullName)
+      : undefined;
   const selected = lawyers.find((l) => l.id === selectedId) ?? null;
 
   function select(lawyerId: string) {
@@ -252,21 +264,36 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
           <ErrorState title="تعذّر تحميل قائمة المحامين" description={state.message} onRetry={load} />
         ) : lawyers.length === 0 ? (
           <Alert tone="info" title={choosingAgain ? "لا يوجد محامون آخرون متاحون حالياً" : "لا يوجد محامون متاحون حالياً"}>
+            {notes.length > 0 ? notes.map((n) => <span key={n.code} className="block">{n.messageAr}</span>) : null}
             حاول مرة أخرى لاحقاً.
           </Alert>
         ) : (
-          <div role="radiogroup" aria-label="قائمة المحامين" className="grid gap-3 sm:grid-cols-2">
-            {lawyers.map((lawyer) => (
-              <LawyerCard
-                key={lawyer.id}
-                lawyer={lawyer}
-                match={caseNiche !== null && lawyer.niches.includes(caseNiche)}
-                selected={lawyer.id === selectedId}
-                disabled={sending}
-                onSelect={() => select(lawyer.id)}
-              />
+          <>
+            {matches ? (
+              <p className="flex items-start gap-2 text-sm text-muted">
+                <ListOrdered aria-hidden className="mt-0.5 size-4 shrink-0 text-vivid" />
+                <span>{matches.rankingRule}</span>
+              </p>
+            ) : null}
+            {notes.map((n) => (
+              <Alert key={n.code} tone="info">
+                {n.messageAr}
+              </Alert>
             ))}
-          </div>
+            {/* A radio group, not a list: the rank number on each card shows the order. */}
+            <div role="radiogroup" aria-label="المحامون المقترحون بالترتيب" className="grid gap-3 sm:grid-cols-2">
+              {lawyers.map((lawyer, index) => (
+                <LawyerCard
+                  key={lawyer.id}
+                  lawyer={lawyer}
+                  rank={index + 1}
+                  selected={lawyer.id === selectedId}
+                  disabled={sending}
+                  onSelect={() => select(lawyer.id)}
+                />
+              ))}
+            </div>
+          </>
         )}
 
         {error ? (
@@ -330,13 +357,13 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
 
 function LawyerCard({
   lawyer,
-  match,
+  rank,
   selected,
   disabled,
   onSelect,
 }: {
-  lawyer: Lawyer;
-  match: boolean;
+  lawyer: MatchedLawyer;
+  rank: number;
   selected: boolean;
   disabled: boolean;
   onSelect: () => void;
@@ -358,17 +385,23 @@ function LawyerCard({
       )}
     >
       <span className="flex items-start justify-between gap-2">
-        <span className="font-semibold text-foreground" dir="auto">
-          {lawyer.fullName}
+        <span className="flex items-baseline gap-2">
+          <span className="text-xs font-semibold tabular-nums text-muted" aria-label={`الترتيب ${rank}`}>
+            {rank}.
+          </span>
+          <span className="font-semibold text-foreground" dir="auto">
+            {lawyer.fullName}
+          </span>
         </span>
-        {selected ? (
-          <CheckCircle2 aria-hidden className="size-5 shrink-0 text-primary" />
-        ) : match ? (
-          <Badge tone="primary">
-            <Sparkles aria-hidden className="size-3" />
-            يناسب نوع قضيتك
-          </Badge>
-        ) : null}
+        {selected ? <CheckCircle2 aria-hidden className="size-5 shrink-0 text-primary" /> : null}
+      </span>
+
+      <span className="flex items-start gap-1.5 text-sm text-foreground">
+        <Sparkles aria-hidden className="mt-0.5 size-3.5 shrink-0 text-vivid" />
+        <span>
+          <span className="sr-only">سبب الاقتراح: </span>
+          {lawyer.explanation}
+        </span>
       </span>
 
       {lawyer.niches.length > 0 ? (
@@ -381,27 +414,7 @@ function LawyerCard({
         </span>
       ) : null}
 
-      <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-        {lawyer.city ? (
-          <span className="inline-flex items-center gap-1" dir="auto">
-            <MapPin aria-hidden className="size-3.5" />
-            {lawyer.city}
-          </span>
-        ) : null}
-        {lawyer.yearsExperience !== null ? (
-          <span className="inline-flex items-center gap-1">
-            <Briefcase aria-hidden className="size-3.5" />
-            {lawyer.yearsExperience} سنوات خبرة
-          </span>
-        ) : null}
-        {lawyer.feeMin !== null || lawyer.feeMax !== null ? (
-          <span className="inline-flex items-center gap-1">
-            <Wallet aria-hidden className="size-3.5" />
-            {formatFees(lawyer.feeMin, lawyer.feeMax)}
-          </span>
-        ) : null}
-      </span>
-
+      {/* City, fees, years and rating are in the line above: not repeated. */}
       {lawyer.bio ? (
         <span className="line-clamp-2 text-sm text-muted" dir="auto">
           {lawyer.bio}
@@ -409,18 +422,4 @@ function LawyerCard({
       ) : null}
     </button>
   );
-}
-
-/** Lawyers whose niches include the case's niche come first; otherwise keep the server's order. */
-function sortByMatch(lawyers: Lawyer[], niche: string | null): Lawyer[] {
-  if (!niche) return lawyers;
-  return [...lawyers].sort(
-    (a, b) => Number(b.niches.includes(niche)) - Number(a.niches.includes(niche)),
-  );
-}
-
-function formatFees(min: number | null, max: number | null): string {
-  if (min !== null && max !== null) return `${min}–${max} ج.م`;
-  if (min !== null) return `من ${min} ج.م`;
-  return `حتى ${max} ج.م`;
 }

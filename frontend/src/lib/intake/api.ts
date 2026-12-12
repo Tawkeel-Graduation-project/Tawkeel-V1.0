@@ -648,8 +648,8 @@ const real = {
   },
 };
 
-/** `message_ar` and `retryable` inside a FastAPI `{ detail: {...} }` body, if any. */
-async function serviceDetail(res: Response): Promise<{ messageAr: string; retryable?: boolean } | null> {
+/** `message_ar` and `retryable` inside a FastAPI `{ detail: {...} }` body, if any. Exported for tests. */
+export async function serviceDetail(res: Response): Promise<{ messageAr: string; retryable?: boolean } | null> {
   try {
     const body = (await res.clone().json()) as { detail?: { message_ar?: unknown; retryable?: unknown } };
     const message = body?.detail?.message_ar;

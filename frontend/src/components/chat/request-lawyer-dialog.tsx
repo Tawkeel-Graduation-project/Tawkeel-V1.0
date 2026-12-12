@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { AlertCircle, Briefcase, X } from "lucide-react";
 import { Button } from "@/components/ui";
 
@@ -8,12 +8,29 @@ interface RequestLawyerDialogProps {
   open: boolean;
   loading?: boolean;
   error?: string | null;
+  /** False after an error a retry can't fix: "continue" is then disabled. */
+  canRetry?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
 /** Confirms starting the lawyer-request intake (SCRUM-330). */
-export function RequestLawyerDialog({ open, loading = false, error, onConfirm, onCancel }: RequestLawyerDialogProps) {
+export function RequestLawyerDialog({
+  open,
+  loading = false,
+  error,
+  canRetry = true,
+  onConfirm,
+  onCancel,
+}: RequestLawyerDialogProps) {
+  const blocked = Boolean(error) && !canRetry;
+  const errorRef = useRef<HTMLDivElement>(null);
+
+  // Disabling the focused "continue" button would drop focus out of the
+  // dialog: move it to the error, so it is read and Tab reaches "cancel".
+  useEffect(() => {
+    if (open && blocked) errorRef.current?.focus();
+  }, [open, blocked]);
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -72,7 +89,11 @@ export function RequestLawyerDialog({ open, loading = false, error, onConfirm, o
         </ul>
 
         {error ? (
-          <div role="alert" className="mt-4 flex items-start gap-2 rounded-xl border border-danger/30 bg-danger-soft p-3 text-xs text-danger">
+          <div
+            ref={errorRef}
+            tabIndex={-1}
+            role="alert"
+            className="mt-4 flex outline-none items-start gap-2 rounded-xl border border-danger/30 bg-danger-soft p-3 text-xs text-danger">
             <AlertCircle aria-hidden className="mt-0.5 size-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -82,7 +103,7 @@ export function RequestLawyerDialog({ open, loading = false, error, onConfirm, o
           <Button variant="secondary" onClick={onCancel} disabled={loading}>
             إلغاء
           </Button>
-          <Button autoFocus onClick={onConfirm} loading={loading}>
+          <Button autoFocus={!blocked} onClick={onConfirm} loading={loading} disabled={blocked}>
             متابعة وبدء الطلب
           </Button>
         </div>

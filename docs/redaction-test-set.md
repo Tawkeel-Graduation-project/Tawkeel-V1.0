@@ -94,3 +94,28 @@ What the misses show:
 - **Case numbers, IBANs and car plates** are not in the detector yet (SCRUM-481).
 
 With 60 texts, these are counts to compare versions, not exact rates. Re-run after any change to the detector.
+
+## Adding an NER model for names (SCRUM-530)
+
+`backend/scripts/benchmark_ner.py` adds an Arabic NER model's names to the rule-based detector and scores the result with the same metrics. Results are in `backend/data/eval/results/ner_benchmark.json`.
+
+Two models were tried, both Apache 2.0 and 436 MB, run locally on a laptop CPU (Intel, 8 GB RAM) on 12 Dec 2026:
+
+| Setup | Names fully hidden | Texts still leaking | Spans hidden that aren't identifiers | Time per text |
+|---|---|---|---|---|
+| Rules only | 7 / 24 | 31 / 40 | 3 | under 1 ms |
+| **Rules + `CAMeL-Lab/bert-base-arabic-camelbert-msa-ner`, names** | **24 / 24** | **21 / 40** | **3** | about 80 ms |
+| Rules + same model, names and places | 24 / 24 | 20 / 40 | 6 | about 90 ms |
+| Rules + `CAMeL-Lab/bert-base-arabic-camelbert-mix-ner`, names | 23 / 24 | 22 / 40 | 4 | about 80 ms |
+
+**Recommendation: `camelbert-msa-ner`, for names only.**
+
+- It found every marked name, including colloquial ones with no title word («أنا محمود سعيد…», «معاك إسلام»), and it added no false alarms.
+- The `mix` model missed the English name «Youssef Nabil» and tagged a stray letter.
+- Adding places hides one more address but adds three false alarms: «الجيزة» in a court's name, and broken word pieces. The address gap is better fixed in the rules (see above).
+
+Before it goes into the app (SCRUM-481):
+
+- It needs `transformers` and `torch` (CPU), several hundred MB, plus the 436 MB model, which makes the Docker image much bigger. Whether to add them, and where the model is stored, is a decision for the backend and security owners.
+- It uses about 1 GB of RAM while running.
+- 60 short invented texts are not enough to promise this recall on real chats. Re-run on longer, real-looking intake chats first.

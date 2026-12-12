@@ -1,0 +1,1338 @@
+{
+  "test_set": "redaction_test_set.jsonl",
+  "min_score": 0.5,
+  "runs": [
+    {
+      "name": "rules only",
+      "ms_per_text": 0.2,
+      "person_fully_hidden": 7,
+      "address_fully_hidden": 0,
+      "identifiers_fully_hidden": 27,
+      "identifiers": 67,
+      "leaked_texts": 31,
+      "over_redacted_texts": 3,
+      "false_positive_spans": 3
+    },
+    {
+      "name": "rules + CAMeL-Lab/bert-base-arabic-camelbert-msa-ner names",
+      "ms_per_text": 81.7,
+      "person_fully_hidden": 24,
+      "address_fully_hidden": 0,
+      "identifiers_fully_hidden": 44,
+      "identifiers": 67,
+      "leaked_texts": 21,
+      "over_redacted_texts": 3,
+      "false_positive_spans": 3
+    },
+    {
+      "name": "rules + CAMeL-Lab/bert-base-arabic-camelbert-msa-ner names and places",
+      "ms_per_text": 92.6,
+      "person_fully_hidden": 24,
+      "address_fully_hidden": 1,
+      "identifiers_fully_hidden": 45,
+      "identifiers": 67,
+      "leaked_texts": 20,
+      "over_redacted_texts": 3,
+      "false_positive_spans": 6
+    },
+    {
+      "name": "rules + CAMeL-Lab/bert-base-arabic-camelbert-mix-ner names",
+      "ms_per_text": 79.3,
+      "person_fully_hidden": 23,
+      "address_fully_hidden": 0,
+      "identifiers_fully_hidden": 43,
+      "identifiers": 67,
+      "leaked_texts": 22,
+      "over_redacted_texts": 3,
+      "false_positive_spans": 4
+    },
+    {
+      "name": "rules + CAMeL-Lab/bert-base-arabic-camelbert-mix-ner names and places",
+      "ms_per_text": 100.9,
+      "person_fully_hidden": 23,
+      "address_fully_hidden": 1,
+      "identifiers_fully_hidden": 44,
+      "identifiers": 67,
+      "leaked_texts": 21,
+      "over_redacted_texts": 3,
+      "false_positive_spans": 5
+    }
+  ],
+  "details": {
+    "rules only": {
+      "texts": 60,
+      "texts_with_identifiers": 40,
+      "texts_without_identifiers": 20,
+      "identifiers": 67,
+      "recall_fully_hidden": 0.403,
+      "leak_rate": 0.775,
+      "leaked_texts": [
+        "RT-001",
+        "RT-002",
+        "RT-003",
+        "RT-005",
+        "RT-006",
+        "RT-007",
+        "RT-008",
+        "RT-009",
+        "RT-010",
+        "RT-012",
+        "RT-014",
+        "RT-017",
+        "RT-019",
+        "RT-020",
+        "RT-021",
+        "RT-022",
+        "RT-023",
+        "RT-024",
+        "RT-025",
+        "RT-026",
+        "RT-028",
+        "RT-029",
+        "RT-030",
+        "RT-031",
+        "RT-032",
+        "RT-033",
+        "RT-035",
+        "RT-036",
+        "RT-037",
+        "RT-038",
+        "RT-040"
+      ],
+      "over_redaction_rate": 0.15,
+      "over_redacted_texts": [
+        "RT-047",
+        "RT-050",
+        "RT-060"
+      ],
+      "false_positive_spans": [
+        {
+          "id": "RT-047",
+          "type": "person",
+          "text": "الوزير المختص يصدر قرارا"
+        },
+        {
+          "id": "RT-050",
+          "type": "address",
+          "text": "شارع تجاري كبير لمدة سنتين"
+        },
+        {
+          "id": "RT-060",
+          "type": "address",
+          "text": "برج المراقبة في الموقع بيشتغل ٢٤ ساعة"
+        }
+      ],
+      "type_mixups": 0,
+      "per_type": {
+        "address": {
+          "marked": 8,
+          "caught": 7,
+          "fully_hidden": 0,
+          "recall_caught": 0.875,
+          "recall_fully_hidden": 0.0
+        },
+        "car_plate": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "case_number": {
+          "marked": 5,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "email": {
+          "marked": 6,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 0.833,
+          "recall_fully_hidden": 0.833
+        },
+        "iban": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "national_id": {
+          "marked": 5,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 1.0
+        },
+        "person": {
+          "marked": 24,
+          "caught": 7,
+          "fully_hidden": 7,
+          "recall_caught": 0.292,
+          "recall_fully_hidden": 0.292
+        },
+        "phone": {
+          "marked": 11,
+          "caught": 10,
+          "fully_hidden": 10,
+          "recall_caught": 0.909,
+          "recall_fully_hidden": 0.909
+        }
+      },
+      "missed_identifiers": [
+        {
+          "id": "RT-001",
+          "type": "person",
+          "text": "محمود سعيد عبد الله"
+        },
+        {
+          "id": "RT-002",
+          "type": "person",
+          "text": "هالة إبراهيم منصور"
+        },
+        {
+          "id": "RT-002",
+          "type": "email",
+          "text": "hala.mansour@example.com"
+        },
+        {
+          "id": "RT-003",
+          "type": "person",
+          "text": "كريم عادل فوزي"
+        },
+        {
+          "id": "RT-003",
+          "type": "address",
+          "text": "١٤ شارع النصر، المعادي، القاهرة"
+        },
+        {
+          "id": "RT-005",
+          "type": "case_number",
+          "text": "٢٣٤٥ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-006",
+          "type": "address",
+          "text": "عمارة ٧ ش الجلاء، طنطا"
+        },
+        {
+          "id": "RT-007",
+          "type": "person",
+          "text": "Youssef Nabil"
+        },
+        {
+          "id": "RT-008",
+          "type": "iban",
+          "text": "EG380019000500000000263180002"
+        },
+        {
+          "id": "RT-009",
+          "type": "person",
+          "text": "مصطفى جمال"
+        },
+        {
+          "id": "RT-009",
+          "type": "car_plate",
+          "text": "ن ص ط ٤٥٦٧"
+        },
+        {
+          "id": "RT-010",
+          "type": "person",
+          "text": "منى"
+        },
+        {
+          "id": "RT-012",
+          "type": "person",
+          "text": "ياسر فتحي إسماعيل"
+        },
+        {
+          "id": "RT-014",
+          "type": "person",
+          "text": "رانيا محمد شوقي"
+        },
+        {
+          "id": "RT-014",
+          "type": "address",
+          "text": "٣ شارع الجمهورية، المنصورة"
+        },
+        {
+          "id": "RT-017",
+          "type": "case_number",
+          "text": "١٥٤٢ لسنة ٢٠٢٤"
+        },
+        {
+          "id": "RT-017",
+          "type": "person",
+          "text": "حسام عبد الرحمن"
+        },
+        {
+          "id": "RT-019",
+          "type": "address",
+          "text": "برج النيل، الدور الخامس، شقة ١٢، الزمالك"
+        },
+        {
+          "id": "RT-020",
+          "type": "car_plate",
+          "text": "أ ب ج 1234"
+        },
+        {
+          "id": "RT-021",
+          "type": "person",
+          "text": "سلوى حامد"
+        },
+        {
+          "id": "RT-022",
+          "type": "person",
+          "text": "إسلام"
+        },
+        {
+          "id": "RT-023",
+          "type": "case_number",
+          "text": "٧٧٨ لسنة ٢٠٢٣"
+        },
+        {
+          "id": "RT-023",
+          "type": "person",
+          "text": "فريد الشناوي"
+        },
+        {
+          "id": "RT-024",
+          "type": "iban",
+          "text": "EG800002000156789012345180002"
+        },
+        {
+          "id": "RT-025",
+          "type": "car_plate",
+          "text": "س م ر ٩٨٧"
+        },
+        {
+          "id": "RT-025",
+          "type": "address",
+          "text": "١٠ ش البحر، الإسكندرية"
+        },
+        {
+          "id": "RT-026",
+          "type": "person",
+          "text": "إيمان عبد العزيز"
+        },
+        {
+          "id": "RT-026",
+          "type": "person",
+          "text": "حازم رشدي"
+        },
+        {
+          "id": "RT-028",
+          "type": "person",
+          "text": "نادية حسن"
+        },
+        {
+          "id": "RT-029",
+          "type": "case_number",
+          "text": "٤٤١ لسنة ٢٠٢٢"
+        },
+        {
+          "id": "RT-030",
+          "type": "address",
+          "text": "المنطقة العاشرة، مدينة نصر، جنب مسجد النور"
+        },
+        {
+          "id": "RT-031",
+          "type": "person",
+          "text": "شيماء"
+        },
+        {
+          "id": "RT-032",
+          "type": "iban",
+          "text": "EG120003000100000000001234567"
+        },
+        {
+          "id": "RT-033",
+          "type": "address",
+          "text": "٢٥ طريق مصر إسكندرية الصحراوي، مصنع رقم ٤"
+        },
+        {
+          "id": "RT-035",
+          "type": "car_plate",
+          "text": "ق ع ل ٥٢٣١"
+        },
+        {
+          "id": "RT-035",
+          "type": "case_number",
+          "text": "٩٠١٢ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-036",
+          "type": "phone",
+          "text": "02 2345 6789"
+        },
+        {
+          "id": "RT-037",
+          "type": "person",
+          "text": "سيد عبد الفتاح"
+        },
+        {
+          "id": "RT-038",
+          "type": "address",
+          "text": "قرية الرحمة، مركز قطور، الغربية"
+        },
+        {
+          "id": "RT-040",
+          "type": "iban",
+          "text": "EG450004000200000000009876543"
+        }
+      ]
+    },
+    "rules + CAMeL-Lab/bert-base-arabic-camelbert-msa-ner names": {
+      "texts": 60,
+      "texts_with_identifiers": 40,
+      "texts_without_identifiers": 20,
+      "identifiers": 67,
+      "recall_fully_hidden": 0.657,
+      "leak_rate": 0.525,
+      "leaked_texts": [
+        "RT-002",
+        "RT-003",
+        "RT-005",
+        "RT-006",
+        "RT-008",
+        "RT-009",
+        "RT-014",
+        "RT-017",
+        "RT-019",
+        "RT-020",
+        "RT-023",
+        "RT-024",
+        "RT-025",
+        "RT-029",
+        "RT-030",
+        "RT-032",
+        "RT-033",
+        "RT-035",
+        "RT-036",
+        "RT-038",
+        "RT-040"
+      ],
+      "over_redaction_rate": 0.15,
+      "over_redacted_texts": [
+        "RT-047",
+        "RT-050",
+        "RT-060"
+      ],
+      "false_positive_spans": [
+        {
+          "id": "RT-047",
+          "type": "person",
+          "text": "الوزير المختص يصدر قرارا"
+        },
+        {
+          "id": "RT-050",
+          "type": "address",
+          "text": "شارع تجاري كبير لمدة سنتين"
+        },
+        {
+          "id": "RT-060",
+          "type": "address",
+          "text": "برج المراقبة في الموقع بيشتغل ٢٤ ساعة"
+        }
+      ],
+      "type_mixups": 0,
+      "per_type": {
+        "address": {
+          "marked": 8,
+          "caught": 7,
+          "fully_hidden": 0,
+          "recall_caught": 0.875,
+          "recall_fully_hidden": 0.0
+        },
+        "car_plate": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "case_number": {
+          "marked": 5,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "email": {
+          "marked": 6,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 0.833,
+          "recall_fully_hidden": 0.833
+        },
+        "iban": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "national_id": {
+          "marked": 5,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 1.0
+        },
+        "person": {
+          "marked": 24,
+          "caught": 24,
+          "fully_hidden": 24,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 1.0
+        },
+        "phone": {
+          "marked": 11,
+          "caught": 10,
+          "fully_hidden": 10,
+          "recall_caught": 0.909,
+          "recall_fully_hidden": 0.909
+        }
+      },
+      "missed_identifiers": [
+        {
+          "id": "RT-002",
+          "type": "email",
+          "text": "hala.mansour@example.com"
+        },
+        {
+          "id": "RT-003",
+          "type": "address",
+          "text": "١٤ شارع النصر، المعادي، القاهرة"
+        },
+        {
+          "id": "RT-005",
+          "type": "case_number",
+          "text": "٢٣٤٥ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-006",
+          "type": "address",
+          "text": "عمارة ٧ ش الجلاء، طنطا"
+        },
+        {
+          "id": "RT-008",
+          "type": "iban",
+          "text": "EG380019000500000000263180002"
+        },
+        {
+          "id": "RT-009",
+          "type": "car_plate",
+          "text": "ن ص ط ٤٥٦٧"
+        },
+        {
+          "id": "RT-014",
+          "type": "address",
+          "text": "٣ شارع الجمهورية، المنصورة"
+        },
+        {
+          "id": "RT-017",
+          "type": "case_number",
+          "text": "١٥٤٢ لسنة ٢٠٢٤"
+        },
+        {
+          "id": "RT-019",
+          "type": "address",
+          "text": "برج النيل، الدور الخامس، شقة ١٢، الزمالك"
+        },
+        {
+          "id": "RT-020",
+          "type": "car_plate",
+          "text": "أ ب ج 1234"
+        },
+        {
+          "id": "RT-023",
+          "type": "case_number",
+          "text": "٧٧٨ لسنة ٢٠٢٣"
+        },
+        {
+          "id": "RT-024",
+          "type": "iban",
+          "text": "EG800002000156789012345180002"
+        },
+        {
+          "id": "RT-025",
+          "type": "car_plate",
+          "text": "س م ر ٩٨٧"
+        },
+        {
+          "id": "RT-025",
+          "type": "address",
+          "text": "١٠ ش البحر، الإسكندرية"
+        },
+        {
+          "id": "RT-029",
+          "type": "case_number",
+          "text": "٤٤١ لسنة ٢٠٢٢"
+        },
+        {
+          "id": "RT-030",
+          "type": "address",
+          "text": "المنطقة العاشرة، مدينة نصر، جنب مسجد النور"
+        },
+        {
+          "id": "RT-032",
+          "type": "iban",
+          "text": "EG120003000100000000001234567"
+        },
+        {
+          "id": "RT-033",
+          "type": "address",
+          "text": "٢٥ طريق مصر إسكندرية الصحراوي، مصنع رقم ٤"
+        },
+        {
+          "id": "RT-035",
+          "type": "car_plate",
+          "text": "ق ع ل ٥٢٣١"
+        },
+        {
+          "id": "RT-035",
+          "type": "case_number",
+          "text": "٩٠١٢ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-036",
+          "type": "phone",
+          "text": "02 2345 6789"
+        },
+        {
+          "id": "RT-038",
+          "type": "address",
+          "text": "قرية الرحمة، مركز قطور، الغربية"
+        },
+        {
+          "id": "RT-040",
+          "type": "iban",
+          "text": "EG450004000200000000009876543"
+        }
+      ]
+    },
+    "rules + CAMeL-Lab/bert-base-arabic-camelbert-msa-ner names and places": {
+      "texts": 60,
+      "texts_with_identifiers": 40,
+      "texts_without_identifiers": 20,
+      "identifiers": 67,
+      "recall_fully_hidden": 0.672,
+      "leak_rate": 0.5,
+      "leaked_texts": [
+        "RT-002",
+        "RT-003",
+        "RT-005",
+        "RT-008",
+        "RT-009",
+        "RT-014",
+        "RT-017",
+        "RT-019",
+        "RT-020",
+        "RT-023",
+        "RT-024",
+        "RT-025",
+        "RT-029",
+        "RT-030",
+        "RT-032",
+        "RT-033",
+        "RT-035",
+        "RT-036",
+        "RT-038",
+        "RT-040"
+      ],
+      "over_redaction_rate": 0.15,
+      "over_redacted_texts": [
+        "RT-047",
+        "RT-050",
+        "RT-060"
+      ],
+      "false_positive_spans": [
+        {
+          "id": "RT-005",
+          "type": "address",
+          "text": "الجيزة"
+        },
+        {
+          "id": "RT-017",
+          "type": "address",
+          "text": "الد"
+        },
+        {
+          "id": "RT-017",
+          "type": "address",
+          "text": "قي"
+        },
+        {
+          "id": "RT-047",
+          "type": "person",
+          "text": "الوزير المختص يصدر قرارا"
+        },
+        {
+          "id": "RT-050",
+          "type": "address",
+          "text": "شارع تجاري كبير لمدة سنتين"
+        },
+        {
+          "id": "RT-060",
+          "type": "address",
+          "text": "برج المراقبة في الموقع بيشتغل ٢٤ ساعة"
+        }
+      ],
+      "type_mixups": 0,
+      "per_type": {
+        "address": {
+          "marked": 8,
+          "caught": 8,
+          "fully_hidden": 1,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 0.125
+        },
+        "car_plate": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "case_number": {
+          "marked": 5,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "email": {
+          "marked": 6,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 0.833,
+          "recall_fully_hidden": 0.833
+        },
+        "iban": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "national_id": {
+          "marked": 5,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 1.0
+        },
+        "person": {
+          "marked": 24,
+          "caught": 24,
+          "fully_hidden": 24,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 1.0
+        },
+        "phone": {
+          "marked": 11,
+          "caught": 10,
+          "fully_hidden": 10,
+          "recall_caught": 0.909,
+          "recall_fully_hidden": 0.909
+        }
+      },
+      "missed_identifiers": [
+        {
+          "id": "RT-002",
+          "type": "email",
+          "text": "hala.mansour@example.com"
+        },
+        {
+          "id": "RT-003",
+          "type": "address",
+          "text": "١٤ شارع النصر، المعادي، القاهرة"
+        },
+        {
+          "id": "RT-005",
+          "type": "case_number",
+          "text": "٢٣٤٥ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-008",
+          "type": "iban",
+          "text": "EG380019000500000000263180002"
+        },
+        {
+          "id": "RT-009",
+          "type": "car_plate",
+          "text": "ن ص ط ٤٥٦٧"
+        },
+        {
+          "id": "RT-014",
+          "type": "address",
+          "text": "٣ شارع الجمهورية، المنصورة"
+        },
+        {
+          "id": "RT-017",
+          "type": "case_number",
+          "text": "١٥٤٢ لسنة ٢٠٢٤"
+        },
+        {
+          "id": "RT-019",
+          "type": "address",
+          "text": "برج النيل، الدور الخامس، شقة ١٢، الزمالك"
+        },
+        {
+          "id": "RT-020",
+          "type": "car_plate",
+          "text": "أ ب ج 1234"
+        },
+        {
+          "id": "RT-023",
+          "type": "case_number",
+          "text": "٧٧٨ لسنة ٢٠٢٣"
+        },
+        {
+          "id": "RT-024",
+          "type": "iban",
+          "text": "EG800002000156789012345180002"
+        },
+        {
+          "id": "RT-025",
+          "type": "car_plate",
+          "text": "س م ر ٩٨٧"
+        },
+        {
+          "id": "RT-025",
+          "type": "address",
+          "text": "١٠ ش البحر، الإسكندرية"
+        },
+        {
+          "id": "RT-029",
+          "type": "case_number",
+          "text": "٤٤١ لسنة ٢٠٢٢"
+        },
+        {
+          "id": "RT-030",
+          "type": "address",
+          "text": "المنطقة العاشرة، مدينة نصر، جنب مسجد النور"
+        },
+        {
+          "id": "RT-032",
+          "type": "iban",
+          "text": "EG120003000100000000001234567"
+        },
+        {
+          "id": "RT-033",
+          "type": "address",
+          "text": "٢٥ طريق مصر إسكندرية الصحراوي، مصنع رقم ٤"
+        },
+        {
+          "id": "RT-035",
+          "type": "car_plate",
+          "text": "ق ع ل ٥٢٣١"
+        },
+        {
+          "id": "RT-035",
+          "type": "case_number",
+          "text": "٩٠١٢ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-036",
+          "type": "phone",
+          "text": "02 2345 6789"
+        },
+        {
+          "id": "RT-038",
+          "type": "address",
+          "text": "قرية الرحمة، مركز قطور، الغربية"
+        },
+        {
+          "id": "RT-040",
+          "type": "iban",
+          "text": "EG450004000200000000009876543"
+        }
+      ]
+    },
+    "rules + CAMeL-Lab/bert-base-arabic-camelbert-mix-ner names": {
+      "texts": 60,
+      "texts_with_identifiers": 40,
+      "texts_without_identifiers": 20,
+      "identifiers": 67,
+      "recall_fully_hidden": 0.642,
+      "leak_rate": 0.55,
+      "leaked_texts": [
+        "RT-002",
+        "RT-003",
+        "RT-005",
+        "RT-006",
+        "RT-007",
+        "RT-008",
+        "RT-009",
+        "RT-014",
+        "RT-017",
+        "RT-019",
+        "RT-020",
+        "RT-023",
+        "RT-024",
+        "RT-025",
+        "RT-029",
+        "RT-030",
+        "RT-032",
+        "RT-033",
+        "RT-035",
+        "RT-036",
+        "RT-038",
+        "RT-040"
+      ],
+      "over_redaction_rate": 0.15,
+      "over_redacted_texts": [
+        "RT-047",
+        "RT-050",
+        "RT-060"
+      ],
+      "false_positive_spans": [
+        {
+          "id": "RT-007",
+          "type": "person",
+          "text": "H"
+        },
+        {
+          "id": "RT-047",
+          "type": "person",
+          "text": "الوزير المختص يصدر قرارا"
+        },
+        {
+          "id": "RT-050",
+          "type": "address",
+          "text": "شارع تجاري كبير لمدة سنتين"
+        },
+        {
+          "id": "RT-060",
+          "type": "address",
+          "text": "برج المراقبة في الموقع بيشتغل ٢٤ ساعة"
+        }
+      ],
+      "type_mixups": 0,
+      "per_type": {
+        "address": {
+          "marked": 8,
+          "caught": 7,
+          "fully_hidden": 0,
+          "recall_caught": 0.875,
+          "recall_fully_hidden": 0.0
+        },
+        "car_plate": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "case_number": {
+          "marked": 5,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "email": {
+          "marked": 6,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 0.833,
+          "recall_fully_hidden": 0.833
+        },
+        "iban": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "national_id": {
+          "marked": 5,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 1.0
+        },
+        "person": {
+          "marked": 24,
+          "caught": 23,
+          "fully_hidden": 23,
+          "recall_caught": 0.958,
+          "recall_fully_hidden": 0.958
+        },
+        "phone": {
+          "marked": 11,
+          "caught": 10,
+          "fully_hidden": 10,
+          "recall_caught": 0.909,
+          "recall_fully_hidden": 0.909
+        }
+      },
+      "missed_identifiers": [
+        {
+          "id": "RT-002",
+          "type": "email",
+          "text": "hala.mansour@example.com"
+        },
+        {
+          "id": "RT-003",
+          "type": "address",
+          "text": "١٤ شارع النصر، المعادي، القاهرة"
+        },
+        {
+          "id": "RT-005",
+          "type": "case_number",
+          "text": "٢٣٤٥ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-006",
+          "type": "address",
+          "text": "عمارة ٧ ش الجلاء، طنطا"
+        },
+        {
+          "id": "RT-007",
+          "type": "person",
+          "text": "Youssef Nabil"
+        },
+        {
+          "id": "RT-008",
+          "type": "iban",
+          "text": "EG380019000500000000263180002"
+        },
+        {
+          "id": "RT-009",
+          "type": "car_plate",
+          "text": "ن ص ط ٤٥٦٧"
+        },
+        {
+          "id": "RT-014",
+          "type": "address",
+          "text": "٣ شارع الجمهورية، المنصورة"
+        },
+        {
+          "id": "RT-017",
+          "type": "case_number",
+          "text": "١٥٤٢ لسنة ٢٠٢٤"
+        },
+        {
+          "id": "RT-019",
+          "type": "address",
+          "text": "برج النيل، الدور الخامس، شقة ١٢، الزمالك"
+        },
+        {
+          "id": "RT-020",
+          "type": "car_plate",
+          "text": "أ ب ج 1234"
+        },
+        {
+          "id": "RT-023",
+          "type": "case_number",
+          "text": "٧٧٨ لسنة ٢٠٢٣"
+        },
+        {
+          "id": "RT-024",
+          "type": "iban",
+          "text": "EG800002000156789012345180002"
+        },
+        {
+          "id": "RT-025",
+          "type": "car_plate",
+          "text": "س م ر ٩٨٧"
+        },
+        {
+          "id": "RT-025",
+          "type": "address",
+          "text": "١٠ ش البحر، الإسكندرية"
+        },
+        {
+          "id": "RT-029",
+          "type": "case_number",
+          "text": "٤٤١ لسنة ٢٠٢٢"
+        },
+        {
+          "id": "RT-030",
+          "type": "address",
+          "text": "المنطقة العاشرة، مدينة نصر، جنب مسجد النور"
+        },
+        {
+          "id": "RT-032",
+          "type": "iban",
+          "text": "EG120003000100000000001234567"
+        },
+        {
+          "id": "RT-033",
+          "type": "address",
+          "text": "٢٥ طريق مصر إسكندرية الصحراوي، مصنع رقم ٤"
+        },
+        {
+          "id": "RT-035",
+          "type": "car_plate",
+          "text": "ق ع ل ٥٢٣١"
+        },
+        {
+          "id": "RT-035",
+          "type": "case_number",
+          "text": "٩٠١٢ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-036",
+          "type": "phone",
+          "text": "02 2345 6789"
+        },
+        {
+          "id": "RT-038",
+          "type": "address",
+          "text": "قرية الرحمة، مركز قطور، الغربية"
+        },
+        {
+          "id": "RT-040",
+          "type": "iban",
+          "text": "EG450004000200000000009876543"
+        }
+      ]
+    },
+    "rules + CAMeL-Lab/bert-base-arabic-camelbert-mix-ner names and places": {
+      "texts": 60,
+      "texts_with_identifiers": 40,
+      "texts_without_identifiers": 20,
+      "identifiers": 67,
+      "recall_fully_hidden": 0.657,
+      "leak_rate": 0.525,
+      "leaked_texts": [
+        "RT-002",
+        "RT-003",
+        "RT-005",
+        "RT-007",
+        "RT-008",
+        "RT-009",
+        "RT-014",
+        "RT-017",
+        "RT-019",
+        "RT-020",
+        "RT-023",
+        "RT-024",
+        "RT-025",
+        "RT-029",
+        "RT-030",
+        "RT-032",
+        "RT-033",
+        "RT-035",
+        "RT-036",
+        "RT-038",
+        "RT-040"
+      ],
+      "over_redaction_rate": 0.15,
+      "over_redacted_texts": [
+        "RT-047",
+        "RT-050",
+        "RT-060"
+      ],
+      "false_positive_spans": [
+        {
+          "id": "RT-005",
+          "type": "address",
+          "text": "الجيزة"
+        },
+        {
+          "id": "RT-007",
+          "type": "person",
+          "text": "H"
+        },
+        {
+          "id": "RT-047",
+          "type": "person",
+          "text": "الوزير المختص يصدر قرارا"
+        },
+        {
+          "id": "RT-050",
+          "type": "address",
+          "text": "شارع تجاري كبير لمدة سنتين"
+        },
+        {
+          "id": "RT-060",
+          "type": "address",
+          "text": "برج المراقبة في الموقع بيشتغل ٢٤ ساعة"
+        }
+      ],
+      "type_mixups": 0,
+      "per_type": {
+        "address": {
+          "marked": 8,
+          "caught": 8,
+          "fully_hidden": 1,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 0.125
+        },
+        "car_plate": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "case_number": {
+          "marked": 5,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "email": {
+          "marked": 6,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 0.833,
+          "recall_fully_hidden": 0.833
+        },
+        "iban": {
+          "marked": 4,
+          "caught": 0,
+          "fully_hidden": 0,
+          "recall_caught": 0.0,
+          "recall_fully_hidden": 0.0
+        },
+        "national_id": {
+          "marked": 5,
+          "caught": 5,
+          "fully_hidden": 5,
+          "recall_caught": 1.0,
+          "recall_fully_hidden": 1.0
+        },
+        "person": {
+          "marked": 24,
+          "caught": 23,
+          "fully_hidden": 23,
+          "recall_caught": 0.958,
+          "recall_fully_hidden": 0.958
+        },
+        "phone": {
+          "marked": 11,
+          "caught": 10,
+          "fully_hidden": 10,
+          "recall_caught": 0.909,
+          "recall_fully_hidden": 0.909
+        }
+      },
+      "missed_identifiers": [
+        {
+          "id": "RT-002",
+          "type": "email",
+          "text": "hala.mansour@example.com"
+        },
+        {
+          "id": "RT-003",
+          "type": "address",
+          "text": "١٤ شارع النصر، المعادي، القاهرة"
+        },
+        {
+          "id": "RT-005",
+          "type": "case_number",
+          "text": "٢٣٤٥ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-007",
+          "type": "person",
+          "text": "Youssef Nabil"
+        },
+        {
+          "id": "RT-008",
+          "type": "iban",
+          "text": "EG380019000500000000263180002"
+        },
+        {
+          "id": "RT-009",
+          "type": "car_plate",
+          "text": "ن ص ط ٤٥٦٧"
+        },
+        {
+          "id": "RT-014",
+          "type": "address",
+          "text": "٣ شارع الجمهورية، المنصورة"
+        },
+        {
+          "id": "RT-017",
+          "type": "case_number",
+          "text": "١٥٤٢ لسنة ٢٠٢٤"
+        },
+        {
+          "id": "RT-019",
+          "type": "address",
+          "text": "برج النيل، الدور الخامس، شقة ١٢، الزمالك"
+        },
+        {
+          "id": "RT-020",
+          "type": "car_plate",
+          "text": "أ ب ج 1234"
+        },
+        {
+          "id": "RT-023",
+          "type": "case_number",
+          "text": "٧٧٨ لسنة ٢٠٢٣"
+        },
+        {
+          "id": "RT-024",
+          "type": "iban",
+          "text": "EG800002000156789012345180002"
+        },
+        {
+          "id": "RT-025",
+          "type": "car_plate",
+          "text": "س م ر ٩٨٧"
+        },
+        {
+          "id": "RT-025",
+          "type": "address",
+          "text": "١٠ ش البحر، الإسكندرية"
+        },
+        {
+          "id": "RT-029",
+          "type": "case_number",
+          "text": "٤٤١ لسنة ٢٠٢٢"
+        },
+        {
+          "id": "RT-030",
+          "type": "address",
+          "text": "المنطقة العاشرة، مدينة نصر، جنب مسجد النور"
+        },
+        {
+          "id": "RT-032",
+          "type": "iban",
+          "text": "EG120003000100000000001234567"
+        },
+        {
+          "id": "RT-033",
+          "type": "address",
+          "text": "٢٥ طريق مصر إسكندرية الصحراوي، مصنع رقم ٤"
+        },
+        {
+          "id": "RT-035",
+          "type": "car_plate",
+          "text": "ق ع ل ٥٢٣١"
+        },
+        {
+          "id": "RT-035",
+          "type": "case_number",
+          "text": "٩٠١٢ لسنة ٢٠٢٥"
+        },
+        {
+          "id": "RT-036",
+          "type": "phone",
+          "text": "02 2345 6789"
+        },
+        {
+          "id": "RT-038",
+          "type": "address",
+          "text": "قرية الرحمة، مركز قطور، الغربية"
+        },
+        {
+          "id": "RT-040",
+          "type": "iban",
+          "text": "EG450004000200000000009876543"
+        }
+      ]
+    }
+  }
+}

@@ -21,6 +21,7 @@ from typing import Any, Protocol
 
 from services.llm.redaction.crypto import open_value, seal_value
 from services.llm.redaction.labels import EntityType, placeholder_for
+from services.llm.redaction.normalize import normalize
 from services.llm.redaction.scope import RedactionScope
 
 _NUMBER = re.compile(r"_(\d+)\]$")
@@ -90,10 +91,14 @@ class InMemoryPlaceholderStore:
         value: str,
         lookup_key: str,
     ) -> StoredPlaceholder:
+        target_norm = normalize(entity_type, value)
         with self._lock:
             rows = self._rows.setdefault(scope, [])
             for row in rows:
-                if row.entity_type is entity_type and row.lookup_key == lookup_key:
+                if row.entity_type is entity_type and (
+                    row.lookup_key == lookup_key
+                    or normalize(entity_type, row.value) == target_norm
+                ):
                     return row
             number = 1 + max(
                 (
@@ -151,6 +156,7 @@ class SqlPlaceholderStore:
         from app.db.models import RedactionPlaceholder as R
 
         in_scope = (R.scope_type == scope.scope_type, R.scope_id == scope.scope_id)
+        target_norm = normalize(entity_type, value)
         # Two turns of one conversation can race: the unique keys decide, and
         # the loser reads the winner's row or takes the next number.
         for _ in range(_INSERT_ATTEMPTS):
@@ -164,11 +170,14 @@ class SqlPlaceholderStore:
                 )
                 if row is not None:
                     return self._row(row)
-                taken = s.scalars(
-                    select(R.placeholder).where(
-                        *in_scope, R.entity_type == entity_type.value
-                    )
+                existing_rows = s.scalars(
+                    select(R).where(*in_scope, R.entity_type == entity_type.value)
                 ).all()
+                for candidate in existing_rows:
+                    opened = self._row(candidate)
+                    if normalize(entity_type, opened.value) == target_norm:
+                        return opened
+                taken = [r.placeholder for r in existing_rows]
                 number = 1 + max((placeholder_number(p) for p in taken), default=0)
                 placeholder = placeholder_for(entity_type, number)
                 result = s.execute(

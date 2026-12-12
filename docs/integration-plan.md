@@ -36,6 +36,43 @@ by the contract tests (section 4).
 | 13 | Audit trail | `/client/requests/{id}`, `/lawyer/requests/{id}`, `/lawyer/cases/{id}` | `audit/timeline.ts` | `GET /audit/timeline?request_id=` or `?case_id=` | `test_audit_timeline`, `test_audit_timeline_integration`, `test_audit_service` |
 | — | Ownership on every step | — | `403` and `404` shown the same | all `/client/*`, `/lawyer/*`, `/audit/*` | `test_ownership`, `test_security_authorization`, `test_rbac_middleware` |
 
+### Lawyer matching (SCRUM-352)
+
+`GET /client/intakes/{id}/lawyers` returns the verified lawyers for one
+approved intake, filtered and ranked by fixed rules in `services/matching/`
+(no LLM, no paid placement):
+
+1. **Niche**: only lawyers who list the intake's niche. No niche, or
+   `unsure`: nobody is filtered out (note `niche_unknown`). Nobody in the
+   niche: an empty list (note `no_niche_match`).
+2. **Budget**: the budget is read from the intake's free text by code
+   (Arabic or Western digits, "ألف/آلاف" as ×1000, a range counts as its top
+   end; when some numbers carry a currency or "ألف", only those count, so a
+   year in the same text is not the budget). A lawyer fits when their lowest
+   fee is within it. No amount written:
+   no filter (note `budget_unknown`). Nobody fits: the 3 lawyers whose lowest
+   fee is closest, marked `nearest` (note `no_budget_fit`); if nobody there
+   has set fees, those lawyers without a budget check (note `no_fee_info`).
+3. **Order**: rating (highest first, unrated last), then the next free weekly
+   slot in Cairo time (time off is skipped), then the lawyer id, so the order never changes between
+   calls. Nearest matches are ordered by how close their fee is first.
+
+Only the approved snapshot is read (409 before approval). Lawyers who already
+declined this intake are left out. The response has `ranking_rule` (Arabic,
+for the screen), `notes` (`code` + `message_ar`) and `lawyers` (the
+`GET /client/lawyers` fields plus `rating`, `within_budget`, `nearest` and
+`explanation`).
+
+`explanation` (SCRUM-353) is one Arabic line built from a fixed template in
+`services/matching/explanation.py`, from the lawyer's profile only: niche
+label, fees ("وتبدأ في حدود ميزانيتك" or "الأقرب لميزانيتك"), years of experience,
+rating, city. A missing field is left out; no LLM and no client text. Example:
+"تخصص عمل وعمال، الأتعاب 300–600 ج.م وتبدأ في حدود ميزانيتك، خبرة 8 سنوات،
+التقييم 4.5 من 5، في القاهرة".
+Tests: `test_matching_rules`, `test_matching_explanation`,
+`test_matching_integration`. The screen still
+uses `GET /client/lawyers`; switching it is SCRUM-611.
+
 ## 2. What deployment must configure (SCRUM-441)
 
 The two halves only talk to each other when all of these are set. Each one,

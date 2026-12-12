@@ -47,6 +47,7 @@ USERS = [
             "fee_min": 300,
             "fee_max": 600,
             "years_experience": 8,
+            "rating": 4.6,  # demo value (SCRUM-352)
             "bio": "Labor and civil disputes.",
             "verified": True,
         },
@@ -62,6 +63,7 @@ USERS = [
             "fee_min": 200,
             "fee_max": 400,
             "years_experience": 5,
+            "rating": 4.8,  # demo value (SCRUM-352)
             "bio": "Family and personal status cases.",
             "verified": True,
         },
@@ -77,6 +79,7 @@ USERS = [
             "fee_min": 800,
             "fee_max": 1500,
             "years_experience": 15,
+            "rating": 4.3,  # demo value (SCRUM-352)
             "bio": "Commercial contracts and real estate.",
             "verified": True,
         },

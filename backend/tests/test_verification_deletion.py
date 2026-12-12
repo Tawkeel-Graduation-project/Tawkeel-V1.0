@@ -15,10 +15,12 @@ import pytest
 from fastapi.testclient import TestClient
 from services.lawyers.profile import set_verified
 from services.security.verification_storage import (
+    MAX_VERIFICATION_DOC_BYTES,
     EncryptedVerificationStore,
     VerificationStorageError,
     open_bytes,
     seal_bytes,
+    validate_verification_document,
 )
 
 from app.auth.dependencies import get_current_user
@@ -66,7 +68,7 @@ def test_admin_only_access_to_verification_docs(tmp_path: Path) -> None:
         root=tmp_path,
         secret="verification-storage-secret-32chars",
     )
-    store.save(profile_id, "id_card", b"secret-id-bytes")
+    store.save(profile_id, "id_card", b"\xff\xd8\xff\xe0secret-id-bytes")
 
     app.dependency_overrides[require_consent] = lambda: None
     try:
@@ -89,7 +91,8 @@ def test_admin_only_access_to_verification_docs(tmp_path: Path) -> None:
         with patch("app.admin.router.EncryptedVerificationStore", return_value=store):
             ok = client.get(f"/admin/lawyers/{profile_id}/verification-docs/id_card")
             assert ok.status_code == 200
-            assert ok.content == b"secret-id-bytes"
+            assert ok.content == b"\xff\xd8\xff\xe0secret-id-bytes"
+            assert ok.headers["cache-control"] == "no-store"
 
             # After purge, admin gets 404.
             store.purge_profile(profile_id)
@@ -110,8 +113,8 @@ def test_set_verified_records_decision_metadata_and_purges_images(
         root=tmp_path,
         secret="verification-storage-secret-32chars",
     )
-    store.save(profile_id, "id_card", b"id-bytes")
-    store.save(profile_id, "selfie", b"selfie-bytes")
+    store.save(profile_id, "id_card", b"\xff\xd8\xff\xe0id-bytes")
+    store.save(profile_id, "selfie", b"\x89PNG\r\n\x1a\nselfie-bytes")
 
     profile = LawyerProfile(
         id=profile_id,
@@ -140,3 +143,121 @@ def test_set_verified_records_decision_metadata_and_purges_images(
     assert updated.bar_card_number == "BAR-12345"
     assert not store.exists(profile_id, "id_card")
     assert not store.exists(profile_id, "selfie")
+
+
+def test_verification_crypto_never_falls_back_to_jwt_and_validates_documents(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("VERIFICATION_ENCRYPTION_KEY", raising=False)
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(
+            VerificationStorageError, match="VERIFICATION_ENCRYPTION_KEY"
+        ):
+            seal_bytes(b"\x89PNG\r\n\x1a\nvalid")
+    finally:
+        get_settings.cache_clear()
+
+    # Rotating JWT_SECRET_KEY must not break verification document decryption.
+    monkeypatch.setenv(
+        "VERIFICATION_ENCRYPTION_KEY",
+        "test_verification_encryption_key_at_least_32_chars_sep",
+    )
+    get_settings.cache_clear()
+    sealed = seal_bytes(b"\xff\xd8\xff\xe0jpeg-bytes")
+    monkeypatch.setenv(
+        "JWT_SECRET_KEY", "rotated_jwt_secret_key_completely_different_99"
+    )
+    get_settings.cache_clear()
+    try:
+        assert open_bytes(sealed) == b"\xff\xd8\xff\xe0jpeg-bytes"
+    finally:
+        get_settings.cache_clear()
+
+    # Upload validation rejects empty, oversized, non-document, and EICAR malware bytes
+    # directly AND when invoked through EncryptedVerificationStore.save().
+    validate_verification_document(b"\x89PNG\r\n\x1a\nvalid-png")
+    store = EncryptedVerificationStore(
+        root=tmp_path, secret="verification-storage-secret-32chars"
+    )
+    pid = uuid.uuid4()
+    eicar = (
+        b"%PDF-1.4\n"
+        b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+    )
+    for bad_payload, msg in (
+        (b"", "empty"),
+        (b"\x89PNG\r\n\x1a\n" + b"a" * MAX_VERIFICATION_DOC_BYTES, "5 MiB"),
+        (b"<html>not an image</html>", "signature"),
+        (eicar, "malware"),
+    ):
+        with pytest.raises(VerificationStorageError, match=msg):
+            validate_verification_document(bad_payload)
+        with pytest.raises(VerificationStorageError, match=msg):
+            store.save(pid, "id_card", bad_payload)
+    assert not store.exists(pid, "id_card")
+
+
+def test_open_bytes_reads_legacy_twkdoc1_format(monkeypatch) -> None:
+    import hashlib
+    import hmac
+
+    def _make_legacy_blob(data: bytes, raw_secret: str) -> bytes:
+        magic = b"TWKDOC1:"
+        nonce = b"\x02" * 16
+        master = hmac.new(
+            raw_secret.encode("utf-8"), b"tawkeel:verification:docs:v1", hashlib.sha256
+        ).digest()
+        enc_key = hmac.new(master, b"enc:" + nonce, hashlib.sha256).digest()
+        mac_key = hmac.new(master, b"mac:" + nonce, hashlib.sha256).digest()
+        stream = hashlib.sha256(enc_key + nonce + (0).to_bytes(8, "big")).digest()[
+            : len(data)
+        ]
+        ct = bytes(a ^ b for a, b in zip(data, stream))
+        mac = hmac.new(mac_key, magic + nonce + ct, hashlib.sha256).digest()
+        return magic + nonce + mac + ct
+
+    payload = b"\xff\xd8\xff\xe0legacy-id"
+    red_secret = "legacy_redaction_key_for_verification_32chars"
+    jwt_secret = "legacy_jwt_secret_used_for_verification_32chars"
+
+    monkeypatch.setenv(
+        "VERIFICATION_ENCRYPTION_KEY", "new_verif_key_at_least_32_chars_00"
+    )
+    monkeypatch.setenv("REDACTION_ENCRYPTION_KEY", red_secret)
+    monkeypatch.setenv("JWT_SECRET_KEY", jwt_secret)
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        assert open_bytes(_make_legacy_blob(payload, red_secret)) == payload
+        assert open_bytes(_make_legacy_blob(payload, jwt_secret)) == payload
+    finally:
+        get_settings.cache_clear()
+
+
+def test_app_refuses_to_start_without_verification_key(monkeypatch) -> None:
+    import app.main as app_main
+    from app.core.config import Settings, get_settings
+
+    monkeypatch.delenv("VERIFICATION_ENCRYPTION_KEY", raising=False)
+    get_settings.cache_clear()
+    orig_settings = app_main.settings
+    app_main.settings = Settings(
+        _env_file=None,
+        database_url="postgresql://test_user:test_password@localhost/test_database",
+        jwt_secret_key="abcdefgh" * 4,
+        llm_provider="mock",
+        model_warmup=False,
+    )
+    try:
+        with pytest.raises(
+            VerificationStorageError, match="VERIFICATION_ENCRYPTION_KEY"
+        ):
+            with TestClient(app):
+                pass
+    finally:
+        app_main.settings = orig_settings
+        get_settings.cache_clear()

@@ -56,6 +56,9 @@ jobs:
       - name: Run tests
         env:
           TEST_DATABASE_URL: postgresql://test_user:test_password@localhost:5432/tawkeel_test
+          REDACTION_ENCRYPTION_KEY: ci_redaction_encryption_key_min_32_chars
+          REDACTION_HMAC_KEY: ci_redaction_hmac_key_at_least_32_chars_long
+          VERIFICATION_ENCRYPTION_KEY: ci_verification_encryption_key_min_32_chars
         run: uv run pytest -q
 
   frontend:
@@ -98,9 +101,22 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          version: 0.13.0
       - name: Frontend dependency audit
         working-directory: frontend
-        run: npm audit --omit=dev --audit-level=high || true
+        run: npm audit --omit=dev --audit-level=high
       - name: Backend dependency audit
         working-directory: backend
-        run: uvx pip-audit --requirement <(uv export --frozen --no-hashes --no-dev) || true
+        run: |
+          uv export --frozen --no-hashes --no-dev --no-emit-project -o /tmp/requirements.txt
+          uvx pip-audit --requirement /tmp/requirements.txt
+      - name: Repository secret scan
+        working-directory: backend
+        run: uv run python scripts/check_secrets.py

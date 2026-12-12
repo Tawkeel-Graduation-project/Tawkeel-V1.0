@@ -6,8 +6,8 @@ How the legal assistant finds articles and cites them, how that has been tested,
 
 1. **Find:** the question is embedded with `Snowflake/snowflake-arctic-embed-l-v2.0`, and the 3 closest articles are taken from `legal_chunks` by cosine similarity (`RAG_CHAT_TOP_K=3`). Search uses vectors only, with no keyword search and no reranker.
 2. **Refuse when unsure:** if the best score is below `RETRIEVAL_MIN_SCORE` (0.40), the assistant answers "no reliable source" and the model is never called.
-3. **Answer from the articles only:** the model writes at most 3 sentences, and each must name the articles it relies on.
-4. **Check the citations:** `services/rag/citations.py` marks a sentence «غير موثّقة» when it cites no article that was found, or names an article number («المادة 69») that isn't among those it cites.
+3. **Answer from the articles only:** the model reads only the parts of each article closest to the question (`RAG_CHAT_SOURCE_CHARS`, 1,000 characters), not whole articles, and writes at most 3 sentences, each naming the articles it relies on. Answer repair is off (`RAG_REPAIR_ANSWERS=false`).
+4. **Check the citations:** `services/rag/citations.py` marks a sentence «غير موثّقة» when it cites no article that was found, or names an article number («المادة 69») that isn't among those it cites. Only the singular form مادة/ماده is checked: «وفقاً للمادتين 69 و70» or «المواد» are not.
 
 One chunk is one article. A comparison in SCRUM-316 backed that choice (see below).
 
@@ -18,11 +18,11 @@ Four evaluations exist. **None of them tests the live chat end to end**, and eac
 | What was measured | Ticket | Setup | Result |
 |---|---|---|---|
 | Choice of embedding model | SCRUM-318 | 80 questions, Law 12/2003, seven models and keyword search compared | arctic-embed-l-v2.0: correct article in the top 5 for 73 of 80 (0.912), in the top 3 for 0.888 |
-| Retrieval in the app (Hit@5) | SCRUM-425 | 35 questions, pgvector, the real embedder | **Not run yet.** The questions are not lawyer-checked and still point to Law 12/2003 |
-| Answers and citations, with sources given | SCRUM-325 | 28 cases, `qwen2.5:7b`, the right article placed among 3 random ones | The right article cited in 20 of 20 answerable cases; no-source cases handled correctly 2 of 5; never asked a clarifying question (0 of 3) |
+| Retrieval in the app (Hit@5) | SCRUM-425, SCRUM-583 | 35 questions, pgvector, the real embedder | Law 12/2003: **not run**. Law 14/2025, first local run (#546): Hit@5 34/35, Hit@3 32/35. Questions not lawyer-checked |
+| Answers and citations, with sources given | SCRUM-325 | 28 cases, `qwen2.5:7b`, the right article placed among 3 random ones, **whole articles, repair on** | The right article cited in 20 of 20 answerable cases; no-source cases handled correctly 2 of 5; never asked a clarifying question (0 of 3) |
 | Citation correctness on our own corpus | SCRUM-283 | 20 questions on Laws 14/2025, 151/2020 and 181/2018; keyword search (BM25); Gemini as the model | 60 of 66 claims supported by the article they cite, 3 partly, 3 not |
 
-Details: [embedding-model-comparison.md](embedding-model-comparison.md), [retrieval-baseline-report.md](retrieval-baseline-report.md) and [prompt-eval-report.md](prompt-eval-report.md). The SCRUM-283 files (rubric, claim sheet, answers) are in Esraa's data-layer repository.
+Details: [embedding-model-comparison.md](embedding-model-comparison.md), [retrieval-baseline-report.md](retrieval-baseline-report.md) and [prompt-eval-report.md](prompt-eval-report.md). The SCRUM-283 and SCRUM-316 files (rubric, claim sheet, answers, questions, chunk comparison) are in [evidence/sprint4-retrieval/](evidence/sprint4-retrieval/), copied from Esraa's private data-layer repository.
 
 ### Chunk size (SCRUM-316)
 
@@ -37,19 +37,20 @@ Both use the normalized search text. Two questions (Q02 and Q10) miss in every s
 
 ## Known limits
 
-- **The app's retrieval has never been measured.** The 0.912 figure comes from an offline comparison of models, not from the app's database.
-- **The chat reads 3 articles, but the tests measure the top 5.** An article ranked 4th or 5th counts as found in the tests but never reaches the model. Report Hit@3 too.
-- **The citation check looks at article numbers, not meaning.** A sentence that reverses its article («يجوز» where the article says «لا يجوز») passes if it cites the right number. This happened in SCRUM-325 and was caught only by reading the answers. Any change to the prompt or the model needs that manual check.
+- **The app's retrieval has been measured once, locally, on Law 14/2025** (#546). The Law 12/2003 baseline was never run, and the 0.912 figure comes from an offline comparison of models.
+- **The chat reads excerpts with repair off; SCRUM-325 tested whole articles with repair on.** Its 20/20 does not carry over: if a condition in an article falls outside the excerpt, the model answers without it.
+- **The chat reads 3 articles, but the tests measure the top 5.** An article ranked 4th or 5th counts as found in the tests but never reaches the model. Read Hit@3 (already computed by `backend/scripts/eval_retrieval.py`), not only Hit@5.
+- **The citation check looks at singular article numbers, not meaning.** Dual and plural forms (المادتين، المواد) are not checked at all. A sentence that reverses its article («يجوز» where the article says «لا يجوز») passes if it cites the right number. This happened in SCRUM-325 and was caught only by reading the answers. Any change to the prompt or the model needs that manual check.
 - **The model prefers answering to refusing.** When no article answered the question, it said "no source" in only 2 of 5 cases. When a fact was missing, it answered anyway in all 3 cases instead of asking.
 - **Small samples:** 20 to 80 questions per test. One question moves a rate by 3 to 5 points, so small differences between runs mean nothing.
 - **No question set has been checked by a lawyer yet.**
-- **The chat's corpus is still Law 12/2003,** which Law 14/2025 replaced. The 0.40 threshold was calibrated on it.
-- **Issuing articles and body articles share numbers** (1-13). `scripts/eval_retrieval.py` keeps only the digits of an article number, so it can't tell them apart.
+- **The chat's corpus on the shared database is still Law 12/2003,** which Law 14/2025 replaced. The 0.40 threshold was calibrated on it.
+- **Issuing articles and body articles share numbers:** 1-8 in Law 12/2003, 1-13 in Law 14/2025. For question sets that name their law, `backend/scripts/eval_retrieval.py` tells them apart (#545). The Law 12/2003 set is still scored by digits only.
 
 ## After Law 14/2025 is loaded (SCRUM-582, SCRUM-583)
 
-1. Map the evaluation questions to Law 14/2025 articles, and have a lawyer check the mapping.
-2. Teach `eval_retrieval.py` to tell issuing articles from body articles.
-3. Run it and record Hit@3, Hit@5 and MRR in [retrieval-baseline-report.md](retrieval-baseline-report.md).
-4. Re-run `scripts.measure_retrieval` and recalibrate `RETRIEVAL_MIN_SCORE`.
+1. Map the evaluation questions to Law 14/2025 articles (done in #545), and have a lawyer check the mapping.
+2. Teach `backend/scripts/eval_retrieval.py` to tell issuing articles from body articles (done in #545).
+3. Run it and record Hit@3, Hit@5 and MRR in [retrieval-baseline-report.md](retrieval-baseline-report.md) (first local run in #546; repeat on the shared database).
+4. From `backend/`, re-run `uv run python -m scripts.measure_retrieval` and recalibrate `RETRIEVAL_MIN_SCORE`.
 5. Read a sample of answers for reversed rules, using the SCRUM-283 rubric: supported, partly supported, not supported, wrong article, no citation.

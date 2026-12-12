@@ -157,12 +157,13 @@ export function failedFields(err: unknown): FailedFields {
     };
   }
   if (kind === "consent_required") {
-    // Retry helps once the consent gate has been accepted.
+    // No retry on this card: it can only fail again until the consent gate
+    // (opened by failure()) is accepted. The message asks to resend after that.
     return {
       errorType: "general",
       errorMessage: CONSENT_REQUIRED_MESSAGE_AR,
       errorTitle: CONSENT_REQUIRED_TITLE_AR,
-      notice: { kind: "temporarily_unavailable", message: CONSENT_REQUIRED_MESSAGE_AR, retryable: true, showLawyerCta: false },
+      notice: { kind: "temporarily_unavailable", message: CONSENT_REQUIRED_MESSAGE_AR, retryable: false, showLawyerCta: false },
     };
   }
   if (kind === "network") {
@@ -172,6 +173,17 @@ export function failedFields(err: unknown): FailedFields {
     return { errorType: "general", errorMessage: "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى." };
   }
   return { errorType: "general", errorMessage: "حدث خطأ غير متوقع أثناء معالجة السؤال القانوني." };
+}
+
+/**
+ * Whether the chat's general error bar shows `errorText`. Not when it is the
+ * failed answer's own message, which that answer's card already shows
+ * (SCRUM-615); yes for anything else, such as the offline message sent after
+ * a failed answer.
+ */
+export function showsErrorBar(errorText: string | null, lastMessage: ChatMessage | undefined): boolean {
+  if (!errorText) return false;
+  return !(lastMessage?.status === "error" && lastMessage.errorMessage === errorText);
 }
 
 interface ServiceError {

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowDown, Briefcase, RotateCcw, Scale, WifiOff } from "lucide-react";
 import type { ChatMessage, ChatStatus, Citation } from "@/lib/chat/types";
 import { streamLegalResponse } from "@/lib/chat/mock-stream";
-import { askLegalAssistantStream, chatUsesBackend, failedFields } from "@/lib/chat/api";
+import { askLegalAssistantStream, chatUsesBackend, failedFields, showsErrorBar } from "@/lib/chat/api";
 import { useAuth } from "@/lib/auth/auth-context";
 import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy, intakeErrorMessage } from "@/lib/intake/copy";
@@ -468,10 +468,11 @@ export function ChatScreen() {
 
             {status === "loading" ? <ChatTypingIndicator /> : null}
 
-            {/* The failed answer's own card (ChatErrorMessage) already shows the
-                message and only the actions that can help: no second bar then
-                (SCRUM-615). The bar stays for failures with no card. */}
-            {errorText && messages.at(-1)?.status !== "error" ? (
+            {/* The failed answer's own card (ChatErrorMessage) already shows its
+                message and only the actions that can help: no second bar for
+                that message (SCRUM-615). Other errors, such as the offline
+                message after a failed answer, still get the bar. */}
+            {showsErrorBar(errorText, messages.at(-1)) ? (
               <div className="flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
                 <div className="flex items-center gap-2">
                   <AlertCircle aria-hidden className="size-4 shrink-0" />

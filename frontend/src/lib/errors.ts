@@ -129,6 +129,13 @@ export const chatNoticeActions: Record<
  */
 export const RATE_LIMIT_MESSAGE_AR = "أرسلت طلبات كثيرة في وقت قصير. انتظر دقيقة ثم حاول مرة أخرى.";
 
+/**
+ * Title for 429 rate_limited. The backend sends that code both for the user's
+ * per-minute limit and when the AI provider limits us, so the title blames
+ * neither (SCRUM-615).
+ */
+export const RATE_LIMITED_TITLE_AR = "الخدمة مشغولة حالياً";
+
 /** Title for 429 user_limit_reached: the user's own daily limit, not an outage. */
 export const USER_LIMIT_TITLE_AR = "وصلت إلى حد الاستخدام اليومي";
 
@@ -155,7 +162,7 @@ const OUTAGE_TITLE_AR = chatNoticeCopy.temporarily_unavailable.title;
 export function chatServiceDisplay(code: string | undefined, backendRetryable: boolean | undefined): ChatServiceDisplay {
   switch (code) {
     case "rate_limited":
-      return { title: "تمهّل قليلاً", retryable: true, showLawyerCta: false };
+      return { title: RATE_LIMITED_TITLE_AR, retryable: true, showLawyerCta: false };
     case "user_limit_reached":
       return { title: USER_LIMIT_TITLE_AR, retryable: false, showLawyerCta: false };
     case "invalid_request":

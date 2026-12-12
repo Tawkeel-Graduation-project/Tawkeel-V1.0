@@ -6,11 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CONSENT_REQUIRED_MESSAGE_AR,
   CONSENT_REQUIRED_TITLE_AR,
+  RATE_LIMITED_TITLE_AR,
   RATE_LIMIT_MESSAGE_AR,
   USER_LIMIT_TITLE_AR,
   chatNoticeCopy,
 } from "@/lib/errors";
-import { ChatApiError, failedFields, failure, serviceError } from "./api";
+import { ChatApiError, failedFields, failure, serviceError, showsErrorBar } from "./api";
+import type { ChatMessage } from "./types";
 
 const OUTAGE_TITLE = chatNoticeCopy.temporarily_unavailable.title;
 const BUDGET_AR = "المساعد القانوني متوقف مؤقتاً هذا الشهر.";
@@ -106,7 +108,7 @@ describe("failedFields", () => {
     ["configuration_error", false, OUTAGE_TITLE, false, true],
     ["budget_exceeded", false, OUTAGE_TITLE, false, false],
     ["budget_exceeded", undefined, OUTAGE_TITLE, false, false],
-    ["rate_limited", true, "تمهّل قليلاً", true, false],
+    ["rate_limited", true, RATE_LIMITED_TITLE_AR, true, false],
     ["user_limit_reached", false, USER_LIMIT_TITLE_AR, false, false],
     ["invalid_request", false, "تعذّر معالجة السؤال", false, false],
     ["something_new", undefined, OUTAGE_TITLE, true, true],
@@ -121,12 +123,12 @@ describe("failedFields", () => {
     expect(failedFields(service("rate_limited", false)).notice?.showLawyerCta).toBe(false);
   });
 
-  it("consent_required: consent title, retry, no lawyer button", () => {
+  it("consent_required: consent title, no retry before consent, no lawyer button", () => {
     const fields = failedFields(new ChatApiError("consent_required", CONSENT_REQUIRED_MESSAGE_AR, true, "consent_required"));
     expect(fields).toMatchObject({
       errorTitle: CONSENT_REQUIRED_TITLE_AR,
       errorMessage: CONSENT_REQUIRED_MESSAGE_AR,
-      notice: { retryable: true, showLawyerCta: false },
+      notice: { retryable: false, showLawyerCta: false },
     });
   });
 
@@ -231,5 +233,35 @@ describe("askLegalAssistantStream", () => {
     const { ask, readerCancel } = await streamWith([JSON.stringify({ type: "started", conversation_id: "c1" })], "fail");
     await expect(ask()).rejects.toMatchObject({ message: "network" });
     expect(readerCancel).toHaveBeenCalledOnce();
+  });
+});
+
+describe("showsErrorBar", () => {
+  const OFFLINE_AR = "تعذّر إرسال السؤال؛ أنت غير متصل بالإنترنت حالياً.";
+  const failed: ChatMessage = {
+    id: "a1",
+    role: "assistant",
+    content: "",
+    createdAt: 0,
+    status: "error",
+    errorType: "general",
+    errorMessage: "حدث خطأ غير متوقع أثناء معالجة السؤال القانوني.",
+  };
+
+  it("no bar without an error", () => {
+    expect(showsErrorBar(null, failed)).toBe(false);
+  });
+
+  it("no bar for the failed answer's own message: its card shows it", () => {
+    expect(showsErrorBar(failed.errorMessage!, failed)).toBe(false);
+  });
+
+  it("the offline message after a failed answer still shows", () => {
+    expect(showsErrorBar(OFFLINE_AR, failed)).toBe(true);
+  });
+
+  it("an error with no failed answer shows", () => {
+    expect(showsErrorBar(OFFLINE_AR, undefined)).toBe(true);
+    expect(showsErrorBar(OFFLINE_AR, { ...failed, status: "complete" })).toBe(true);
   });
 });

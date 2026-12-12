@@ -11,7 +11,8 @@ Three Egyptian laws, one JSON object per article. The text was read from Officia
 ## Status: draft, not loaded into the chat
 
 - **Nothing reads these files yet.** The chat still uses `backend/data/labor_law.jsonl` (Law 12/2003). Loading Law 14/2025 is SCRUM-582.
-- **The labour file still has suspected OCR errors.** 308 words, in 153 of its 311 records, appear in neither text layer we compared it with. They are suspects, not confirmed errors, and are being checked on the page images.
+- **The labour file was checked in full** (11 Dec 2026): every word and number was compared with the text inside the Gazette PDF, and each difference was checked on the page image. About 547 OCR mistakes were fixed, in 207 of the 311 records.
+- **The other two files were checked only by sample,** because their PDFs have no usable text to compare with. They probably still have OCR mistakes.
 - **Not checked by a lawyer.** Check any quote against the Gazette page.
 - **Sources and usage terms:** see [`docs/law-sources.md`](../../../docs/law-sources.md).
 - Later amendments to these laws are not included.

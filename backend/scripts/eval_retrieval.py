@@ -288,59 +288,126 @@ def load_dataset(path: Path) -> list[dict[str, Any]]:
     return questions
 
 
+def missing_laws(
+    questions: Sequence[dict[str, Any]], source_counts: dict[str, int]
+) -> list[str]:
+    """Laws the questions name that have no embedded chunks.
+
+    ``source_counts`` maps ``source_name`` to its number of embedded rows. A
+    set that names no law only needs a non-empty table.
+    """
+    loaded: dict[str, int] = {}
+    for source, count in source_counts.items():
+        name = normalize_law_name(source)
+        if name.endswith(normalize_law_name(ISSUING_SUFFIX)):
+            name = name[: -len(normalize_law_name(ISSUING_SUFFIX))].rstrip()
+        loaded[name] = loaded.get(name, 0) + count
+    laws = {q["law"] for q in questions if q.get("law")}
+    if not laws:
+        return [] if sum(source_counts.values()) else ["(any law)"]
+    return sorted(law for law in laws if not loaded.get(normalize_law_name(law)))
+
+
 async def run_live_evaluation(
-    eval_set_path: Path, output_path: Path | None, verified_only: bool
-) -> None:
-    """Connect to live database and embedder, verifying readiness before run."""
-    _ = load_dataset(eval_set_path)
+    eval_set_path: Path,
+    output_path: Path | None,
+    verified_only: bool,
+    *,
+    embedder: QueryEmbedderProtocol | None = None,
+    retriever: RetrieverProtocol | None = None,
+) -> dict[str, Any]:
+    """Run the questions against the app's real embedder and ``legal_chunks``.
 
-    # 1. Check real embedder implementation
+    Builds the embedder exactly as the chat does (``get_chat_embedder``: model,
+    server and timeout from the settings, which also read ``.env``) and
+    searches with ``PgVectorRetriever`` (SCRUM-583). Refuses to run when a law
+    the questions name has no embedded chunks, so a 0% is never reported for
+    a law that isn't loaded.
+
+    Tests pass both ``embedder`` and ``retriever``; then no database is used.
+    """
+    if (embedder is None) != (retriever is None):
+        raise ValueError("pass both embedder and retriever, or neither")
+    questions = load_dataset(eval_set_path)
+    if embedder is not None and retriever is not None:
+        return _finish(
+            await evaluate_retrieval(
+                questions, retriever, embedder, verified_only=verified_only
+            ),
+            output_path,
+        )
+
+    engine = None
     try:
-        import services.rag.retrieval as rag_retrieval
-
-        # Check if an embedder implementation class exists beyond the Protocol
-        embedder_cls = getattr(rag_retrieval, "SnowflakeQueryEmbedder", None)
-        if embedder_cls is None:
-            raise RuntimeError(
-                "Real QueryEmbedder (snowflake-arctic-embed-l-v2.0) is not yet "
-                "implemented in services.rag.retrieval. "
-                "Evaluation aborted without inventing numbers."
-            )
-    except Exception as exc:
-        if isinstance(exc, RuntimeError):
-            raise
-        raise RuntimeError(
-            f"Failed to check QueryEmbedder: {exc}. "
-            "Evaluation aborted without inventing numbers."
-        ) from exc
-
-    # 2. Check database connectivity and embedded chunks count
-    try:
+        from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+        from services.rag.retrieval import PgVectorRetriever
         from sqlalchemy import create_engine, func, select
+        from sqlalchemy.orm import Session
 
         from app.core.config import get_settings
         from app.db.models import LegalChunk
 
         settings = get_settings()
-        engine = create_engine(
-            settings.sqlalchemy_database_url,
-            connect_args={"connect_timeout": 3},
+        live_embedder = OllamaEmbedder(
+            model=settings.embedding_model,
+            api_base=settings.embedding_api_base
+            or settings.llm_api_base
+            or DEFAULT_API_BASE,
+            timeout=settings.llm_timeout_seconds,
         )
-        with engine.connect() as conn:
-            query = select(func.count(LegalChunk.id)).where(
-                LegalChunk.embedding.is_not(None)
+        engine = create_engine(
+            settings.sqlalchemy_database_url, connect_args={"connect_timeout": 3}
+        )
+        with Session(engine) as session:
+            rows = session.execute(
+                select(LegalChunk.source_name, func.count(LegalChunk.id))
+                .where(LegalChunk.embedding.is_not(None))
+                .group_by(LegalChunk.source_name)
             )
-            count = conn.scalar(query)
-            if not count:
+            missing = missing_laws(questions, {name: n for name, n in rows})
+            if missing:
                 raise RuntimeError(
-                    "Database table 'legal_chunks' has 0 embedded records. "
-                    "Evaluation aborted without inventing numbers."
+                    "No embedded chunks for: "
+                    + ", ".join(missing)
+                    + ". Load that law first (scripts/load_corpus.py)."
                 )
+            report = await evaluate_retrieval(
+                questions,
+                PgVectorRetriever(session),
+                live_embedder,
+                verified_only=verified_only,
+            )
+    except RuntimeError:
+        raise
     except Exception as exc:
+        first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
         raise RuntimeError(
-            f"Database retrieval check failed: {exc}. "
-            "Evaluation aborted without inventing numbers."
+            f"Live retrieval evaluation failed ({type(exc).__name__}): {first_line}. "
+            "Check DATABASE_URL and the .env settings, and that Ollama is running."
         ) from exc
+    finally:
+        if engine is not None:
+            engine.dispose()
+    return _finish(report, output_path)
+
+
+def default_output_for(dataset: Path) -> Path:
+    """The baseline file for the default set; one file per other set."""
+    if dataset.resolve() == DEFAULT_EVAL_SET.resolve():
+        return DEFAULT_OUTPUT
+    stem = dataset.stem.removeprefix("retrieval_eval_set_") or dataset.stem
+    return DEFAULT_OUTPUT.parent / f"retrieval_{stem}.json"
+
+
+def _finish(report: dict[str, Any], output_path: Path | None) -> dict[str, Any]:
+    print(format_console_report(report))
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        print(f"Report written to {output_path}")
+    return report
 
 
 def main() -> None:
@@ -356,8 +423,12 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=DEFAULT_OUTPUT,
-        help="Path to write output metrics JSON file.",
+        default=None,
+        help=(
+            "Path to write output metrics JSON file. Default: "
+            "retrieval_baseline.json for the default set, otherwise "
+            "retrieval_<set name>.json, so runs don't overwrite each other."
+        ),
     )
     parser.add_argument(
         "--verified-only",
@@ -367,7 +438,8 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        asyncio.run(run_live_evaluation(args.dataset, args.output, args.verified_only))
+        output = args.output or default_output_for(args.dataset)
+        asyncio.run(run_live_evaluation(args.dataset, output, args.verified_only))
     except RuntimeError as err:
         sys.stderr.write(f"\n[ERROR] {err}\n\n")
         sys.exit(1)

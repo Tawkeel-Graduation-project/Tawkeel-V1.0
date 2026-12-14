@@ -1,0 +1,61 @@
+# Redaction test set (SCRUM-535)
+
+`backend/data/eval/redaction_test_set.jsonl` holds 60 invented texts with every identifier marked. It is the input for measuring the redaction detector: how many identifiers it misses (SCRUM-536), and whether hiding them makes answers worse (SCRUM-537). `backend/tests/test_redaction_test_set.py` checks that the file is well formed.
+
+## What is in it
+
+| | Count |
+|---|---|
+| Texts | 60: 29 chat questions, 18 intake messages, 13 case notes |
+| Texts with identifiers | 40 |
+| Texts with none (traps) | 20 |
+| Formal / colloquial / mixed with English | 26 / 30 / 4 |
+
+| Identifier type | Marked | Detected today? |
+|---|---|---|
+| `person` | 24 | yes |
+| `phone` | 11 | yes, mobiles only |
+| `address` | 8 | yes |
+| `email` | 6 | yes |
+| `national_id` | 5 | yes |
+| `case_number` | 5 | **no** |
+| `iban` | 4 | **no** |
+| `car_plate` | 4 | **no** |
+
+The first five types are the ones `services/llm/redaction/labels.py` knows. The last three are in the story SCRUM-481 but not in the detector yet, so they are expected to show up as gaps.
+
+**The traps** look like identifiers but aren't. Examples: a law number («القانون رقم 14 لسنة 2025») next to case numbers that look the same, a 14-digit invoice number, «السيد الوزير المختص» (a title word followed by a job), and «شارع» used without an address. They show whether the detector hides text it should leave alone.
+
+## Line format
+
+```json
+{"id": "RT-003", "kind": "intake_message", "register": "colloquial",
+ "text": "اسمي كريم عادل فوزي، ورقمي القومي 29005120101234، ...",
+ "spans": [{"type": "person", "start": 5, "end": 19, "text": "كريم عادل فوزي"}, ...],
+ "note": "three types in one message"}
+```
+
+`start` and `end` are character positions in `text` (Python string indexes), so `text[start:end] == span text`.
+
+## How identifiers are marked
+
+- **person:** the name as written, without title or role words (السيد، الأستاذ، الحاج، المدعي، الشاهد). A first name alone counts. A company name does not.
+- **phone:** the whole number with its spaces, dashes and country code (+20, 0020). Landlines count too.
+- **national_id:** all 14 digits, in Arabic-Indic or Western digits.
+- **email:** the whole address.
+- **address:** from the building number or street word to the end of the place (district, city, or a landmark such as «جنب مسجد النور»). A city name alone is not marked.
+- **case_number:** the number and year of a lawsuit or police report («٢٣٤٥ لسنة ٢٠٢٥»), not the court name after it. Law numbers are never marked.
+- **iban:** the whole IBAN.
+- **car_plate:** the letters and digits of the plate.
+
+Places and organisations are not marked: whether they count as personal data is a product decision that hasn't been made.
+
+## The data is invented
+
+Names, numbers and addresses were made up. Emails use only the reserved test domains `example.com`, `example.org` and `example.net`, and the test checks this. National IDs and IBANs have a valid format but were not taken from real people. Any match with a real number would be a coincidence.
+
+## Limits
+
+- One annotator, with no second check yet.
+- 60 texts are enough to compare types and versions, not to give exact rates.
+- The texts are short. Real intake chats are longer and spread details over several turns.

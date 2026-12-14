@@ -16,9 +16,9 @@ Each line has:
 
 - `turns`: the earlier messages, user and assistant in turn. The assistant's messages only name the topic («أجاب المساعد عن مدة فترة الاختبار.»), so the set makes no legal claims of its own.
 - `followup`: the client's new message.
-- `expected_followup`: whether it should be treated as a follow-up. All 22 agree with `looks_like_followup` on Noura's SCRUM-573 branch.
+- `expected_followup`: whether it should be treated as a follow-up. All 22 agreed with `looks_like_followup` from SCRUM-573 when the set was written; once SCRUM-573 is in `main`, a test should check this for every case.
 - `standalone`: a reference rewrite, for reading the model's rewrites against. It isn't an exact-match target.
-- `gold`: the Law 14/2025 article(s) that answer the follow-up, for example `{"part": "code", "article": "90"}`.
+- `gold`: the Law 14/2025 article(s) that answer the follow-up, for example `{"part": "code", "article": "90"}`. FU-01 has two: articles 88 and 89.
 
 ## How the gold articles were chosen
 

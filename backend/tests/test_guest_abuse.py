@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,12 +14,9 @@ from services.security.captcha import (
     TurnstileVerifier,
 )
 
-from app.auth.guest_abuse import (
-    GuestAbuseLimiter,
-    enforce_guest_ai_rate_limit,
-    get_guest_abuse_limiter,
-    issue_guest_token,
-)
+from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
+from app.db.session import get_db
+from app.guest.dependencies import enforce_guest_ai_rate_limit
 from app.guest.router import get_captcha_verifier
 from app.main import app
 
@@ -97,6 +94,8 @@ def test_guest_session_endpoint_blocks_bad_captcha_and_rate_limits() -> None:
     limiter = GuestAbuseLimiter(session_ip_limit=2, session_device_limit=2)
     app.dependency_overrides[get_guest_abuse_limiter] = lambda: limiter
     app.dependency_overrides[get_captcha_verifier] = lambda: _FakeVerifier()
+    # SCRUM-538: a started session is stored; no database in this unit test.
+    app.dependency_overrides[get_db] = lambda: Mock()
     try:
         client = TestClient(app)
 
@@ -137,22 +136,21 @@ def test_guest_session_endpoint_blocks_bad_captcha_and_rate_limits() -> None:
         app.dependency_overrides.clear()
 
 
-def test_guest_ai_rate_limit_enforces_token_and_structured_429() -> None:
+def test_guest_ai_rate_limit_enforces_structured_429() -> None:
+    """SCRUM-538: the limit is keyed by the session's device hash (the guest
+    token itself is checked by get_guest_session, see test_guest_sessions)."""
     from types import SimpleNamespace
 
     from fastapi import HTTPException
-    from fastapi.security import HTTPAuthorizationCredentials
 
-    token, _ = issue_guest_token(device_id="device-abcdefgh", ip="10.0.0.5")
-    creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    session = SimpleNamespace(device_hash="d" * 64)
     req = SimpleNamespace(client=SimpleNamespace(host="10.0.0.5"))
     limiter = GuestAbuseLimiter(ai_ip_limit=1, ai_device_limit=5)
 
-    claims = enforce_guest_ai_rate_limit(req, credentials=creds, limiter=limiter)
-    assert claims["device_id"] == "device-abcdefgh"
+    assert enforce_guest_ai_rate_limit(req, session=session, limiter=limiter) is session
 
     with pytest.raises(HTTPException) as exc:
-        enforce_guest_ai_rate_limit(req, credentials=creds, limiter=limiter)
+        enforce_guest_ai_rate_limit(req, session=session, limiter=limiter)
     assert exc.value.status_code == 429
     assert exc.value.detail["code"] == "rate_limited"
     assert "message_ar" in exc.value.detail

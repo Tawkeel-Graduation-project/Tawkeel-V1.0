@@ -13,7 +13,14 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LOGIN_RATE_LIMIT_EMAIL_MAX_FAILURES` | `5` | Failed logins per normalized email in the sliding window, from 1 to 100 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `900` | Sliding-window duration, from 1 to 86400 seconds |
 | `LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | Maximum in-memory IP and email keys per process; bounded from 1 to 10000 |
-| `APP_ENV` | `development` | Runtime environment name |
+| `EMAIL_PROVIDER` | `console` | `console` logs each email instead of sending it (development only; refused when `APP_ENV=production`), or `resend` |
+| `RESEND_API_KEY` | unset | **Secret.** Required when `EMAIL_PROVIDER=resend` (the app refuses to start without it). Never logged or returned |
+| `EMAIL_FROM` | `Tawkeel <onboarding@resend.dev>` | Sender of account emails. The `resend.dev` address only delivers to the Resend account owner; use a verified domain for real users |
+| `FRONTEND_URL` | `http://localhost:3000` | Base of the emailed links (`/verify-email?token=…`, `/reset-password?token=…`) |
+| `EMAIL_VERIFICATION_TOKEN_TTL_HOURS` | `24` | Verification link lifetime, 1 to 168 hours |
+| `PASSWORD_RESET_TOKEN_TTL_MINUTES` | `30` | Reset link lifetime, 5 to 120 minutes |
+| `EMAIL_RATE_LIMIT_PER_EMAIL` / `EMAIL_RATE_LIMIT_PER_IP` / `EMAIL_RATE_LIMIT_WINDOW_SECONDS` | `3` / `10` / `3600` | Requests to `forgot-password` and `resend-verification` per email and per client IP in the window (in memory, per process) |
+| `APP_ENV` | `development` | Runtime environment name. `production` adds HSTS and refuses `EMAIL_PROVIDER=console` |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
 | `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |

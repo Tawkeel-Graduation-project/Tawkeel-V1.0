@@ -72,6 +72,7 @@ def test_linked_tables_are_the_expected_ones() -> None:
         "audit_events",
         "consents",
         "notifications",
+        "email_tokens",
         "llm_usage",
         "redaction_placeholders",
     }

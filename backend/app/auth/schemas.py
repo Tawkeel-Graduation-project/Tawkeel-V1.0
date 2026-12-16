@@ -4,7 +4,14 @@ import unicodedata
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    computed_field,
+    field_validator,
+)
 
 from app.auth.email import normalize_email
 from app.core.timestamps import UTCDateTime
@@ -77,8 +84,15 @@ class UserResponse(BaseModel):
     full_name: str | None
     role: str
     created_at: UTCDateTime
+    email_verified_at: UTCDateTime | None = Field(default=None, exclude=True)
 
     model_config = ConfigDict(from_attributes=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def email_verified(self) -> bool:
+        """SCRUM-562: the user opened the emailed verification link."""
+        return self.email_verified_at is not None
 
 
 class MeResponse(UserResponse):
@@ -86,3 +100,40 @@ class MeResponse(UserResponse):
     before using the app; empty when nothing is missing."""
 
     consent_required: list[str]
+
+
+# --- email verification and password reset (SCRUM-562) ----------------------
+
+MAX_EMAILED_TOKEN_LENGTH = 512
+
+
+class EmailOnlyRequest(BaseModel):
+    """``/auth/forgot-password`` and ``/auth/resend-verification``."""
+
+    email: str = Field(min_length=1, max_length=320)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            normalized = normalize_email(v, allow_special_use=True)
+            if any(unicodedata.category(character) == "Cc" for character in normalized):
+                raise ValueError("email must not contain control characters")
+            return normalized
+        return v
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=MAX_EMAILED_TOKEN_LENGTH, repr=False)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=MAX_EMAILED_TOKEN_LENGTH, repr=False)
+    new_password: str = Field(min_length=8, max_length=MAX_PASSWORD_LENGTH, repr=False)
+
+
+class MessageResponse(BaseModel):
+    """A short result for the user, Arabic first."""
+
+    message_ar: str
+    message: str

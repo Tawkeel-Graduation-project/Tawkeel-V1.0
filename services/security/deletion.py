@@ -29,6 +29,7 @@ from app.db.models import (
     Consent,
     Conversation,
     Document,
+    EmailToken,
     LawyerProfile,
     LlmUsage,
     Meeting,
@@ -95,6 +96,10 @@ POLICY: dict[str, tuple[str, str]] = {
         KEEP,
         "no personal values (case-notes text is scrubbed); links to deleted "
         "rows are set to null",
+    ),
+    "email_tokens": (
+        DELETE,
+        "pending verification and password reset links (SCRUM-562)",
     ),
     "llm_usage": (ANONYMIZE, "user_id set to null; kept for budget accounting"),
     "llm_budget_alerts": (KEEP, "team-level spend, not linked to a user"),
@@ -234,6 +239,7 @@ def delete_user_personal_data(
     )
 
     # 2. Leaves first.
+    run("email_tokens", delete(EmailToken).where(EmailToken.user_id == user_id))
     run(
         "notifications",
         delete(Notification).where(

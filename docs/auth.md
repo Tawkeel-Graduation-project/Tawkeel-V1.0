@@ -97,9 +97,43 @@ Guests use the legal assistant without an account. The code is in `backend/app/g
 
 Known limitations: the guest rate limits are in memory per process (as for login); the session's absolute lifetime is not extended by activity.
 
+## Email verification and password reset (SCRUM-562)
+
+Emails go through a small sender interface in `services/email/`: `ResendEmailSender` (Resend HTTP API, standard library only), `ConsoleEmailSender` (logs the email; local development) and `FakeEmailSender` (tests). `EMAIL_PROVIDER` picks one; see [configuration](configuration.md). The app refuses to start with `EMAIL_PROVIDER=console` when `APP_ENV=production`, and with `resend` but no `RESEND_API_KEY`. Emails are Arabic first with a short English line, and are sent as background tasks after the response, so provider delays and failures never change the response. A failed send is logged with the provider's status code only.
+
+| Endpoint | Body | Response |
+|---|---|---|
+| `POST /auth/register` | as before | Also emails a verification link `{FRONTEND_URL}/verify-email?token=…` |
+| `POST /auth/verify-email` | `{"token"}` | `200`, marks the user verified; `400 invalid_or_expired_token` otherwise |
+| `POST /auth/resend-verification` | `{"email"}` | Always `202` with the same body; sends only to an existing, unverified account |
+| `POST /auth/forgot-password` | `{"email"}` | Always `202` with the same body; sends `{FRONTEND_URL}/reset-password?token=…` only to an existing account |
+| `POST /auth/reset-password` | `{"token", "new_password"}` | `200`; `400 invalid_or_expired_token` otherwise. `new_password` follows the 8–128 character rule |
+
+`/auth/me` and the register response include `email_verified`. Login does not require a verified email. Accounts that existed before this change were marked verified by the migration, and `scripts/seed.py` creates the demo accounts verified.
+
+Token rules:
+
+- Tokens are 32 bytes from `secrets.token_urlsafe`. Only their SHA-256 is stored, in `email_tokens` (`purpose`, `expires_at`, `used_at`).
+- Verification links expire after `EMAIL_VERIFICATION_TOKEN_TTL_HOURS` (24), reset links after `PASSWORD_RESET_TOKEN_TTL_MINUTES` (30).
+- A token works once. It is read with a row lock, then `used_at` is set; reuse, expiry, a wrong token, a token of the other purpose and a deleted account all get the same `400`.
+- A new reset (or verification) request deletes the user's earlier unused tokens of that purpose.
+- A password reset sets `users.password_changed_at`, exactly as `POST /me/password` does, so the `pwc` check ends every existing session (see [account.md](account.md#how-older-tokens-are-revoked)). There are no refresh tokens. A reset also marks the email verified.
+- Raw tokens and links are only written by `ConsoleEmailSender`. They are not logged elsewhere, not put in exception messages, and `/auth/` validation errors never echo submitted values.
+- Deleting an account (SCRUM-560) deletes its `email_tokens`.
+
+Account enumeration: `forgot-password` and `resend-verification` return the same `202` body for known, unknown, deleted and already verified addresses, and the email is sent after the response. A known address still does one more small database write than an unknown one; there is no artificial delay.
+
+Rate limiting: `forgot-password` and `resend-verification` reuse the sliding-window limiter from the AI endpoints, keyed by normalized email (default 3) and by direct client IP (default 10) per hour. A blocked request gets `429 rate_limited` with an Arabic message and `Retry-After`, the same for known and unknown addresses. `verify-email` and `reset-password` are not limited: their tokens have 256 random bits.
+
+Known limitations:
+
+- The email rate limiter is in memory and per process, like the login limiter: limits reset when the app restarts and are not shared between workers or replicas. This is fine for the single-worker demo; move it to shared storage (Redis or PostgreSQL) before scaling out.
+- The frontend pages `/verify-email` and `/reset-password` are a separate task; until they exist the emailed links open a 404.
+- `onboarding@resend.dev` only delivers to the Resend account owner's address. Real users need a verified sending domain (SPF and DKIM records) and `EMAIL_FROM` on that domain.
+
 ## Limitations and excluded work
 
-The current authentication scope does not include refresh tokens or revocation, email verification or password reset, or lawyer onboarding/profile management.
+The current authentication scope does not include refresh tokens. Email verification and password reset are described above (SCRUM-562).
 
 The health route is a repository setup check, not a product API contract.
 

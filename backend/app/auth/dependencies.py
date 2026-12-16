@@ -41,12 +41,16 @@ def get_current_user(
         if subject is None:
             raise credentials_exception
         user_id = uuid.UUID(subject)
+        token_version = int(payload.get("tv", 0))
     except (jwt.PyJWTError, ValueError, TypeError):
         raise credentials_exception
 
     user = db.scalar(select(User).where(User.id == user_id))
     # A deleted or system user's tokens can never authenticate (SCRUM-560/483).
     if user is None or user.deleted_at is not None or user.role == "system":
+        raise credentials_exception
+    # A password reset increases token_version: older tokens stop working.
+    if token_version != (user.token_version or 0):
         raise credentials_exception
 
     return user

@@ -51,6 +51,7 @@ def create_access_token(
     subject: str,
     expires_delta: timedelta | None = None,
     now: datetime | None = None,
+    token_version: int = 0,
 ) -> str:
     """Create a signed JWT access token.
 
@@ -59,6 +60,8 @@ def create_access_token(
         - iat: Issued at (UTC timestamp)
         - exp: Expiration (UTC timestamp)
         - jti: Unique token identifier (UUID4 string)
+        - tv: The user's token version; a password reset increases it, which
+          makes every earlier token invalid (SCRUM-562)
     """
     settings = get_settings()
     current_time = now if now is not None else datetime.now(timezone.utc)
@@ -74,6 +77,7 @@ def create_access_token(
         "iat": int(current_time.timestamp()),
         "exp": int(expire_time.timestamp()),
         "jti": str(uuid.uuid4()),
+        "tv": token_version,
     }
 
     return jwt.encode(

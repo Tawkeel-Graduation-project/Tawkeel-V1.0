@@ -83,7 +83,7 @@ Guests use the legal assistant without an account. The code is in `backend/app/g
 
 **Isolation.** Guests read only their own session's conversations; any other id is `404`, like one that does not exist. Every user route rejects a guest token with `401`/`403`: `test_every_user_route_rejects_a_guest_token` calls each documented non-public route (49 today) with one. Guest routes reject user tokens. Admins can still open any conversation through the existing admin rule in `verify_conversation_ownership`.
 
-**Deletion.** `services/guest/deletion.py::delete_guest_session_data(session_id, db)` deletes the session; its conversations and messages go by `ON DELETE CASCADE`, its redaction mappings are deleted explicitly (they have no foreign key), and its `llm_usage` rows are kept with `guest_session_id` set to NULL, because the monthly team budget is summed from them and they hold no text. SCRUM-541's job calls it for sessions past either limit.
+**Deletion.** `services/guest/deletion.py::delete_guest_session_data(session_id, db)` deletes the session; its conversations and messages go by `ON DELETE CASCADE`, its redaction mappings are deleted explicitly (they have no foreign key), and its `llm_usage` rows are kept with `guest_session_id` set to NULL, because the monthly team budget is summed from them and they hold no text. SCRUM-541's job, `scripts.cleanup_guests`, calls it for sessions past either limit; scheduling is in [integration-plan.md](integration-plan.md#guest-data-cleanup-scrum-541).
 
 | Endpoint | Credential | Body | Response |
 |---|---|---|---|

@@ -34,7 +34,8 @@ def _text(doc: str, version: str | None) -> LegalTextResponse:
 
 @legal_router.get("/{doc}", response_model=LegalTextResponse)
 def current_legal_text(doc: str) -> LegalTextResponse:
-    """The current version of ``terms``, ``privacy`` or ``share_summary``."""
+    """The current version of ``terms``, ``privacy``, ``share_summary`` or
+    ``guest_notice``."""
     return _text(doc, None)
 
 

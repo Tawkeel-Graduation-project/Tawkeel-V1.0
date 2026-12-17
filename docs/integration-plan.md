@@ -98,6 +98,65 @@ needs those added, or set some other way.
 3. `uv run python -m scripts.load_corpus`: loads the labour-law articles with their embeddings.
 4. Optional: `uv run python -m scripts.warm_answer_cache` pre-answers the suggested questions, so the demo doesn't wait 25–30 s on a CPU.
 
+### Guest data cleanup (SCRUM-541)
+
+Guest sessions end after 30 idle minutes or 24 hours (SCRUM-538), but their
+data is only deleted when the cleanup command runs. **Schedule it every 15
+minutes**; without it, guest chats are never deleted.
+
+- In the backend image: `python -m scripts.cleanup_guests` (the image has no
+  `uv`; its virtualenv is on `PATH`).
+- From a checkout, in `backend/`: `uv run python -m scripts.cleanup_guests`.
+- `--dry-run` only reports what would be deleted. `--batch-size N` overrides
+  `GUEST_CLEANUP_BATCH_SIZE`.
+
+It needs the **same environment as the backend** (it loads the same settings,
+so `DATABASE_URL`, `JWT_SECRET_KEY` and the other required keys must be set).
+It logs one line of counts and the duration, and exits with code 1 on failure
+so the scheduler marks the run failed. Two runs at once are safe (each skips
+the sessions the other has locked), but a lock that stops runs piling up is
+still recommended.
+
+**Render Cron Job.** Create a Cron Job service from the same image as the
+backend (same repository, `backend/Dockerfile`, repository root as the build
+context):
+
+| Field | Value |
+|-------|-------|
+| Schedule | `*/15 * * * *` (Render schedules are in UTC; every 15 minutes is the same in any timezone) |
+| Docker Command (under Advanced) | `python -m scripts.cleanup_guests` |
+| Environment | link the backend's environment group |
+
+Render cron jobs are paid (at least $1 a month per cron job; no free
+instance type). Render waits for a run to finish before starting the next
+one, so no lock is needed there.
+
+**Linux VPS (crontab).** Use `flock -n` so a run that is still going makes the
+next one skip instead of piling up. With the repository's `docker compose`
+setup, which passes the backend's environment from `.env`:
+
+```cron
+*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
+```
+
+Without Docker, from a checkout, loading the backend's env file first (cron
+has a minimal `PATH`, so give `uv`'s full path):
+
+```cron
+*/15 * * * * flock -n /tmp/tawkeel-guest-cleanup.lock sh -c 'set -a; . /srv/tawkeel/.env; set +a; cd /srv/tawkeel/backend && exec /usr/local/bin/uv run python -m scripts.cleanup_guests' >> /var/log/tawkeel-guest-cleanup.log 2>&1
+```
+
+Replace `/srv/tawkeel` with the checkout path. Check the log for the
+`Guest cleanup done:` line, or run once by hand with `--dry-run`.
+
+> **⚠️ Render free plan and the January demo.** A **free Render Postgres
+> database is deleted 30 days after it is created** (it stops working at 30
+> days and its data is removed after a further 14-day grace period; no
+> backups). A **free Render web service sleeps after 15 minutes without
+> traffic**, and the first request after that waits for it to start again. For
+> the demo, create the database less than 30 days before it (or use a paid
+> plan) and open the site a few minutes before presenting.
+
 ## 3. Gaps and risks found
 
 | # | Finding | Impact | Suggested owner / action |

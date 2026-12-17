@@ -41,6 +41,10 @@ Settings are loaded from environment variables or the root `.env` file:
 | `MODEL_WARMUP` | `true` | Load the models and read the chat prompt at startup |
 | `INTAKE_MAX_QUESTIONS` | `15` | Question cap for the intake agent |
 | `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
+| `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
+| `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
+| `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes an idle guest session only after idle minutes plus this margin (0 to 120), so a session in use is never deleted; expired sessions go at once |
+| `GUEST_CLEANUP_BATCH_SIZE` | `100` | Guest sessions the cleanup job deletes per transaction (1 to 5000) |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
 | `POSTGRES_USER` | Required by Compose | PostgreSQL user |

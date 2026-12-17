@@ -17,10 +17,16 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from app.db.models import Conversation, GuestSession, LlmUsage, RedactionPlaceholder
+from app.db.models import (
+    Conversation,
+    GuestSession,
+    LlmUsage,
+    Message,
+    RedactionPlaceholder,
+)
 
 
 def delete_guest_session_data(session_id: uuid.UUID, db: Session) -> dict[str, int]:
@@ -49,6 +55,12 @@ def delete_guest_session_data(session_id: uuid.UUID, db: Session) -> dict[str, i
         .values(guest_session_id=None),
     )
     counts["conversations"] = len(db.scalars(conversations).all())
+    # Counted here because the CASCADE below deletes them (SCRUM-541 logs it).
+    counts["messages"] = db.scalar(
+        select(func.count())
+        .select_from(Message)
+        .where(Message.conversation_id.in_(conversations))
+    )
     # CASCADE removes the conversations and their messages.
     run("guest_sessions", delete(GuestSession).where(GuestSession.id == session_id))
     db.expire_all()

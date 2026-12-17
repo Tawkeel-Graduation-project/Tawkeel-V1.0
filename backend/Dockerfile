@@ -15,6 +15,8 @@ RUN uv sync --locked --no-dev --no-install-project
 
 COPY backend/app ./app
 COPY services ./services
+# Only the scheduled guest cleanup (SCRUM-541), not the dev and eval scripts.
+COPY backend/scripts/__init__.py backend/scripts/cleanup_guests.py ./scripts/
 
 FROM python:3.12-slim AS runtime
 
@@ -32,6 +34,7 @@ RUN groupadd --system --gid 10001 app \
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --from=builder --chown=app:app /app/app /app/app
 COPY --from=builder --chown=app:app /app/services /app/services
+COPY --from=builder --chown=app:app /app/scripts /app/scripts
 
 USER app
 

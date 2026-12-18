@@ -18,21 +18,32 @@ from app.db.models import LawyerProfile, User
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.niches import SELECTABLE_NICHES
-from services.security.verification_storage import (
-    EncryptedVerificationStore,
-    purge_lawyer_verification_images,
-)
+from services.lawyers.verification_states import VerificationStatus
+from services.security.verification_storage import delete_verification_document_rows
 
 NICHE_KEYS: tuple[str, ...] = tuple(n.value for n in SELECTABLE_NICHES)
 MAX_NICHES = 10
 FULL_NAME_MIN, FULL_NAME_MAX = 2, 200
 CITY_MAX = 200
+BAR_CARD_MAX = 64  # the column is String(64)
 BIO_MAX = 2000
 YEARS_MAX = 70
 FEE_MAX = 2_147_483_647  # the column is a PostgreSQL integer
 
 # Editable fields; full_name lives on users, the rest on lawyer_profiles.
-PROFILE_FIELDS = ("niches", "city", "fee_min", "fee_max", "years_experience", "bio")
+PROFILE_FIELDS = (
+    "niches",
+    "city",
+    "fee_min",
+    "fee_max",
+    "years_experience",
+    "bio",
+    "bar_card_number",
+)
+# What the admin checked the ID against: fixed while pending or approved
+# (SCRUM-548). full_name is on users, bar_card_number on lawyer_profiles.
+LOCKED_WHILE_REVIEWED = ("full_name", "bar_card_number")
+LOCKED_STATUSES = (VerificationStatus.PENDING, VerificationStatus.APPROVED)
 
 ADMIN_LIST_DEFAULT_LIMIT = 50
 ADMIN_LIST_MAX_LIMIT = 100
@@ -48,6 +59,15 @@ class ProfileNotFoundError(LookupError):
 
 class IncompleteProfileError(ValueError):
     """The profile lacks what a client needs to choose the lawyer (HTTP 409)."""
+
+
+class SelfReviewError(PermissionError):
+    """An admin may not decide on their own lawyer profile (HTTP 403)."""
+
+
+class VerificationLockedError(ValueError):
+    """The name or bar card number can't change while under review or approved
+    (HTTP 409)."""
 
 
 def get_profile(db: Session, user_id: uuid.UUID) -> LawyerProfile | None:
@@ -66,6 +86,16 @@ def update_profile(
     fee_max = changes.get("fee_max", profile.fee_max)
     if fee_min is not None and fee_max is not None and fee_min > fee_max:
         raise ProfileValidationError("fee_min must not be greater than fee_max")
+
+    current = {"full_name": user.full_name, "bar_card_number": profile.bar_card_number}
+    locked = [
+        f for f in LOCKED_WHILE_REVIEWED if f in changes and changes[f] != current[f]
+    ]
+    if profile.verification_status in LOCKED_STATUSES and locked:
+        raise VerificationLockedError(
+            f"{', '.join(locked)} can't change while the verification is pending"
+            " or approved"
+        )
 
     changed = []
     if "full_name" in changes and changes["full_name"] != user.full_name:
@@ -122,7 +152,10 @@ def set_verified(
     """Verify or unverify a lawyer; a no-op (no audit) if already so.
 
     Unverifying only hides the lawyer from clients and blocks new requests:
-    existing requests and cases are not touched.
+    existing requests and cases are not touched. The review status follows
+    (SCRUM-548): verified -> approved; unverified -> not_submitted, because the
+    images were deleted at approval and an unverify has no reason to show.
+    Raises SelfReviewError if ``actor_id`` owns the profile.
     """
     row = db.execute(
         select(LawyerProfile, User)
@@ -133,6 +166,8 @@ def set_verified(
     if row is None:
         raise ProfileNotFoundError("Lawyer profile not found")
     profile, user = row
+    if user.id == actor_id:
+        raise SelfReviewError("An admin can't decide on their own profile")
     if profile.verified == verified:
         return profile, user
     if verified:
@@ -141,15 +176,19 @@ def set_verified(
             raise IncompleteProfileError(
                 "Profile is incomplete; missing: " + ", ".join(missing)
             )
+    now = datetime.now(UTC)
     profile.verified = verified
-    profile.verified_at = datetime.now(UTC).replace(tzinfo=None)
+    profile.verified_at = now.replace(tzinfo=None)
     profile.verified_by = actor_id
-    purge_lawyer_verification_images(
-        db,
-        profile_id=profile.id,
-        user_id=user.id,
-        store=EncryptedVerificationStore(),
-    )
+    profile.verification_status = (
+        VerificationStatus.APPROVED if verified else VerificationStatus.NOT_SUBMITTED
+    ).value
+    profile.decided_at = now
+    profile.rejection_reason_code = profile.rejection_note = None
+    if not verified:
+        profile.submitted_at = None
+    # The image files are removed by the caller after its commit (SCRUM-556).
+    delete_verification_document_rows(db, user.id)
     log_event(
         db,
         actor_id=actor_id,

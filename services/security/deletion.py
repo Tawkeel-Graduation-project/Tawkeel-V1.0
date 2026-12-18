@@ -41,6 +41,7 @@ from app.db.models import (
 )
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
+from services.lawyers.verification_states import VerificationStatus
 from services.requests.service import decline_request
 from services.requests.states import RequestStatus
 from services.security.verification_storage import EncryptedVerificationStore
@@ -99,6 +100,27 @@ POLICY: dict[str, tuple[str, str]] = {
     "llm_usage": (ANONYMIZE, "user_id set to null; kept for budget accounting"),
     "llm_budget_alerts": (KEEP, "team-level spend, not linked to a user"),
 }
+
+# lawyer_profiles columns emptied on deletion. Every other column must be in
+# PROFILE_KEPT; a test checks the two cover the table (SCRUM-548).
+PROFILE_CLEARED = (
+    "niches",
+    "city",
+    "fee_min",
+    "fee_max",
+    "years_experience",
+    "bio",
+    "verified_at",
+    "verified_by",
+    "bar_card_number",
+    "rating",
+    "submitted_at",
+    "decided_at",
+    "rejection_reason_code",
+    "rejection_note",  # free text from the admin about this lawyer
+)
+# Kept: keys, the row's age, and the flags reset to "not verified" above.
+PROFILE_KEPT = ("id", "user_id", "created_at", "verified", "verification_status")
 
 # Audit actions whose before/after hold free text: scrubbed with their row.
 TEXT_BEARING_ACTIONS = (AuditAction.CASE_NOTES_UPDATED.value,)
@@ -310,20 +332,10 @@ def delete_user_personal_data(
             "availability_blocks",
             delete(AvailabilityBlock).where(AvailabilityBlock.lawyer_id == profile.id),
         )
-        for name in (
-            "niches",
-            "city",
-            "fee_min",
-            "fee_max",
-            "years_experience",
-            "bio",
-            "verified_at",
-            "verified_by",
-            "bar_card_number",
-            "rating",
-        ):
+        for name in PROFILE_CLEARED:
             setattr(profile, name, None)
         profile.verified = False
+        profile.verification_status = VerificationStatus.NOT_SUBMITTED.value
         counts["lawyer_profiles_anonymized"] = 1
 
     # 6. One audit event (counts only), then the tombstone.

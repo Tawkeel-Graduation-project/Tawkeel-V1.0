@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     redaction_hmac_key: SecretStr | None = Field(default=None)
     verification_encryption_key: SecretStr | None = Field(default=None)
     verification_storage_dir: str = Field(default=".verification_docs")
+    # A rejected lawyer's images are kept this long so they can replace just
+    # the bad one; then the purge job deletes them (SCRUM-556).
+    verification_rejected_retention_days: int = Field(default=14, ge=1, le=90)
 
     # Spending guard (SCRUM-484). Prices per model in USD per 1M tokens, as
     # JSON: LLM_PRICES='{"gpt-4o-mini": {"input_per_1m_usd": 0.15,

@@ -217,6 +217,7 @@ def test_get_and_patch_profile(api, db) -> None:
         "years_experience": None,
         "bio": None,
         "verified": False,
+        "bar_card_number": None,
     }
     full = {
         "full_name": "أ. منى سالم",
@@ -229,7 +230,12 @@ def test_get_and_patch_profile(api, db) -> None:
     }
     resp = client.patch("/lawyer/profile", json=full)
     assert resp.status_code == 200
-    assert resp.json() == {"id": str(profile.id), **full, "verified": False}
+    assert resp.json() == {
+        "id": str(profile.id),
+        **full,
+        "verified": False,
+        "bar_card_number": None,
+    }
 
     # Partial: only fee_max changes; the rest is kept.
     resp = client.patch("/lawyer/profile", json={"fee_max": 3000})
@@ -238,6 +244,7 @@ def test_get_and_patch_profile(api, db) -> None:
         **full,
         "fee_max": 3000,
         "verified": False,
+        "bar_card_number": None,
     }
     db.expire_all()
     assert db.get(User, user.id).full_name == "أ. منى سالم"
@@ -295,7 +302,8 @@ def test_only_verified_profiles_reach_clients(api, db) -> None:
     ids = {item["id"] for item in client.get("/client/lawyers").json()}
     assert str(profile.id) not in ids  # unverified: invisible
 
-    profile.verified = True  # manual verification (no admin endpoint yet)
+    # manual verification; the CHECK keeps status and flag in step
+    profile.verified, profile.verification_status = True, "approved"
     db.commit()
     act_as(user)
     client.patch("/lawyer/profile", json={"city": "طنطا", "years_experience": 4})
@@ -343,7 +351,7 @@ def test_admin_lists_and_filters_lawyers(api, db) -> None:
     client, act_as = api
     pending, pending_profile = _registered_lawyer(api, db)
     _, done_profile = _complete_lawyer(api, db)
-    done_profile.verified = True
+    done_profile.verified, done_profile.verification_status = True, "approved"
     db.commit()
     act_as(_user(db, role="admin"))
 
@@ -365,8 +373,13 @@ def test_admin_lists_and_filters_lawyers(api, db) -> None:
         "years_experience",
         "bio",
         "verified",
+        "bar_card_number",
         "email",
         "created_at",
+        "verification_status",
+        "submitted_at",
+        "decided_at",
+        "rejection_reason_code",
     }
     # Newest registration first, and paging walks the same order.
     times = [i["created_at"] for i in _admin_list(client)]

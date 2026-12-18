@@ -35,6 +35,8 @@ from services.lawyers.verification_states import (
     RejectionReason,
     VerificationStatus,
 )
+from services.notifications.service import notify
+from services.notifications.types import NotificationType, TargetType
 from services.security.verification_storage import (
     EncryptedVerificationStore,
     VerificationDocKind,
@@ -182,6 +184,15 @@ def reject(
         actor_id=admin_id,
         action=AuditAction.VERIFICATION_REJECTED,
         after={"lawyer_profile_id": str(profile.id), "reason_code": reason_code},
+    )
+    # SCRUM-571: the code only; the note is shown on the verification page.
+    notify(
+        db,
+        user.id,
+        NotificationType.VERIFICATION_REJECTED,
+        TargetType.VERIFICATION,
+        profile.id,
+        {"reason_code": profile.rejection_reason_code},
     )
     return profile, user
 

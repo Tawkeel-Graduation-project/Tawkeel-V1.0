@@ -42,6 +42,10 @@ TEMPLATES: dict[tuple[NotificationType, str], tuple[str | None, str]] = {
         "تم إلغاء طلب الاستشارة من {name}.",
         "تم إلغاء طلب استشارة من قِبل العميل.",
     ),
+    (T.REQUEST_LAWYER_UNAVAILABLE, "client"): (
+        None,
+        "المحامي الذي أرسلت له طلبك لم يعد متاحاً. اختر محامياً آخر لطلبك.",
+    ),
     (T.VERIFICATION_APPROVED, "lawyer"): (
         None,
         "تم التحقق من حسابك، وأصبح ملفك ظاهراً للعملاء.",
@@ -59,6 +63,7 @@ TARGETS: dict[NotificationType, TargetType] = {
     T.REQUEST_DECLINED: TargetType.REQUEST,
     T.REQUEST_EXPIRED: TargetType.REQUEST,
     T.REQUEST_CANCELLED: TargetType.REQUEST,
+    T.REQUEST_LAWYER_UNAVAILABLE: TargetType.REQUEST,
     T.VERIFICATION_APPROVED: TargetType.VERIFICATION,
     T.VERIFICATION_REJECTED: TargetType.VERIFICATION,
 }
@@ -69,7 +74,8 @@ PARAMS: dict[TargetType, frozenset[str]] = {
     TargetType.REQUEST: frozenset({"intake_id"}),
     TargetType.CASE: frozenset(),
     TargetType.INTAKE: frozenset(),
-    TargetType.VERIFICATION: frozenset(),
+    # verification_rejected: the reason code only, never the admin's note.
+    TargetType.VERIFICATION: frozenset({"reason_code"}),
     TargetType.PROFILE: frozenset(),
 }
 
@@ -119,13 +125,35 @@ def clean_name(name: str | None) -> str | None:
     return cleaned or None
 
 
-def render(type_: NotificationType, role: str, name: str | None = None) -> str:
+# verification_rejected: one short line per reason code (the admin's note is
+# shown on the verification page only, never in a notification).
+REJECTION_LINES: dict[str, str] = {
+    "unreadable_document": "صورة أحد المستندات غير واضحة.",
+    "mismatch_name": "الاسم في المستندات لا يطابق الاسم في ملفك.",
+    "invalid_bar_card": "تعذّر التحقق من كارنيه النقابة.",
+    "selfie_mismatch": "الصورة الشخصية لا تطابق صورة البطاقة.",
+    "other": "راجع ملاحظة المراجعة في صفحة التحقق.",
+}
+REJECTED_WITH_REASON = (
+    "لم يكتمل التحقق من حسابك. {line} عدّل ما يلزم وأعد إرسال طلب التحقق."
+)
+
+
+def render(
+    type_: NotificationType,
+    role: str,
+    name: str | None = None,
+    params: dict | None = None,
+) -> str:
     """The Arabic text for this type and receiver. ``name`` is used only if the
-    template has a place for it."""
+    template has a place for it; ``params`` only for a rejection's code."""
     try:
         with_name, plain = TEMPLATES[(type_, role)]
     except KeyError:
         raise NotificationError(f"{type_} is not sent to a {role}") from None
+    if type_ is T.VERIFICATION_REJECTED:
+        line = REJECTION_LINES.get((params or {}).get("reason_code"))
+        return REJECTED_WITH_REASON.format(line=line) if line else plain
     name = clean_name(name)
     if with_name and name:
         return with_name.format(name=name)

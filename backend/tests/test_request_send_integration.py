@@ -472,6 +472,14 @@ def _cleanup(engine, user_ids, workflow_ids) -> None:
             params,
         )
         conn.execute(text("DELETE FROM consents WHERE user_id = ANY(:u)"), params)
+        # Requests notify the other party (SCRUM-571).
+        conn.execute(
+            text(
+                "DELETE FROM notifications WHERE user_id = ANY(:u) "
+                f"OR request_id IN ({requests})"
+            ),
+            params,
+        )
         # An accepted request has a case (SCRUM-359) that must go first.
         conn.execute(
             text(f"DELETE FROM cases WHERE request_id IN ({requests})"), params

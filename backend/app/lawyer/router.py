@@ -2,13 +2,26 @@
 
 import uuid
 from collections.abc import Sequence
+from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import Request as HTTPRequest
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.availability import service as availability
 from services.availability.slots import SlotValidationError
-from services.lawyers.profile import ProfileValidationError, update_profile
+from services.lawyers.profile import (
+    ProfileValidationError,
+    VerificationLockedError,
+    update_profile,
+)
+from services.lawyers.verification import (
+    IncompleteSubmissionError,
+    VerificationConflictError,
+    own_profile_for_update,
+    submit,
+    upload_document,
+)
 from services.requests.inbox import (
     INBOX_DEFAULT_LIMIT,
     INBOX_MAX_LIMIT,
@@ -21,9 +34,17 @@ from services.requests.service import (
     decline_request,
 )
 from services.requests.states import InvalidRequestTransitionError, RequestStatus
+from services.security.verification_storage import (
+    MAX_VERIFICATION_DOC_BYTES,
+    EncryptedVerificationStore,
+    VerificationDocKind,
+    VerificationStorageError,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.account.router import get_verification_store
+from app.auth.ai_rate_limit import AI_RATE_LIMIT_MESSAGE_AR, AIRateLimiter
 from app.auth.dependencies import require_lawyer
 from app.auth.ownership import (
     verify_case_ownership,
@@ -47,6 +68,7 @@ from app.lawyer.schemas import (
     LawyerRequestResponse,
     UpdateCaseNotesRequest,
     UpdateLawyerProfileRequest,
+    VerificationStateResponse,
 )
 
 router = APIRouter(dependencies=[Depends(require_lawyer)])
@@ -92,6 +114,8 @@ def update_own_profile(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
+    except VerificationLockedError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     db.commit()
     db.refresh(profile)
     db.refresh(current_user)
@@ -410,3 +434,143 @@ def get_lawyer_conversation(
     """Retrieve a conversation accessible to the authenticated lawyer."""
     conv = verify_conversation_ownership(db, conversation_id, current_user)
     return LawyerConversationResponse.model_validate(conv)
+
+
+# --- verification (SCRUM-548) ------------------------------------------------
+# Lawyers upload images, see which are on file and submit; they never get the
+# images back. Admins review them (app.admin.router).
+
+UPLOAD_TYPES = frozenset({"image/jpeg", "image/png", "application/pdf"})
+UPLOADS_PER_WINDOW, UPLOAD_WINDOW_SECONDS = 20, 600
+INVALID_DOCUMENT_AR = (
+    "تعذّر قبول الملف. ارفع صورة JPEG أو PNG أو ملف PDF واضحاً، أقل من 5 ميجابايت."
+)
+
+
+@lru_cache
+def get_upload_rate_limiter() -> AIRateLimiter:
+    return AIRateLimiter(
+        max_requests=UPLOADS_PER_WINDOW, window_seconds=UPLOAD_WINDOW_SECONDS
+    )
+
+
+def limit_uploads(
+    user: User = Depends(require_lawyer),
+    limiter: AIRateLimiter = Depends(get_upload_rate_limiter),
+) -> None:
+    retry_after = limiter.check(f"verification:upload:{user.id}")
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "rate_limited",
+                "message_ar": AI_RATE_LIMIT_MESSAGE_AR,
+                "retryable": True,
+            },
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def _too_large() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+        detail={"code": "too_large", "message_ar": INVALID_DOCUMENT_AR},
+    )
+
+
+async def document_body(request: HTTPRequest) -> bytes:
+    """The raw file, read with a cap: a body over 5 MiB is never buffered."""
+    content_type = request.headers.get("content-type", "").split(";")[0].strip()
+    if content_type.lower() not in UPLOAD_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail={"code": "unsupported_type", "message_ar": INVALID_DOCUMENT_AR},
+        )
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_VERIFICATION_DOC_BYTES:
+        raise _too_large()
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_VERIFICATION_DOC_BYTES:
+            raise _too_large()
+    return bytes(data)
+
+
+def _own_locked_profile(db: Session, user: User) -> LawyerProfile:
+    profile = own_profile_for_update(db, user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lawyer profile not found for authenticated user",
+        )
+    return profile
+
+
+def _locked(exc: VerificationConflictError) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"code": "verification_locked", "status": exc.status},
+    )
+
+
+@router.get("/verification", response_model=VerificationStateResponse)
+def get_verification(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
+) -> VerificationStateResponse:
+    """Where the review stands and which images are on file."""
+    profile = _get_lawyer_profile(db, current_user)
+    return VerificationStateResponse.of(profile, store.present(profile.id))
+
+
+@router.put(
+    "/verification/documents/{kind}",
+    response_model=VerificationStateResponse,
+    dependencies=[Depends(limit_uploads)],
+)
+def upload_verification_document(
+    kind: VerificationDocKind,
+    data: bytes = Depends(document_body),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
+) -> VerificationStateResponse:
+    """The file is the request body, with its Content-Type (image/jpeg,
+    image/png or application/pdf), at most 5 MiB. Replaces an earlier file of
+    the same kind. 409 while pending or approved."""
+    profile = _own_locked_profile(db, current_user)
+    try:
+        upload_document(profile, kind, data, store)
+    except VerificationConflictError as exc:
+        raise _locked(exc) from exc
+    except VerificationStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "invalid_document", "message_ar": INVALID_DOCUMENT_AR},
+        ) from exc
+    db.commit()
+    return VerificationStateResponse.of(profile, store.present(profile.id))
+
+
+@router.post("/verification/submit", response_model=VerificationStateResponse)
+def submit_verification(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
+) -> VerificationStateResponse:
+    """Send to the admin queue. Needs all four images and full_name, niches,
+    city and bar_card_number: 409 ``incomplete`` lists what's missing."""
+    profile = _own_locked_profile(db, current_user)
+    try:
+        submit(db, profile, current_user, store)
+    except VerificationConflictError as exc:
+        raise _locked(exc) from exc
+    except IncompleteSubmissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "incomplete", "missing": exc.missing},
+        ) from exc
+    db.commit()
+    return VerificationStateResponse.of(profile, store.present(profile.id))

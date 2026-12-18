@@ -48,6 +48,7 @@ PROFILE_KEYS = {
     "years_experience",
     "bio",
     "verified",
+    "bar_card_number",
 }
 
 
@@ -66,6 +67,7 @@ def _lawyer() -> tuple[User, LawyerProfile]:
         years_experience=7,
         bio="محامية عمالية",
         verified=False,
+        verification_status="not_submitted",  # the insert default, set by hand here
     )
     return user, profile
 
@@ -232,6 +234,7 @@ def test_get_profile(api) -> None:
         "years_experience": 7,
         "bio": "محامية عمالية",
         "verified": False,
+        "bar_card_number": None,
     }
 
 
@@ -386,8 +389,13 @@ def test_admin_list_shape(admin_api) -> None:
             "years_experience": 7,
             "bio": "محامية عمالية",
             "verified": False,
+            "bar_card_number": None,
             "email": "l@example.com",
             "created_at": "2026-12-01T09:30:00Z",
+            "verification_status": "not_submitted",
+            "submitted_at": None,
+            "decided_at": None,
+            "rejection_reason_code": None,
         }
     ]
 

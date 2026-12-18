@@ -83,6 +83,15 @@ class Settings(BaseSettings):
     openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
     openai_total_deadline_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
     llm_allow_unredacted: bool = Field(default=False)
+    # SCRUM-487: with LLM_PROVIDER=openai, answer with the local model (LLM_MODEL
+    # at LLM_API_BASE) when OpenAI is down, rate limited, over the monthly
+    # budget or misconfigured. "local" (or "ollama"), or unset for none.
+    llm_fallback_provider: str | None = Field(default=None)
+    # Circuit breaker: after this many consecutive OpenAI failures within the
+    # window, skip OpenAI for the cool-down, then probe it with one call.
+    llm_fallback_failure_threshold: int = Field(default=3, ge=1, le=100)
+    llm_fallback_failure_window_seconds: float = Field(default=60.0, ge=1.0)
+    llm_fallback_cooldown_seconds: float = Field(default=60.0, ge=1.0)
     redaction_encryption_key: SecretStr | None = Field(default=None)
     redaction_hmac_key: SecretStr | None = Field(default=None)
     verification_encryption_key: SecretStr | None = Field(default=None)
@@ -211,6 +220,16 @@ class Settings(BaseSettings):
         if not provider:
             raise ValueError("llm_provider must not be empty")
         return provider
+
+    @field_validator("llm_fallback_provider")
+    @classmethod
+    def validate_llm_fallback_provider(cls, v: str | None) -> str | None:
+        value = (v or "").strip().lower()
+        if value in ("", "none"):
+            return None
+        if value not in ("local", "ollama"):
+            raise ValueError("llm_fallback_provider must be local, ollama or unset")
+        return value
 
     @field_validator("llm_model")
     @classmethod

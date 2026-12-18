@@ -22,7 +22,11 @@ from services.intake import service as intake_svc
 from services.intake.agent import new_intake_state
 from services.llm.exceptions import (
     BudgetExceededError,
+    InvalidPromptError,
     LLMConfigurationError,
+    ModelNotFoundError,
+    ProviderAuthError,
+    ProviderRateLimitedError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
@@ -505,7 +509,7 @@ def test_two_concurrent_crossings_send_one_alert(meter) -> None:
         return original(start, end)
 
     meter.ledger.spent_micros = spent_after_both_recorded
-    meter.check = lambda _ctx: None  # the race is in the alert, not the check
+    meter.check = lambda _ctx, **_: None  # the race is in the alert, not the check
     threads = [
         threading.Thread(
             target=_metered(Scripted(answers=["ok"])).generate, args=(MSGS,)
@@ -819,3 +823,39 @@ def test_usage_endpoints_are_admin_only(api, path, role) -> None:
 def test_daily_range_is_validated(api, query) -> None:
     api.acting["user"] = _user("admin")
     assert api.client.get(f"/admin/usage/daily?{query}").status_code == 422
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ProviderAuthError("HTTP 401"),
+        ModelNotFoundError("HTTP 404"),
+        InvalidPromptError("HTTP 400"),
+        ProviderRateLimitedError("HTTP 429"),
+        ProviderUnavailableError("HTTP 503"),  # failed before any output
+    ],
+    ids=lambda e: type(e).__name__,
+)
+@pytest.mark.parametrize("call", ["generate", "stream"])
+def test_a_refused_call_costs_nothing(meter, exc, call) -> None:
+    """OpenAI doesn't bill a rejected request: no estimate (SCRUM-487 fix)."""
+    provider = _metered(Scripted(answers=[exc], chunks=[exc]))
+    with pytest.raises(type(exc)):
+        if call == "generate":
+            provider.generate(MSGS)
+        else:
+            list(provider.stream(MSGS))
+    (row,) = _rows(meter)
+    assert (row.total_tokens, row.cost_usd_micros, row.estimated, row.outcome) == (
+        0,
+        0,
+        False,
+        "error",
+    )
+
+
+def test_a_timed_out_stream_is_still_estimated(meter) -> None:
+    with pytest.raises(ProviderTimeoutError):
+        list(_metered(Scripted(chunks=[ProviderTimeoutError("t")])).stream(MSGS))
+    (row,) = _rows(meter)
+    assert row.estimated and row.cost_usd_micros > 0

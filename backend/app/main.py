@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
+from services.llm.fallback import FallbackProvider, warn_if_unreachable
 from services.llm.outbound import get_outbound_filter, register_outbound_filter
 from services.llm.redaction.crypto import require_redaction_keys
 from services.llm.redaction.outbound_filter import (
@@ -64,6 +65,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     provider = get_llm_provider(settings)
     configure_meter(build_meter(settings))
     get_meter().require_configured(provider.name, provider.model_name)
+    if isinstance(provider, FallbackProvider):  # SCRUM-487: warn, never fail
+        warn_if_unreachable(provider.fallback)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)

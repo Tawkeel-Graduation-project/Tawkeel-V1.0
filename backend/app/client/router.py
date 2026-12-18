@@ -22,6 +22,7 @@ from services.intake.summary import (
 from services.legal.registry import StaleVersionError
 from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
+from services.llm.fallback import degraded_fields, primary_skipped, track_degraded
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, INTAKE, bind_usage, check_budget
 from services.matching.explanation import explain
@@ -427,13 +428,14 @@ async def ask_legal_assistant_stream(
     except BudgetExceededError as exc:
         return _ndjson(_single_event(stream_error_event(exc)))
     remaining = credit.charge(conversation.id if conversation else None)
+    bound = bind_usage(provider, user_id=current_user.id, purpose=CHAT)
     events = ask_stream(
         db,
         user_id=current_user.id,
         conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
+        provider=bound,
         rag=_rag_settings(settings),
         cache=cache,
     )
@@ -441,14 +443,24 @@ async def ask_legal_assistant_stream(
     async def lines():
         conversation_id = None
         try:
-            async for event in events:
-                if event["type"] == "started":
-                    conversation_id = uuid.UUID(event["conversation_id"])
-                    event = {**event, "credits_remaining": remaining}
-                elif event["type"] == "reply":
-                    left = credit.settle(event["reply"]["kind"], conversation_id)
-                    event = {**event, "credits_remaining": left}
-                yield json.dumps(event, ensure_ascii=False) + "\n"
+            with track_degraded() as degraded:  # SCRUM-487
+                async for event in events:
+                    if event["type"] == "started":
+                        conversation_id = uuid.UUID(event["conversation_id"])
+                        # Known up front only when OpenAI is being skipped.
+                        event = {
+                            **event,
+                            "credits_remaining": remaining,
+                            **degraded_fields(primary_skipped(bound)),
+                        }
+                    elif event["type"] == "reply":
+                        left = credit.settle(event["reply"]["kind"], conversation_id)
+                        event = {
+                            **event,
+                            "credits_remaining": left,
+                            **degraded_fields(degraded.used),
+                        }
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:  # the response has started: no HTTP error now
             logger.exception("Chat stream failed (%s)", type(exc).__name__)
             credit.settle(None, conversation_id)
@@ -505,23 +517,26 @@ async def ask_legal_assistant(
     check_budget(user_id=current_user.id, purpose=CHAT)
     credit.charge(conversation.id if conversation else None)
     try:
-        conversation_id, reply = await ask(
-            db,
-            user_id=current_user.id,
-            conversation=conversation,
-            question=payload.question.strip(),
-            embedder=embedder,
-            provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
-            rag=_rag_settings(settings),
-            cache=cache,
-        )
+        with track_degraded() as degraded:  # SCRUM-487
+            conversation_id, reply = await ask(
+                db,
+                user_id=current_user.id,
+                conversation=conversation,
+                question=payload.question.strip(),
+                embedder=embedder,
+                provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
+                rag=_rag_settings(settings),
+                cache=cache,
+            )
     except BaseException:
         credit.settle(None)
         raise
     return ChatResponse(
         conversation_id=conversation_id,
         reply=reply,
+        # A degraded answer is a real answer: charged like any other.
         credits_remaining=credit.settle(reply.kind, conversation_id),
+        **degraded_fields(degraded.used),
     )
 
 
@@ -567,19 +582,20 @@ async def take_client_intake_turn(
     # (503 budget_exceeded / 429 user_limit_reached, app.main handler).
     check_budget(user_id=current_user.id, purpose=INTAKE)
     try:
-        run, _ = await take_turn(
-            db,
-            bind_usage(provider, user_id=current_user.id, purpose=INTAKE),
-            intake_id,
-            actor_id=current_user.id,
-            client_message=payload.content,
-            max_questions=settings.intake_max_questions,
-        )
+        with track_degraded() as degraded:  # SCRUM-487, the case summary too
+            run, _ = await take_turn(
+                db,
+                bind_usage(provider, user_id=current_user.id, purpose=INTAKE),
+                intake_id,
+                actor_id=current_user.id,
+                client_message=payload.content,
+                max_questions=settings.intake_max_questions,
+            )
     except IntakeTurnError as exc:  # includes IntakeConflictError
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
-    return _intake_response(db, run)
+    return _intake_response(db, run).model_copy(update=degraded_fields(degraded.used))
 
 
 def _summary_http_error(exc: Exception) -> HTTPException:

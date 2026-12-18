@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from services.llm.exceptions import LLMConfigurationError
+from services.llm.fallback import CircuitBreaker, FallbackProvider
 from services.llm.provider import BaseLLMProvider
 from services.llm.providers.local import LocalLLMProvider
 from services.llm.providers.mock import MockLLMProvider
@@ -124,4 +125,49 @@ def get_llm_provider(settings: Any | None = None) -> BaseLLMProvider:
 
     # SCRUM-484: every call is budget-checked and recorded (services.llm.usage).
     # Callers bind who it is for: bind_usage(provider, user_id=..., purpose=...).
-    return MeteredProvider(factory(settings))
+    provider = MeteredProvider(factory(settings))
+    if fallback_configured(settings):
+        # SCRUM-487: each attempt is metered on its own (local costs 0).
+        return FallbackProvider(
+            provider, MeteredProvider(_build_fallback(settings)), get_breaker(settings)
+        )
+    return provider
+
+
+def fallback_configured(settings: Any) -> bool:
+    """LLM_FALLBACK_PROVIDER=local, only meaningful with LLM_PROVIDER=openai."""
+    primary = (getattr(settings, "llm_provider", "") or "").strip().lower()
+    fallback = (getattr(settings, "llm_fallback_provider", None) or "").strip()
+    return primary == "openai" and fallback.lower() in ("local", "ollama")
+
+
+def _build_fallback(settings: Any) -> BaseLLMProvider:
+    """The local model, from the existing local settings (LLM_MODEL, ...)."""
+    return LocalLLMProvider(
+        model_name=getattr(settings, "llm_model", "qwen2.5:7b"),
+        api_base=getattr(settings, "llm_api_base", None) or "http://localhost:11434",
+        api_key=_secret(settings, "llm_api_key"),
+        timeout=getattr(settings, "llm_timeout_seconds", 120.0),
+        provider_name="local",
+    )
+
+
+_breaker: CircuitBreaker | None = None
+
+
+def get_breaker(settings: Any) -> CircuitBreaker:
+    """The process-wide breaker: every request shares what the last ones saw."""
+    global _breaker
+    if _breaker is None:
+        _breaker = CircuitBreaker(
+            threshold=getattr(settings, "llm_fallback_failure_threshold", 3),
+            window=getattr(settings, "llm_fallback_failure_window_seconds", 60.0),
+            cooldown=getattr(settings, "llm_fallback_cooldown_seconds", 60.0),
+        )
+    return _breaker
+
+
+def reset_breaker() -> None:
+    """Forget the breaker (tests, or a settings change)."""
+    global _breaker
+    _breaker = None

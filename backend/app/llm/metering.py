@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from services.llm.factory import fallback_configured
 from services.llm.ledger import SqlLedger
 from services.llm.usage import Meter, Price
 
@@ -20,4 +21,5 @@ def build_meter(settings: Settings) -> Meter:
         monthly_budget_micros=int(settings.llm_monthly_budget_usd * Decimal(1_000_000)),
         user_daily_token_limit=settings.llm_user_daily_token_limit,
         webhook_url=webhook.get_secret_value() if webhook else None,
+        free_fallback=fallback_configured(settings),
     )

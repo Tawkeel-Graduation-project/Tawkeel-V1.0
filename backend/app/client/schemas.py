@@ -302,6 +302,9 @@ class IntakeResponse(BaseModel):
     # (oldest first).
     request: IntakeRequestResponse | None
     previous_requests: list[IntakeRequestResponse]
+    # SCRUM-487: on POST .../turns only; see ChatResponse.
+    degraded: bool = False
+    notice_ar: str | None = None
 
     @classmethod
     def from_workflow(
@@ -403,6 +406,10 @@ class ChatResponse(BaseModel):
     # Free questions left after this one (SCRUM-542); null when unlimited. A
     # question that got no answer is given back, and already counted here.
     credits_remaining: int | None = None
+    # SCRUM-487: true when the local model answered because OpenAI couldn't;
+    # notice_ar is then the line to show ("answers may be slower").
+    degraded: bool = False
+    notice_ar: str | None = None
 
 
 class IntakeTurnRequest(BaseModel):

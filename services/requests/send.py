@@ -8,6 +8,7 @@ audit event land together or not at all.
 
 import uuid
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -63,19 +64,38 @@ def intake_requests(db: Session, intake_id: uuid.UUID) -> list[Request]:
     return list(db.scalars(stmt).all())
 
 
-def lawyer_names(
+@dataclass(frozen=True)
+class LawyerCard:
+    """A lawyer as a client sees them on a request or case (SCRUM-550): the
+    current name and badge. A deleted lawyer: no name, not verified."""
+
+    name: str | None
+    verified: bool
+
+
+UNKNOWN_LAWYER = LawyerCard(name=None, verified=False)
+
+
+def lawyer_cards(
     db: Session, lawyer_ids: Iterable[uuid.UUID]
-) -> dict[uuid.UUID, str | None]:
-    """Lawyer profile id -> the lawyer's full name."""
+) -> dict[uuid.UUID, LawyerCard]:
+    """Lawyer profile id -> the lawyer's current name and verified badge."""
     ids = set(lawyer_ids)
     if not ids:
         return {}
     stmt = (
-        select(LawyerProfile.id, User.full_name)
+        select(
+            LawyerProfile.id, LawyerProfile.verified, User.full_name, User.deleted_at
+        )
         .join(User, LawyerProfile.user_id == User.id)
         .where(LawyerProfile.id.in_(ids))
     )
-    return {profile_id: name for profile_id, name in db.execute(stmt).all()}
+    return {
+        profile_id: UNKNOWN_LAWYER
+        if deleted_at is not None
+        else LawyerCard(name=name, verified=bool(verified))
+        for profile_id, verified, name, deleted_at in db.execute(stmt).all()
+    }
 
 
 def send_request(
@@ -106,9 +126,15 @@ def send_request(
     except SummaryNotApprovedError as exc:
         raise SendConflictError("The summary has not been approved") from exc
 
+    # Checked here, not only by the lists: unverified, deleted or anonymized
+    # lawyers can never receive a request (SCRUM-550).
     lawyer = db.scalar(
-        select(LawyerProfile).where(
-            LawyerProfile.id == lawyer_id, LawyerProfile.verified.is_(True)
+        select(LawyerProfile)
+        .join(User, LawyerProfile.user_id == User.id)
+        .where(
+            LawyerProfile.id == lawyer_id,
+            LawyerProfile.verified.is_(True),
+            User.deleted_at.is_(None),
         )
     )
     if lawyer is None:
@@ -117,8 +143,12 @@ def send_request(
     history = intake_requests(db, run.id)
     if history and history[-1].status in ACTIVE_STATUSES:
         raise SendConflictError("This intake already has an active request")
+    # A system decline (the lawyer was unavailable) doesn't count (SCRUM-550).
     if any(
-        r.lawyer_id == lawyer.id and r.status == RequestStatus.DECLINED for r in history
+        r.lawyer_id == lawyer.id
+        and r.status == RequestStatus.DECLINED
+        and not r.declined_by_system
+        for r in history
     ):
         raise SendConflictError("This lawyer already declined this request")
 

@@ -46,10 +46,10 @@ def match_intake(db: Session, run: Workflow, *, now: datetime) -> IntakeMatches:
         niche=_provided(fields, IntakeField.NICHE),
         budget_max=parse_budget(_provided(fields, IntakeField.BUDGET)),
     )
-    declined = {
+    declined = {  # by the lawyer; a system decline doesn't count (SCRUM-550)
         r.lawyer_id
         for r in intake_requests(db, run.id)
-        if r.status == RequestStatus.DECLINED
+        if r.status == RequestStatus.DECLINED and not r.declined_by_system
     }
     lawyers = [(p, u) for p, u in list_verified_lawyers(db) if p.id not in declined]
     ids = [p.id for p, _ in lawyers]

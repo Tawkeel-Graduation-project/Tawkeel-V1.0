@@ -6,6 +6,7 @@ from datetime import date
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from services.credits.types import NOTE_MAX
 from services.lawyers.verification_states import (
     REJECTION_NOTE_MAX,
     RejectionReason,
@@ -108,3 +109,30 @@ class UsageStatusResponse(BaseModel):
     percent: float | None
     alerts_fired: list[BudgetAlertResponse]
     user_daily_token_limit: int
+
+
+class GrantCreditsRequest(BaseModel):
+    """An admin grant of free questions (SCRUM-542)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: uuid.UUID
+    amount: int = Field(ge=1, le=1000, strict=True)
+    # Shown to the user in their ledger; never written to the audit log.
+    note: str | None = Field(default=None, max_length=NOTE_MAX)
+
+    @field_validator("note")
+    @classmethod
+    def _note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if any(unicodedata.category(c) == "Cc" for c in value):
+            raise ValueError("note must be one line without control characters")
+        return value or None
+
+
+class GrantCreditsResponse(BaseModel):
+    user_id: uuid.UUID
+    granted: int
+    balance: int

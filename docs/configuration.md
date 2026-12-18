@@ -13,6 +13,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LOGIN_RATE_LIMIT_EMAIL_MAX_FAILURES` | `5` | Failed logins per normalized email in the sliding window, from 1 to 100 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `900` | Sliding-window duration, from 1 to 86400 seconds |
 | `LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | Maximum in-memory IP and email keys per process; bounded from 1 to 10000 |
+| `CREDITS_ACCOUNT_MONTHLY` | `30` | 0–10000. Free legal-chat questions per account per Cairo month: the first question of a month brings the balance up to this (it doesn't accumulate). See `docs/credits.md` |
+| `CREDITS_GUEST_GRANT` | `3` | 0–100. Free questions for one guest session, granted once |
 | `APP_ENV` | `development` | Runtime environment name |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
@@ -26,6 +28,10 @@ Settings are loaded from environment variables or the root `.env` file:
 | `OPENAI_TIMEOUT_SECONDS` | `30` | Per attempt |
 | `OPENAI_TOTAL_DEADLINE_SECONDS` | `60` | Whole call, all attempts and waits. An attempt that can't finish in time is not started (timeout), and a `Retry-After` that doesn't fit fails at once (rate limited) |
 | `LLM_ALLOW_UNREDACTED` | `false` | **Development only.** With `openai`, client text must pass a redaction filter; with none registered the app refuses to start. `true` sends text unredacted and logs a warning |
+| `LLM_FALLBACK_PROVIDER` | unset | `local` (or `ollama`): with `LLM_PROVIDER=openai`, answer with the local model (`LLM_MODEL` at `LLM_API_BASE`) when OpenAI is down, rate limited, over the monthly budget or misconfigured (SCRUM-487, see `docs/ai.md`). Unreachable at startup: a warning only |
+| `LLM_FALLBACK_FAILURE_THRESHOLD` | `3` | Consecutive OpenAI failures that open the circuit breaker |
+| `LLM_FALLBACK_FAILURE_WINDOW_SECONDS` | `60` | ... counted within this many seconds |
+| `LLM_FALLBACK_COOLDOWN_SECONDS` | `60` | How long OpenAI is skipped once the breaker opens; then one call probes it |
 | `REDACTION_ENCRYPTION_KEY` | Required with redacted `openai` | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Encrypts stored redaction mappings; required at startup when `LLM_PROVIDER=openai` and `LLM_ALLOW_UNREDACTED=false` |
 | `REDACTION_HMAC_KEY` | Required with redacted `openai` | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Computes HMAC lookup keys for normalized redaction values; required at startup when `LLM_PROVIDER=openai` and `LLM_ALLOW_UNREDACTED=false` |
 | `VERIFICATION_ENCRYPTION_KEY` | Required for ID verification storage | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Encrypts lawyer verification ID cards and selfies at rest |

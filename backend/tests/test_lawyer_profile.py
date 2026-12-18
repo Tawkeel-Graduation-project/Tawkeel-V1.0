@@ -7,7 +7,7 @@ test_lawyer_profile_integration.py.
 import json
 import uuid
 from datetime import datetime
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -428,8 +428,11 @@ def test_unverify_writes_one_event(admin_api) -> None:
     client, _, profile, db = admin_api
     profile.verified = True
     path = f"/admin/lawyers/{profile.id}/unverify"
-    assert client.post(path).json()["verified"] is False
-    assert client.post(path).status_code == 200
+    # SCRUM-550: the lawyer's sent requests are declined (tested with a DB).
+    with patch("services.lawyers.profile.decline_sent_requests") as decline:
+        assert client.post(path).json()["verified"] is False
+        assert client.post(path).status_code == 200
+    decline.assert_called_once()
     (event,) = _audit_events(db)
     assert event.action == AuditAction.LAWYER_UNVERIFIED
 
@@ -462,7 +465,8 @@ def test_incomplete_profile_cannot_be_verified(admin_api, change, missing) -> No
 def test_an_incomplete_profile_can_still_be_unverified(admin_api) -> None:
     client, _, profile, _ = admin_api
     profile.verified, profile.city = True, None
-    assert client.post(f"/admin/lawyers/{profile.id}/unverify").status_code == 200
+    with patch("services.lawyers.profile.decline_sent_requests"):
+        assert client.post(f"/admin/lawyers/{profile.id}/unverify").status_code == 200
 
 
 @pytest.mark.parametrize("action", ["verify", "unverify"])

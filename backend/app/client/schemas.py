@@ -1,20 +1,24 @@
 """Pydantic schemas for client portal endpoints."""
 
 import uuid
-from collections.abc import Sequence
-from typing import Any, Literal
+from collections.abc import Mapping, Sequence
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from services.availability.slots import MAX_SLOTS
 from services.intake.agent import new_intake_state
 from services.intake.fields import ALL_FIELDS
 from services.intake.summary import PREFERRED_TIMES_KEY
 from services.rag.chain import MAX_QUESTION_CHARS as CHAT_MAX_QUESTION_CHARS
 from services.rag.presenter import AssistantReply
+from services.requests.send import UNKNOWN_LAWYER, LawyerCard
 from services.requests.states import RequestStatus
 
 from app.availability.schemas import WeeklySlotBody
 from app.core.timestamps import UTCDateTime
+
+# A row not yet flushed has None (the column default is applied on insert).
+SystemFlag = Annotated[bool, BeforeValidator(bool)]
 
 
 class ClientRequestResponse(BaseModel):
@@ -30,8 +34,14 @@ class ClientRequestResponse(BaseModel):
     # SCRUM-344: which intake it was sent from, and the lawyer's answer.
     intake_id: uuid.UUID | None
     lawyer_name: str | None = None
+    # SCRUM-550: the lawyer's badge now (not when the request was sent). A
+    # deleted lawyer: no name, false.
+    lawyer_verified: bool = False
     responded_at: UTCDateTime | None
     decline_reason: str | None
+    # SCRUM-550: declined by the platform because the lawyer is no longer
+    # available, not by the lawyer ("no longer available", not "declined").
+    declined_by_system: SystemFlag = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -50,6 +60,8 @@ class LawyerSummaryResponse(BaseModel):
     fee_max: int | None
     years_experience: int | None
     bio: str | None
+    # The badge (SCRUM-550). Always true here: only verified lawyers are listed.
+    verified: bool = True
 
 
 class ClientLawyerResponse(LawyerSummaryResponse):
@@ -118,8 +130,18 @@ class IntakeRequestResponse(BaseModel):
     created_at: UTCDateTime
     responded_at: UTCDateTime | None
     decline_reason: str | None
+    declined_by_system: SystemFlag = False  # see ClientRequestResponse
+    # SCRUM-550: the lawyer's current name and badge (deleted: null, false).
+    lawyer_name: str | None = None
+    lawyer_verified: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+    @classmethod
+    def of(cls, request: Any, card: LawyerCard) -> "IntakeRequestResponse":
+        return cls.model_validate(request).model_copy(
+            update={"lawyer_name": card.name, "lawyer_verified": card.verified}
+        )
 
 
 class ClientCaseResponse(BaseModel):
@@ -127,6 +149,10 @@ class ClientCaseResponse(BaseModel):
 
     id: uuid.UUID
     request_id: uuid.UUID
+    # SCRUM-550: the case's lawyer, with their current name and badge.
+    lawyer_id: uuid.UUID
+    lawyer_name: str | None = None
+    lawyer_verified: bool = False
     status: str
     summary: dict[str, Any] | None
     created_at: UTCDateTime
@@ -276,10 +302,24 @@ class IntakeResponse(BaseModel):
     # (oldest first).
     request: IntakeRequestResponse | None
     previous_requests: list[IntakeRequestResponse]
+    # SCRUM-487: on POST .../turns only; see ChatResponse.
+    degraded: bool = False
+    notice_ar: str | None = None
 
     @classmethod
-    def from_workflow(cls, wf: Any, requests: Sequence[Any] = ()) -> "IntakeResponse":
-        """``requests``: this intake's requests, oldest first."""
+    def from_workflow(
+        cls,
+        wf: Any,
+        requests: Sequence[Any] = (),
+        cards: Mapping[uuid.UUID, LawyerCard] | None = None,
+    ) -> "IntakeResponse":
+        """``requests``: this intake's requests, oldest first; ``cards``: their
+        lawyers' current names and badges (``lawyer_cards``)."""
+        cards = cards or {}
+
+        def item(r: Any) -> IntakeRequestResponse:
+            return IntakeRequestResponse.of(r, cards.get(r.lawyer_id, UNKNOWN_LAWYER))
+
         state = wf.state or {}
         context = state.get("context") or {}
         intake = state.get("intake") or new_intake_state()
@@ -323,12 +363,8 @@ class IntakeResponse(BaseModel):
             },
             approved_at=(state.get("summary") or {}).get("approved_at"),
             created_at=wf.created_at,
-            request=(
-                IntakeRequestResponse.model_validate(requests[-1]) if requests else None
-            ),
-            previous_requests=[
-                IntakeRequestResponse.model_validate(r) for r in requests[:-1]
-            ],
+            request=item(requests[-1]) if requests else None,
+            previous_requests=[item(r) for r in requests[:-1]],
         )
 
 
@@ -367,6 +403,13 @@ class ChatResponse(BaseModel):
 
     conversation_id: uuid.UUID
     reply: AssistantReply
+    # Free questions left after this one (SCRUM-542); null when unlimited. A
+    # question that got no answer is given back, and already counted here.
+    credits_remaining: int | None = None
+    # SCRUM-487: true when the local model answered because OpenAI couldn't;
+    # notice_ar is then the line to show ("answers may be slower").
+    degraded: bool = False
+    notice_ar: str | None = None
 
 
 class IntakeTurnRequest(BaseModel):

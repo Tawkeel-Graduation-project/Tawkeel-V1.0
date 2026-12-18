@@ -58,6 +58,7 @@ from app.availability.schemas import (
     CreateBlockRequest,
     ReplaceSlotsRequest,
 )
+from app.core.config import get_settings
 from app.db.models import Case, Conversation, LawyerProfile, Request, User
 from app.db.session import get_db
 from app.lawyer.schemas import (
@@ -514,6 +515,13 @@ def _locked(exc: VerificationConflictError) -> HTTPException:
     )
 
 
+def _state(
+    profile: LawyerProfile, store: EncryptedVerificationStore
+) -> VerificationStateResponse:
+    days = get_settings().verification_rejected_retention_days
+    return VerificationStateResponse.of(profile, store.present(profile.id), days)
+
+
 @router.get("/verification", response_model=VerificationStateResponse)
 def get_verification(
     db: Session = Depends(get_db),
@@ -522,7 +530,7 @@ def get_verification(
 ) -> VerificationStateResponse:
     """Where the review stands and which images are on file."""
     profile = _get_lawyer_profile(db, current_user)
-    return VerificationStateResponse.of(profile, store.present(profile.id))
+    return _state(profile, store)
 
 
 @router.put(
@@ -551,7 +559,7 @@ def upload_verification_document(
             detail={"code": "invalid_document", "message_ar": INVALID_DOCUMENT_AR},
         ) from exc
     db.commit()
-    return VerificationStateResponse.of(profile, store.present(profile.id))
+    return _state(profile, store)
 
 
 @router.post("/verification/submit", response_model=VerificationStateResponse)
@@ -573,4 +581,4 @@ def submit_verification(
             detail={"code": "incomplete", "missing": exc.missing},
         ) from exc
     db.commit()
-    return VerificationStateResponse.of(profile, store.present(profile.id))
+    return _state(profile, store)

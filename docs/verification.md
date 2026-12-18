@@ -1,6 +1,6 @@
-# Lawyer verification and the admin review queue (SCRUM-548)
+# Lawyer verification, the admin review queue and image deletion (SCRUM-548, SCRUM-556)
 
-Story SCRUM-494. Screens: SCRUM-546 (lawyer upload) and SCRUM-549 (admin review). Security review: SCRUM-683. When images are deleted after a decision: SCRUM-556.
+Story SCRUM-494. Screens: SCRUM-546 (lawyer upload) and SCRUM-549 (admin review). Security review: SCRUM-683. Deleting images after the decision: SCRUM-556.
 
 ## Flow
 
@@ -11,7 +11,19 @@ not_submitted / rejected --upload 4 images, submit--> pending --approve--> appro
 
 `verified` is still the one flag matching and the client lists read; the database keeps it true exactly when the status is `approved`. Images are stored encrypted (AES-256-GCM) outside the web root. Only admins can open them, and every view is written to the audit log. The lawyer can upload and replace images only while `not_submitted` or `rejected`, and can never download them.
 
-Images are deleted at approval and by `/unverify` (unchanged, through `set_verified`), not at rejection, so a rejected lawyer can replace just the bad image. SCRUM-556 decides the final timing.
+## When the images are deleted (SCRUM-556)
+
+Images exist only while a review needs them. Until then they are encrypted and only admins can open them.
+
+| When | What happens |
+|---|---|
+| Approved (queue approve or `/verify`) | All four images and their `documents` rows are deleted **after** the decision is committed. If the commit fails, nothing is deleted and the lawyer is still `pending`. |
+| Rejected | Kept for `VERIFICATION_REJECTED_RETENTION_DAYS` (default 14) after `decided_at`, so the lawyer can replace only the bad image. `GET /lawyer/verification` shows the deadline in `documents_expire_at`. Submitting again stops the clock. After the deadline the purge job deletes them: `documents` turns all `false` and the lawyer must upload all four again. |
+| `/unverify` | No images should be left (they went at approval). Anything that is left is deleted after the commit. An unverify that changes nothing (the lawyer was not verified) deletes nothing, so a pending lawyer's uploads are safe. |
+| The lawyer deletes their data | Deleted after the commit (`/me/delete-data`, unchanged). |
+| `pending`, or `not_submitted` with uploads in progress | Never deleted. |
+
+If a delete after a commit fails (disk error), the error is logged without ids and the purge job deletes the files on its next run.
 
 ## Lawyer (role lawyer, consent required, own profile only)
 
@@ -30,9 +42,12 @@ Images are deleted at approval and by `/unverify` (unchanged, through `set_verif
   "decided_at": "2026-12-18T11:30:00.000000Z",
   "rejection_reason_code": "unreadable_document",
   "rejection_note": "صورة البطاقة غير واضحة",
-  "documents": {"bar_card": true, "id_front": true, "id_back": true, "selfie": true}
+  "documents": {"bar_card": true, "id_front": true, "id_back": true, "selfie": true},
+  "documents_expire_at": "2027-01-01T11:30:00.000000Z"
 }
 ```
+
+`documents_expire_at` is set only while `rejected` (`decided_at` + the retention days), otherwise `null`. Show it to the lawyer, for example "replace the image before {date}, or you will have to upload all four again". Once it has passed, `documents` is all `false`.
 
 ### Uploads are the raw request body, not multipart
 
@@ -92,8 +107,64 @@ Errors: 404 unknown profile; 409 `{"code": "not_pending", "status": "approved"}`
 
 ## Audit log
 
-`verification.submitted` (the lawyer), `verification.approved`, `verification.rejected` (with `reason_code`, never the note), `verification.doc_viewed` (with `kind`, never the image), plus `lawyer.verified` / `lawyer.unverified` from `set_verified`. Each holds `lawyer_profile_id`.
+`verification.submitted` (the lawyer), `verification.approved`, `verification.rejected` (with `reason_code`, never the note), `verification.doc_viewed` (with `kind`, never the image), `verification.documents_purged` (by the purge job, actor = the system user `00000000-0000-0000-0000-000000000000`; `reason` and counts only: `{"lawyer_profile_id", "reason", "files", "document_rows"}`), plus `lawyer.verified` / `lawyer.unverified` from `set_verified`. Each holds `lawyer_profile_id`.
 
 ## Data deletion
 
 Deleting a lawyer's data clears the bar card number, the review dates, the reason and the note, resets the status to `not_submitted`, and removes the image files.
+
+## The purge job
+
+```bash
+cd backend
+uv run python -m scripts.purge_verification_documents --dry-run   # counts only, deletes nothing
+uv run python -m scripts.purge_verification_documents
+```
+
+It runs with the app's own environment (`DATABASE_URL`, `VERIFICATION_STORAGE_DIR`, `VERIFICATION_ENCRYPTION_KEY`, `VERIFICATION_REJECTED_RETENTION_DAYS`). For each lawyer it deletes every image file and verification `documents` row when the reason is:
+
+- `approved`: anything left after an approval;
+- `rejected_expired`: rejected more than the retention days ago without submitting again;
+- `deleted`: the user deleted their data;
+- `orphan`: a store folder with no lawyer profile, a half-written file (`*.tmp`), or a `documents` row whose file is gone.
+
+It deletes only what the store writes: UUID-named profile folders and, inside them, `<kind>.enc` and `<kind>.tmp`. Anything else in `VERIFICATION_STORAGE_DIR` (other files or folders, in the root or in a profile folder) is never deleted: the job counts it as `unknown_skipped` and logs a warning, so a wrong `VERIFICATION_STORAGE_DIR` can't wipe a shared folder.
+
+For a `pending` or `not_submitted` lawyer it removes only orphans (half-written files and rows without a file), never their uploads. Each profile is locked (`FOR UPDATE`) while it is checked, so an upload or a decision can't happen halfway through. It is idempotent: a second run finds nothing. It writes one `verification.documents_purged` audit event per purged profile, and prints one JSON line of counts (never names or ids), for example:
+
+```json
+{"document_rows": 0, "dry_run": false, "files": 4, "profiles_rejected_expired": 1}
+```
+
+### Scheduling it
+
+There is no scheduler in the app and none is needed: run the command from the host. Every hour is fine (a run with nothing to do is one query and a folder listing); at least once a day keeps rejected images within a day of their deadline. Run it on the machine (or in the container) that holds `VERIFICATION_STORAGE_DIR`.
+
+cron (`crontab -e`, as the user that runs the backend):
+
+```cron
+17 * * * * cd /srv/tawkeel/backend && set -a && . ../.env && set +a && /usr/local/bin/uv run python -m scripts.purge_verification_documents >> /var/log/tawkeel/verification-purge.log 2>&1
+```
+
+systemd (`tawkeel-verification-purge.service` + `.timer`):
+
+```ini
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/tawkeel/backend
+EnvironmentFile=/srv/tawkeel/.env
+ExecStart=/usr/local/bin/uv run python -m scripts.purge_verification_documents
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Docker Compose: run it in the backend container from the host's cron, `docker compose exec -T backend uv run python -m scripts.purge_verification_documents`, or as a one-off `docker compose run --rm backend …` with the same volume for the verification store.
+
+## Backups
+
+There is no backup system yet (SCRUM-518). When one is added, it must **exclude `VERIFICATION_STORAGE_DIR`**, or keep its copies for less than `VERIFICATION_REJECTED_RETENTION_DAYS`. Otherwise images the purge deleted live on in old backups, which breaks "the images are gone after the decision". The database's `documents` rows hold no image data.

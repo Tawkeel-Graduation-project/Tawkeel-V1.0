@@ -19,10 +19,7 @@ from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.niches import SELECTABLE_NICHES
 from services.lawyers.verification_states import VerificationStatus
-from services.security.verification_storage import (
-    EncryptedVerificationStore,
-    purge_lawyer_verification_images,
-)
+from services.security.verification_storage import delete_verification_document_rows
 
 NICHE_KEYS: tuple[str, ...] = tuple(n.value for n in SELECTABLE_NICHES)
 MAX_NICHES = 10
@@ -190,12 +187,8 @@ def set_verified(
     profile.rejection_reason_code = profile.rejection_note = None
     if not verified:
         profile.submitted_at = None
-    purge_lawyer_verification_images(
-        db,
-        profile_id=profile.id,
-        user_id=user.id,
-        store=EncryptedVerificationStore(),
-    )
+    # The image files are removed by the caller after its commit (SCRUM-556).
+    delete_verification_document_rows(db, user.id)
     log_event(
         db,
         actor_id=actor_id,

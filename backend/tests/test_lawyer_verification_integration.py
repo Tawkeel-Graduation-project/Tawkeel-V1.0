@@ -9,7 +9,6 @@ import os
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from alembic.migration import MigrationContext
@@ -82,11 +81,7 @@ def store(tmp_path):
     store = EncryptedVerificationStore(
         root=tmp_path, secret="verification-storage-secret-32chars"
     )
-    # set_verified builds its own store for the purge it does at approval.
-    with patch(
-        "services.lawyers.profile.EncryptedVerificationStore", return_value=store
-    ):
-        yield store
+    return store
 
 
 @pytest.fixture
@@ -179,6 +174,7 @@ def test_submit_needs_every_document_and_a_complete_profile(api, db) -> None:
         "rejection_reason_code": None,
         "rejection_note": None,
         "documents": dict.fromkeys(DOC_KINDS, False),
+        "documents_expire_at": None,
     }
 
     resp = client.post("/lawyer/verification/submit")
@@ -328,7 +324,7 @@ def test_approve_verifies_and_only_from_pending(api, db, store) -> None:
     assert body["decided_at"].endswith("Z")
     profile = _profile(db, user)
     assert (profile.verified_by, profile.verified) == (admin.id, True)
-    # Purged at approval, as before SCRUM-548 (SCRUM-556 owns the timing).
+    # Purged right after the approval's commit (SCRUM-556).
     assert store.present(profile.id) == dict.fromkeys(DOC_KINDS, False)
     assert len(_events(db, "verification.approved")) == 1
     assert len(_events(db, "lawyer.verified")) == 1
@@ -362,7 +358,7 @@ def test_reject_shows_the_reason_and_the_lawyer_can_resubmit(api, db, store) -> 
         "reason_code": "unreadable_document",
     }
     assert note not in str(event.before) + str(event.after)
-    # Reject keeps the images (deleting them is SCRUM-556).
+    # Reject keeps the images for the retention window (SCRUM-556).
     assert store.present(profile.id) == dict.fromkeys(DOC_KINDS, True)
 
     act_as(user)

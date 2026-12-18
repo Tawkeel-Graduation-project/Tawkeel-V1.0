@@ -29,7 +29,27 @@ DOC_KINDS: tuple[VerificationDocKind, ...] = (
 )
 # Files saved before SCRUM-548 as "id_card" are read as the ID's front.
 _LEGACY_NAMES = {"id_front": "id_card"}
+_KNOWN_FILES = frozenset(f"{n}.enc" for n in (*DOC_KINDS, *_LEGACY_NAMES.values()))
+# What a write leaves while it runs (``save``: write then rename).
+_PARTIAL_FILES = frozenset(f"{n}.tmp" for n in (*DOC_KINDS, *_LEGACY_NAMES.values()))
+# Every file name the store itself writes. The purge job deletes nothing else.
+_OWN_FILES = _KNOWN_FILES | _PARTIAL_FILES
+
+
+def _is_profile_folder(path: Path) -> bool:
+    try:
+        uuid.UUID(path.name)
+    except ValueError:
+        return False
+    return path.is_dir() and not path.is_symlink()
+
+
 VERIFICATION_DOC_TYPES = ("verification_id", "verification_selfie")
+# Older Document rows name a file by type; nothing writes these rows any more.
+DOC_TYPE_KINDS: dict[str, VerificationDocKind] = {
+    "verification_id": "id_front",
+    "verification_selfie": "selfie",
+}
 MAX_VERIFICATION_DOC_BYTES = 5 * 1024 * 1024  # 5 MiB
 
 _MAGIC = b"TWKAGCM1:"
@@ -260,6 +280,57 @@ class EncryptedVerificationStore:
         """Which kinds are on file, without reading them."""
         return {kind: self.exists(profile_id, kind) for kind in DOC_KINDS}
 
+    # --- for the purge job (SCRUM-556) ---
+
+    def entries(self) -> list[str]:
+        """The profile folders in the store root (UUID-named folders). Anything
+        else there isn't the store's and is never touched (``unknown``)."""
+        if not self._root.is_dir():
+            return []
+        return sorted(p.name for p in self._root.iterdir() if _is_profile_folder(p))
+
+    def unknown(self) -> int:
+        """Entries the store didn't write: anything in the root that isn't a
+        profile folder, and anything in a profile folder that isn't one of the
+        store's file names. The purge job skips them and logs this count."""
+        if not self._root.is_dir():
+            return 0
+        count = 0
+        for entry in self._root.iterdir():
+            if not _is_profile_folder(entry):
+                count += 1
+                continue
+            count += sum(
+                1 for f in entry.iterdir() if not (f.is_file() and f.name in _OWN_FILES)
+            )
+        return count
+
+    def _own(self, name: str, partial_only: bool) -> list[Path]:
+        entry = self._root / name
+        if not _is_profile_folder(entry):
+            return []
+        wanted = _PARTIAL_FILES if partial_only else _OWN_FILES
+        return [
+            f
+            for f in entry.iterdir()
+            if f.is_file() and not f.is_symlink() and f.name in wanted
+        ]
+
+    def count(self, name: str, *, partial_only: bool = False) -> int:
+        """The store's own files in one profile folder; ``partial_only``: only
+        half-written ones (a failed write)."""
+        return len(self._own(name, partial_only))
+
+    def purge_entry(self, name: str, *, partial_only: bool = False) -> int:
+        """Overwrite and remove the store's own files in one profile folder
+        (``partial_only``: keep the documents); the folder goes once empty.
+        Unknown files stay where they are."""
+        removed = sum(_shred(f) for f in self._own(name, partial_only))
+        entry = self._root / name
+        if _is_profile_folder(entry) and not any(entry.iterdir()):
+            entry.rmdir()
+        return removed
+
     def purge_profile(self, profile_id: uuid.UUID) -> int:
         """Overwrite and unlink every verification image for ``profile_id``."""
         names = (*DOC_KINDS, *_LEGACY_NAMES.values())
@@ -281,21 +352,15 @@ def _shred(path: Path) -> bool:
     return True
 
 
-def purge_lawyer_verification_images(
-    db: Session,
-    *,
-    profile_id: uuid.UUID,
-    user_id: uuid.UUID,
-    store: EncryptedVerificationStore | None = None,
-) -> int:
-    """Delete encrypted ID/selfie files and their Document rows after decision."""
-    active_store = store or EncryptedVerificationStore()
-    files_removed = active_store.purge_profile(profile_id)
-    db.execute(
+def delete_verification_document_rows(db: Session, user_id: uuid.UUID) -> int:
+    """Delete the user's verification Document rows in the caller's
+    transaction. The files go after the commit (``purge_profile``), so a
+    rollback deletes nothing (SCRUM-556)."""
+    result = db.execute(
         delete(Document).where(
             Document.owner_id == user_id,
             Document.type.in_(VERIFICATION_DOC_TYPES),
         )
     )
     db.flush()
-    return files_removed
+    return result.rowcount

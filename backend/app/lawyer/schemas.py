@@ -16,6 +16,7 @@ from services.lawyers.profile import (
     NICHE_KEYS,
     YEARS_MAX,
 )
+from services.lawyers.verification import documents_expire_at
 from services.lawyers.verification_states import RejectionReason, VerificationStatus
 from services.requests.service import DECLINE_REASON_MAX_LENGTH
 from services.requests.states import RequestStatus
@@ -232,9 +233,14 @@ class VerificationStateResponse(BaseModel):
     rejection_reason_code: RejectionReason | None
     rejection_note: str | None
     documents: VerificationDocuments
+    # Rejected only: the images are deleted at this time unless the lawyer
+    # submits again; after it, every image must be uploaded again (SCRUM-556).
+    documents_expire_at: UTCDateTime | None
 
     @classmethod
-    def of(cls, profile: LawyerProfile, documents: dict[str, bool]) -> Self:
+    def of(
+        cls, profile: LawyerProfile, documents: dict[str, bool], retention_days: int
+    ) -> Self:
         return cls(
             status=profile.verification_status,
             submitted_at=profile.submitted_at,
@@ -242,4 +248,5 @@ class VerificationStateResponse(BaseModel):
             rejection_reason_code=profile.rejection_reason_code,
             rejection_note=profile.rejection_note,
             documents=VerificationDocuments(**documents),
+            documents_expire_at=documents_expire_at(profile, retention_days),
         )

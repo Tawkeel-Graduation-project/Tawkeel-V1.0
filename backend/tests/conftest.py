@@ -31,13 +31,23 @@ def _reset_ai_rate_limiter():
     from app.auth.ai_rate_limit import get_ai_rate_limiter
     from app.auth.guest_abuse import get_guest_abuse_limiter
     from app.auth.security import clear_revoked_tokens
+    from app.notifications.router import (
+        get_count_rate_limiter,
+        get_notifications_rate_limiter,
+    )
 
-    get_ai_rate_limiter.cache_clear()
-    get_guest_abuse_limiter.cache_clear()
+    caches = (
+        get_ai_rate_limiter,
+        get_guest_abuse_limiter,
+        get_count_rate_limiter,
+        get_notifications_rate_limiter,
+    )
+    for cache in caches:
+        cache.cache_clear()
     clear_revoked_tokens()
     yield
-    get_ai_rate_limiter.cache_clear()
-    get_guest_abuse_limiter.cache_clear()
+    for cache in caches:
+        cache.cache_clear()
     clear_revoked_tokens()
 
 

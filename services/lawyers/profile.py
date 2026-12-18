@@ -74,6 +74,23 @@ def get_profile(db: Session, user_id: uuid.UUID) -> LawyerProfile | None:
     return db.scalar(select(LawyerProfile).where(LawyerProfile.user_id == user_id))
 
 
+def ensure_unlocked(
+    profile: LawyerProfile, user: User, changes: dict[str, Any]
+) -> None:
+    """VerificationLockedError if ``changes`` alter the name or bar card number
+    while the verification is pending or approved. Shared by PATCH
+    /lawyer/profile and PATCH /me/account (SCRUM-565)."""
+    current = {"full_name": user.full_name, "bar_card_number": profile.bar_card_number}
+    locked = [
+        f for f in LOCKED_WHILE_REVIEWED if f in changes and changes[f] != current[f]
+    ]
+    if profile.verification_status in LOCKED_STATUSES and locked:
+        raise VerificationLockedError(
+            f"{', '.join(locked)} can't change while the verification is pending"
+            " or approved"
+        )
+
+
 def update_profile(
     db: Session, profile: LawyerProfile, user: User, changes: dict[str, Any]
 ) -> list[str]:
@@ -87,15 +104,7 @@ def update_profile(
     if fee_min is not None and fee_max is not None and fee_min > fee_max:
         raise ProfileValidationError("fee_min must not be greater than fee_max")
 
-    current = {"full_name": user.full_name, "bar_card_number": profile.bar_card_number}
-    locked = [
-        f for f in LOCKED_WHILE_REVIEWED if f in changes and changes[f] != current[f]
-    ]
-    if profile.verification_status in LOCKED_STATUSES and locked:
-        raise VerificationLockedError(
-            f"{', '.join(locked)} can't change while the verification is pending"
-            " or approved"
-        )
+    ensure_unlocked(profile, user, changes)
 
     changed = []
     if "full_name" in changes and changes["full_name"] != user.full_name:

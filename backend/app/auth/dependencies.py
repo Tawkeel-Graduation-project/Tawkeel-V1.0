@@ -8,7 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth.security import decode_access_token
+from app.auth.security import decode_access_token, password_stamp
 from app.db.models import User
 from app.db.session import get_db
 
@@ -24,7 +24,8 @@ def get_current_user(
     """Validate access token and return the current active User.
 
     Returns a uniform 401 with WWW-Authenticate: Bearer for missing, malformed,
-    expired, invalid, or deleted user tokens.
+    expired, invalid, or deleted user tokens, and for tokens issued before the
+    user's last password change.
     """
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -47,6 +48,9 @@ def get_current_user(
     user = db.scalar(select(User).where(User.id == user_id))
     # A deleted or system user's tokens can never authenticate (SCRUM-560/483).
     if user is None or user.deleted_at is not None or user.role == "system":
+        raise credentials_exception
+    # Issued before the last password change: revoked in every worker (SCRUM-565).
+    if payload.get("pwc") != password_stamp(user.password_changed_at):
         raise credentials_exception
 
     return user

@@ -13,8 +13,14 @@ class NotificationType(StrEnum):
     REQUEST_DECLINED = "request_declined"  # to the client
     REQUEST_EXPIRED = "request_expired"  # to the client and the lawyer
     REQUEST_CANCELLED = "request_cancelled"  # to the lawyer: the client cancelled
+    # To the client: the platform declined it, the lawyer is no longer
+    # available (unverified, or deleted their data) (SCRUM-571).
+    REQUEST_LAWYER_UNAVAILABLE = "request_lawyer_unavailable"
     VERIFICATION_APPROVED = "verification_approved"  # to the lawyer
     VERIFICATION_REJECTED = "verification_rejected"  # to the lawyer
+    # Booking (SCRUM-381, not built): add the meeting types here, with their
+    # templates, a migration for the CHECK, and a notify() call in the same
+    # transaction as the booking change. See docs/notifications.md.
 
 
 class TargetType(StrEnum):

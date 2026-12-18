@@ -142,7 +142,7 @@ def messages_for(
     (one query for the names of the whole page)."""
     names = _names(db, {n.request_id for n in notifications if n.request_id}, role)
     return {
-        n.id: render(NotificationType(n.type), role, names.get(n.request_id))
+        n.id: render(NotificationType(n.type), role, names.get(n.request_id), n.params)
         for n in notifications
     }
 

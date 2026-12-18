@@ -200,7 +200,7 @@ def test_verification_crypto_never_falls_back_to_jwt_and_validates_documents(
     assert not store.exists(pid, "id_card")
 
 
-def test_open_bytes_reads_legacy_twkdoc1_format(monkeypatch) -> None:
+def test_open_bytes_rejects_legacy_twkdoc1_format(monkeypatch) -> None:
     import hashlib
     import hmac
 
@@ -232,8 +232,14 @@ def test_open_bytes_reads_legacy_twkdoc1_format(monkeypatch) -> None:
 
     get_settings.cache_clear()
     try:
-        assert open_bytes(_make_legacy_blob(payload, red_secret)) == payload
-        assert open_bytes(_make_legacy_blob(payload, jwt_secret)) == payload
+        with pytest.raises(
+            VerificationStorageError, match="Invalid encrypted verification document"
+        ):
+            open_bytes(_make_legacy_blob(payload, red_secret))
+        with pytest.raises(
+            VerificationStorageError, match="Invalid encrypted verification document"
+        ):
+            open_bytes(_make_legacy_blob(payload, jwt_secret))
     finally:
         get_settings.cache_clear()
 

@@ -20,7 +20,15 @@ from app.core.config import get_settings
 from app.db.models import Document
 from services.security.documents import DocumentSecurityError, scan_bytes_for_malware
 
-VerificationDocKind = Literal["id_card", "selfie"]
+VerificationDocKind = Literal["bar_card", "id_front", "id_back", "selfie"]
+DOC_KINDS: tuple[VerificationDocKind, ...] = (
+    "bar_card",
+    "id_front",
+    "id_back",
+    "selfie",
+)
+# Files saved before SCRUM-548 as "id_card" are read as the ID's front.
+_LEGACY_NAMES = {"id_front": "id_card"}
 VERIFICATION_DOC_TYPES = ("verification_id", "verification_selfie")
 MAX_VERIFICATION_DOC_BYTES = 5 * 1024 * 1024  # 5 MiB
 
@@ -202,7 +210,7 @@ def open_bytes(blob: bytes, *, secret: str | None = None) -> bytes:
 
 
 class EncryptedVerificationStore:
-    """Stores lawyer ID & selfie images encrypted at rest outside web roots."""
+    """Stores lawyer verification images encrypted at rest outside web roots."""
 
     def __init__(self, root: Path | str | None = None, *, secret: str | None = None):
         if root is None:
@@ -210,18 +218,33 @@ class EncryptedVerificationStore:
         self._root = Path(root)
         self._secret = secret
 
+    def _file(self, profile_id: uuid.UUID, name: str) -> Path:
+        return self._root / str(profile_id) / f"{name}.enc"
+
     def _path_for(self, profile_id: uuid.UUID, kind: VerificationDocKind) -> Path:
-        if kind not in ("id_card", "selfie"):
+        if kind not in DOC_KINDS:
             raise ValueError(f"Unsupported verification doc kind: {kind!r}")
-        return self._root / str(profile_id) / f"{kind}.enc"
+        path = self._file(profile_id, kind)
+        legacy = _LEGACY_NAMES.get(kind)
+        if legacy and not path.is_file() and self._file(profile_id, legacy).is_file():
+            return self._file(profile_id, legacy)
+        return path
 
     def save(
         self, profile_id: uuid.UUID, kind: VerificationDocKind, data: bytes
     ) -> Path:
+        """Validate, encrypt and store; replaces an earlier file of this kind."""
         validate_verification_document(data)
-        path = self._path_for(profile_id, kind)
+        if kind not in DOC_KINDS:
+            raise ValueError(f"Unsupported verification doc kind: {kind!r}")
+        path = self._file(profile_id, kind)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(seal_bytes(data, secret=self._secret))
+        # Write then rename, so a failed write never leaves half a file behind.
+        partial = path.with_suffix(".tmp")
+        partial.write_bytes(seal_bytes(data, secret=self._secret))
+        os.replace(partial, path)
+        if legacy := _LEGACY_NAMES.get(kind):
+            _shred(self._file(profile_id, legacy))
         return path
 
     def load(self, profile_id: uuid.UUID, kind: VerificationDocKind) -> bytes:
@@ -233,21 +256,29 @@ class EncryptedVerificationStore:
     def exists(self, profile_id: uuid.UUID, kind: VerificationDocKind) -> bool:
         return self._path_for(profile_id, kind).is_file()
 
+    def present(self, profile_id: uuid.UUID) -> dict[str, bool]:
+        """Which kinds are on file, without reading them."""
+        return {kind: self.exists(profile_id, kind) for kind in DOC_KINDS}
+
     def purge_profile(self, profile_id: uuid.UUID) -> int:
-        """Overwrite and unlink ID & selfie images for ``profile_id``."""
-        removed = 0
-        for kind in ("id_card", "selfie"):
-            path = self._path_for(profile_id, kind)
-            if path.is_file():
-                size = path.stat().st_size
-                if size > 0:
-                    path.write_bytes(b"\x00" * size)
-                path.unlink()
-                removed += 1
+        """Overwrite and unlink every verification image for ``profile_id``."""
+        names = (*DOC_KINDS, *_LEGACY_NAMES.values())
+        removed = sum(_shred(self._file(profile_id, name)) for name in names)
         profile_dir = self._root / str(profile_id)
         if profile_dir.is_dir() and not any(profile_dir.iterdir()):
             profile_dir.rmdir()
         return removed
+
+
+def _shred(path: Path) -> bool:
+    """Overwrite then remove ``path``; False if it wasn't there."""
+    if not path.is_file():
+        return False
+    size = path.stat().st_size
+    if size > 0:
+        path.write_bytes(b"\x00" * size)
+    path.unlink()
+    return True
 
 
 def purge_lawyer_verification_images(

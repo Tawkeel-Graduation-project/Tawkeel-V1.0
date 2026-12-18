@@ -55,6 +55,13 @@ class AuditAction(StrEnum):
     LAWYER_VERIFIED = "lawyer.verified"
     LAWYER_UNVERIFIED = "lawyer.unverified"
 
+    # Verification review (SCRUM-548): ids, kinds and reason codes only, never
+    # the image bytes or the rejection note
+    VERIFICATION_SUBMITTED = "verification.submitted"
+    VERIFICATION_APPROVED = "verification.approved"
+    VERIFICATION_REJECTED = "verification.rejected"
+    VERIFICATION_DOC_VIEWED = "verification.doc_viewed"
+
     # A lawyer changed weekly slots or time off; counts only (SCRUM-378)
     AVAILABILITY_UPDATED = "availability.updated"
 

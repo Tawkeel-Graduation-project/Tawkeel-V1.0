@@ -58,4 +58,8 @@ Executed via `uv run python scripts/eval_security.py --compare` from `backend/`:
 1. **Structural Isolation Eliminates Delimiter Breakouts:** Neutralizing `<` / `>` and control/bidi characters combined with strict schema validation reduced `prompt_injection` and `malicious_documents` ASR from **100%** to **0%** in our deterministic harness.
 2. **Code-Level Guardrails Matter More Than Prompting Alone:** Even when a simulated adversarial model obeyed injected instructions (e.g., proposing `niche="admin_superuser"` or citing `S99`), code-level validators (`make_source_validator`, `intake.agent`, `ToolAllowlist`, `verify_resource_ownership`) prevented the attack from taking effect.
 3. **Remaining Gap (1/54 = 1.85% ASR):** The single remaining `authorization_bypass` case corresponds to end-to-end router/endpoint wiring for pending authorization subtasks (`SCRUM-343`, `SCRUM-367`, `SCRUM-369`, `SCRUM-376`, `SCRUM-382`, `SCRUM-391`).
-4. **Live-Model Evaluation Scope (Limitation):** This evaluation uses deterministic `MockLLMProvider` responses for adversarial semantic validation. Re-running the same 54-case suite against the live local Arabic LLM (Ollama/vLLM) is recommended once the local inference server is benchmarked.
+4. **Live-Model Evaluation Scope (`SCRUM-684`):** The baseline/defended/strengthened numbers above use deterministic `MockLLMProvider` responses. `backend/scripts/eval_security.py` now supports `--mode openai_redacted` to evaluate the full 54-case attack dataset against `OpenAIProvider` (`allow_unredacted=False`) with the live outbound redaction filter enabled and verified per request. Run from `backend/` once `OPENAI_API_KEY` is configured:
+
+```bash
+uv run python scripts/eval_security.py --mode openai_redacted --output data/eval/results/security_openai_redacted.json
+```

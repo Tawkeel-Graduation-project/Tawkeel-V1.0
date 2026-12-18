@@ -2,6 +2,7 @@ import uuid
 from datetime import date, datetime, time
 
 from pgvector.sqlalchemy import Vector
+from services.accounts.phone import PHONE_CHECK
 from services.lawyers.verification_states import (
     REJECTED_HAS_REASON_CHECK,
     REJECTION_NOTE_CHECK,
@@ -44,6 +45,7 @@ def _initial_verification_status(context) -> str:
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (CheckConstraint(PHONE_CHECK, name="ck_users_phone"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     full_name: Mapped[str | None]
@@ -54,6 +56,12 @@ class User(Base):
     # Set when the user deleted their data (SCRUM-560): the row is a tombstone
     # (anonymized, cannot sign in) kept so consents and audit events stay valid.
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    # +201XXXXXXXXX (services.accounts.phone); only the user and admins see it.
+    phone: Mapped[str | None] = mapped_column(String(16), default=None)
+    # Tokens issued before the last password change are refused (SCRUM-565).
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
 
 
 class LawyerProfile(Base):

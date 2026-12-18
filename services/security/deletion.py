@@ -51,8 +51,9 @@ DELETE, ANONYMIZE, KEEP = "delete", "anonymize", "keep"
 POLICY: dict[str, tuple[str, str]] = {
     "users": (
         ANONYMIZE,
-        "tombstone: email deleted-<id>@deleted.invalid, no name, unusable "
-        "password, deleted_at set; keeps consents and audit events valid",
+        "tombstone: email deleted-<id>@deleted.invalid, no name, no phone, "
+        "unusable password, deleted_at set; keeps consents and audit events "
+        "valid (password_changed_at stays: a date, not personal data)",
     ),
     "lawyer_profiles": (
         ANONYMIZE,
@@ -349,6 +350,7 @@ def delete_user_personal_data(
         )
     user.email = f"deleted-{user.id}@deleted.invalid"
     user.full_name = None
+    user.phone = None
     user.password_hash = "!deleted"  # not an Argon2 hash: never verifies
     user.deleted_at = user.deleted_at or now
     counts["users_anonymized"] = 0 if already_deleted else 1

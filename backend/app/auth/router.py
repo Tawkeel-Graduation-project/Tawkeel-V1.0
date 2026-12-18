@@ -75,7 +75,9 @@ def login(
     try:
         user = authenticate_user(db, payload)
         settings = get_settings()
-        access_token = create_access_token(subject=str(user.id))
+        access_token = create_access_token(
+            subject=str(user.id), password_changed_at=user.password_changed_at
+        )
         response.headers["Cache-Control"] = "no-store"
         token_response = TokenResponse(
             access_token=access_token,

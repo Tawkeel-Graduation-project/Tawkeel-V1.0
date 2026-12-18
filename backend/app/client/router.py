@@ -38,10 +38,11 @@ from services.rag.chat import (
 from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
+    UNKNOWN_LAWYER,
     LawyerUnavailableError,
     SendConflictError,
     intake_requests,
-    lawyer_names,
+    lawyer_cards,
     list_verified_lawyers,
     send_request,
 )
@@ -102,18 +103,36 @@ def list_client_requests(
         .where(Request.client_id == current_user.id)
         .order_by(Request.created_at.desc())
     )
-    return _with_lawyer_names(db, db.scalars(stmt).all())
+    return _with_lawyer_cards(db, db.scalars(stmt).all())
 
 
-def _with_lawyer_names(
+def _with_lawyer_cards(
     db: Session, records: Sequence[Request]
 ) -> list[ClientRequestResponse]:
-    names = lawyer_names(db, {r.lawyer_id for r in records})
+    """Each request with its lawyer's current name and badge (SCRUM-550)."""
+    cards = lawyer_cards(db, {r.lawyer_id for r in records})
     return [
         ClientRequestResponse.model_validate(r).model_copy(
-            update={"lawyer_name": names.get(r.lawyer_id)}
+            update={
+                "lawyer_name": cards.get(r.lawyer_id, UNKNOWN_LAWYER).name,
+                "lawyer_verified": cards.get(r.lawyer_id, UNKNOWN_LAWYER).verified,
+            }
         )
         for r in records
+    ]
+
+
+def _cases(db: Session, records: Sequence[Case]) -> list[ClientCaseResponse]:
+    """Each case with its lawyer's current name and badge (SCRUM-550)."""
+    cards = lawyer_cards(db, {c.lawyer_id for c in records})
+    return [
+        ClientCaseResponse.model_validate(c).model_copy(
+            update={
+                "lawyer_name": cards.get(c.lawyer_id, UNKNOWN_LAWYER).name,
+                "lawyer_verified": cards.get(c.lawyer_id, UNKNOWN_LAWYER).verified,
+            }
+        )
+        for c in records
     ]
 
 
@@ -125,7 +144,7 @@ def get_client_request(
 ) -> ClientRequestResponse:
     """Retrieve a single request owned by the authenticated client."""
     req = verify_request_ownership(db, request_id, current_user)
-    return _with_lawyer_names(db, [req])[0]
+    return _with_lawyer_cards(db, [req])[0]
 
 
 @router.get("/lawyers", response_model=list[ClientLawyerResponse])
@@ -144,6 +163,7 @@ def list_client_lawyers(db: Session = Depends(get_db)) -> list[ClientLawyerRespo
             fee_max=profile.fee_max,
             years_experience=profile.years_experience,
             bio=profile.bio,
+            verified=profile.verified,
             availability=[WeeklySlotBody.of(s) for s in slots.get(profile.id, [])],
         )
         for profile, user in lawyers
@@ -162,8 +182,7 @@ def list_client_cases(
         .where(Request.client_id == current_user.id)
         .order_by(Case.created_at.desc())
     )
-    records = db.scalars(stmt).all()
-    return [ClientCaseResponse.model_validate(c) for c in records]
+    return _cases(db, db.scalars(stmt).all())
 
 
 @router.get("/cases/{case_id}", response_model=ClientCaseResponse)
@@ -174,7 +193,7 @@ def get_client_case(
 ) -> ClientCaseResponse:
     """Retrieve a case belonging to the authenticated client."""
     case_obj = verify_case_ownership(db, case_id, current_user)
-    return ClientCaseResponse.model_validate(case_obj)
+    return _cases(db, [case_obj])[0]
 
 
 @router.get("/conversations", response_model=list[ClientConversationResponse])
@@ -279,8 +298,9 @@ def start_client_intake(
 def _intake_response(db: Session, wf: Workflow) -> IntakeResponse:
     # Requests exist only after approval, so skip the query before that.
     approved = (wf.state or {}).get("phase") == IntakePhase.APPROVED
+    requests = intake_requests(db, wf.id) if approved else []
     return IntakeResponse.from_workflow(
-        wf, intake_requests(db, wf.id) if approved else ()
+        wf, requests, lawyer_cards(db, {r.lawyer_id for r in requests})
     )
 
 
@@ -677,6 +697,7 @@ def match_client_intake_lawyers(
                 fee_max=profile.fee_max,
                 years_experience=profile.years_experience,
                 bio=profile.bio,
+                verified=profile.verified,
                 availability=[WeeklySlotBody.of(s) for s in match.candidate.slots],
                 rating=match.candidate.rating,
                 within_budget=match.within_budget,

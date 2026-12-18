@@ -184,6 +184,11 @@ class Request(Base):
         default=RequestStatus.SENT.value, server_default=RequestStatus.SENT.value
     )
     decline_reason: Mapped[str | None] = mapped_column(Text)
+    # SCRUM-550: the platform declined it (the lawyer is no longer available),
+    # not the lawyer: it doesn't stop the client sending to them again later.
+    declined_by_system: Mapped[bool] = mapped_column(
+        default=False, server_default=text("false")
+    )
     # When the lawyer accepted or declined (set by SCRUM-347).
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     client_confirmed_at: Mapped[datetime | None]

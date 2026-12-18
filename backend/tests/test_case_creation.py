@@ -124,7 +124,12 @@ def test_app_engine_pins_the_session_time_zone_to_utc() -> None:
     [
         (
             ClientCaseResponse,
-            Case(id=uuid.uuid4(), request_id=uuid.uuid4(), status="open"),
+            Case(
+                id=uuid.uuid4(),
+                request_id=uuid.uuid4(),
+                lawyer_id=uuid.uuid4(),
+                status="open",
+            ),
         ),
         (
             LawyerCaseResponse,

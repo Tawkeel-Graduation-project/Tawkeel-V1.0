@@ -44,7 +44,7 @@ from app.db.models import (
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.lawyers.verification_states import VerificationStatus
-from services.requests.service import decline_request
+from services.requests.service import decline_sent_requests
 from services.requests.states import RequestStatus
 from services.security.verification_storage import EncryptedVerificationStore
 
@@ -340,14 +340,8 @@ def delete_user_personal_data(
     # 5. A lawyer: pending requests declined (clients can send again),
     # schedule deleted, profile emptied. Their clients' history stays.
     if profile is not None:
-        pending = db.scalars(
-            select(Request).where(
-                Request.lawyer_id == profile.id,
-                Request.status == RequestStatus.SENT.value,
-            )
-        ).all()
-        for request in pending:
-            decline_request(db, request, None, actor_id=user_id)
+        # Declined by the system, as for an unverify (SCRUM-550).
+        pending = decline_sent_requests(db, profile.id, actor_id=user_id)
         counts["requests_declined"] = len(pending)
         run(
             "availability_slots",

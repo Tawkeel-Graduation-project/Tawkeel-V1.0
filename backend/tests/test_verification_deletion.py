@@ -110,7 +110,7 @@ def test_admin_only_access_to_verification_docs(tmp_path: Path) -> None:
         app.dependency_overrides.clear()
 
 
-def test_set_verified_records_decision_metadata_and_purges_images(
+def test_set_verified_records_decision_and_leaves_files_to_the_caller(
     tmp_path: Path,
 ) -> None:
     profile_id = uuid.uuid4()
@@ -137,20 +137,18 @@ def test_set_verified_records_decision_metadata_and_purges_images(
     db = MagicMock()
     db.execute.return_value.first.return_value = (profile, user)
 
-    with (
-        patch(
-            "services.lawyers.profile.EncryptedVerificationStore", return_value=store
-        ),
-        patch("services.lawyers.profile.log_event"),
-    ):
+    with patch("services.lawyers.profile.log_event"):
         updated, _ = set_verified(db, profile_id, True, actor_id=admin_id)
 
     assert updated.verified is True
     assert updated.verified_at is not None
     assert updated.verified_by == admin_id
     assert updated.bar_card_number == "BAR-12345"
-    assert not store.exists(profile_id, "id_front")
-    assert not store.exists(profile_id, "selfie")
+    # Only the Document rows go inside the transaction; the files are removed
+    # by the caller after its commit (SCRUM-556).
+    assert db.execute.call_count == 2  # the locked select, the row delete
+    assert store.exists(profile_id, "id_front")
+    assert store.exists(profile_id, "selfie")
 
 
 def test_verification_crypto_never_falls_back_to_jwt_and_validates_documents(

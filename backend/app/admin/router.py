@@ -2,6 +2,7 @@
 shown to clients without editing the database; review uploaded verification
 documents in a queue (SCRUM-548)."""
 
+import logging
 import uuid
 from datetime import date
 from typing import Any
@@ -29,6 +30,7 @@ from services.security.verification_storage import (
     EncryptedVerificationStore,
     VerificationDocKind,
 )
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.account.router import get_verification_store
@@ -47,6 +49,7 @@ from app.db.models import LawyerProfile, User
 from app.db.session import get_db
 from app.lawyer.schemas import VerificationDocuments
 
+logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_admin)])
 
 
@@ -81,9 +84,27 @@ def list_lawyers(
     return [_response(profile, user) for profile, user in rows]
 
 
+def _purge_after_commit(
+    store: EncryptedVerificationStore, profile_id: uuid.UUID
+) -> None:
+    """After a decision is committed, the images go (SCRUM-556). On a rollback
+    this never runs, so nothing is lost; if it fails, the purge job retries."""
+    try:
+        store.purge_profile(profile_id)
+    except OSError:
+        logger.exception("Verification images not purged; the purge job will retry")
+
+
 def _set_verified(
-    db: Session, profile_id: uuid.UUID, verified: bool, admin: User
+    db: Session,
+    profile_id: uuid.UUID,
+    verified: bool,
+    admin: User,
+    store: EncryptedVerificationStore,
 ) -> AdminLawyerResponse:
+    was = db.scalar(
+        select(LawyerProfile.verified).where(LawyerProfile.id == profile_id)
+    )
     try:
         profile, user = set_verified(db, profile_id, verified, actor_id=admin.id)
     except ProfileNotFoundError as exc:
@@ -93,6 +114,8 @@ def _set_verified(
     except SelfReviewError as exc:
         raise _self_review(exc) from exc
     db.commit()
+    if was is not None and was != verified:  # a no-op never touches uploads
+        _purge_after_commit(store, profile.id)
     return _response(profile, user)
 
 
@@ -101,10 +124,11 @@ def verify_lawyer(
     profile_id: uuid.UUID,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
 ) -> AdminLawyerResponse:
     """Show the lawyer to clients. 409 if full_name, niches or city is missing;
-    already verified: 200, nothing written."""
-    return _set_verified(db, profile_id, True, admin)
+    already verified: 200, nothing written. Images are purged after the commit."""
+    return _set_verified(db, profile_id, True, admin, store)
 
 
 @router.post("/lawyers/{profile_id}/unverify", response_model=AdminLawyerResponse)
@@ -112,10 +136,11 @@ def unverify_lawyer(
     profile_id: uuid.UUID,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
 ) -> AdminLawyerResponse:
     """Hide the lawyer from clients and block new requests. Existing requests
-    and cases are unchanged."""
-    return _set_verified(db, profile_id, False, admin)
+    and cases are unchanged. Any image left is purged after the commit."""
+    return _set_verified(db, profile_id, False, admin, store)
 
 
 @router.get("/lawyers/{profile_id}/verification-docs/{doc_kind}")
@@ -210,9 +235,13 @@ def approve_verification(
     profile_id: uuid.UUID,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
 ) -> AdminLawyerResponse:
-    """pending -> approved: the lawyer is verified and shown to clients."""
-    return _decide(db, lambda: approve(db, profile_id, admin_id=admin.id))
+    """pending -> approved: the lawyer is verified and shown to clients. The
+    images are purged after the commit."""
+    response = _decide(db, lambda: approve(db, profile_id, admin_id=admin.id))
+    _purge_after_commit(store, profile_id)
+    return response
 
 
 @router.post(

@@ -7,14 +7,16 @@ Images live encrypted on disk (``EncryptedVerificationStore``); the lawyer can
 upload and replace them only while not_submitted or rejected, and can never
 read them back. Approval goes through ``set_verified`` (so ``verified`` and
 the review status stay in step, and the images are purged as before). Reject
-keeps the images: when they are deleted after a decision is SCRUM-556. The
-caller commits; audit events carry ids, kinds and reason codes only.
+keeps the images for VERIFICATION_REJECTED_RETENTION_DAYS so the lawyer can
+replace just the bad one; ``services.lawyers.verification_purge`` deletes them
+after that (SCRUM-556). The caller commits, and removes image files only after
+its commit. Audit events carry ids, kinds and reason codes only.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -56,6 +58,13 @@ class IncompleteSubmissionError(ValueError):
     def __init__(self, missing: list[str]) -> None:
         super().__init__("missing: " + ", ".join(missing))
         self.missing = missing
+
+
+def documents_expire_at(profile: LawyerProfile, retention_days: int) -> datetime | None:
+    """When a rejected lawyer's images will be purged; None in other states."""
+    if profile.verification_status != S.REJECTED or profile.decided_at is None:
+        return None
+    return profile.decided_at + timedelta(days=retention_days)
 
 
 def own_profile_for_update(db: Session, user_id: uuid.UUID) -> LawyerProfile | None:

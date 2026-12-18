@@ -382,7 +382,7 @@ def test_default_audit_writer_fails_closed_when_db_commit_fails(monkeypatch) -> 
         mock_urlopen.assert_not_called()
 
 
-def test_open_value_reads_legacy_v1_and_reuses_legacy_placeholder(
+def test_open_value_rejects_legacy_v1_and_reuses_placeholder(
     monkeypatch,
 ) -> None:
     import hmac
@@ -412,8 +412,10 @@ def test_open_value_reads_legacy_v1_and_reuses_legacy_placeholder(
 
     get_settings.cache_clear()
     try:
-        assert open_value(_make_legacy_v1("01012345678", enc_key)) == "01012345678"
-        assert open_value(_make_legacy_v1("أحمد محمود", jwt_key)) == "أحمد محمود"
+        with pytest.raises(RedactionCryptoError, match="Invalid sealed value envelope"):
+            open_value(_make_legacy_v1("01012345678", enc_key))
+        with pytest.raises(RedactionCryptoError, match="Invalid sealed value envelope"):
+            open_value(_make_legacy_v1("أحمد محمود", jwt_key))
     finally:
         get_settings.cache_clear()
 

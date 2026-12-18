@@ -252,12 +252,17 @@ def _full_client(db: Session) -> dict:
                 starts_at=datetime(2026, 12, 20, 10),
                 ends_at=datetime(2026, 12, 20, 11),
             ),
-            Notification(user_id=client.id, type="x", message="قبل المحامي"),
+            Notification(
+                user_id=client.id,
+                type="request_accepted",
+                target_type="request",
+            ),
             Notification(
                 user_id=accepting.user_id,
                 request_id=accepted.id,
-                type="x",
-                message="طلب جديد",
+                type="request_received",
+                target_type="request",
+                target_id=accepted.id,
             ),
         ]
     )

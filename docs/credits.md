@@ -1,0 +1,105 @@
+# Credits: free question quota and ledger (SCRUM-542)
+
+Story SCRUM-490. Counter and log-in prompt: SCRUM-543. Tamper tests: SCRUM-682.
+
+## Rules
+
+- **What costs a credit:** one legal-chat question (`POST /client/chat` or `/client/chat/stream`) that gets an answer. A saved (cached) answer and "no reliable source" are answers and cost 1. Intake turns are free.
+- **Given back** (a `refund` row, +1) when the question gets no answer: a model, retrieval or budget failure, a timeout, an invalid question, an error while streaming, or the client disconnecting before the reply. A **clarification** question from the assistant is also given back: the client's follow-up is the charged question, so one answered question costs 1.
+- **Accounts (clients):** at the first question of each Cairo calendar month the balance is brought **up to** `CREDITS_ACCOUNT_MONTHLY` (default 30). It resets and does not accumulate. It never lowers a higher balance, such as one after an admin grant.
+- **Guest sessions:** `CREDITS_GUEST_GRANT` (default 3), granted once per guest session. Out of credits → log in.
+- **Admins and lawyers** are unlimited; nothing is written for them. Today neither can reach the chat: `/client/*` is clients only, and lawyers have no AI route (the admin `/llm/*` routes are not charged).
+- **Every change is in `credit_ledger`**, which is append-only: a database trigger refuses `UPDATE` and `DELETE`, except delete-my-data clearing an admin's note. The balance changes only with the account row locked (`SELECT … FOR UPDATE`), in the same transaction as its ledger row, and a CHECK keeps it ≥ 0. Parallel requests are serialized per subject, so a client-side counter changes nothing.
+
+## Chat (Noura, SCRUM-543)
+
+Send an `Idempotency-Key: <uuid>` header with every question: a **new** UUID per question, and the **same** one only when resending a request whose response never arrived. Without it the server makes one, and a resent request is charged again.
+
+`POST /client/chat` → the reply as before, plus:
+
+```json
+{"conversation_id": "…", "reply": {"kind": "answered", "…": "…"}, "credits_remaining": 29}
+```
+
+`credits_remaining` already counts a refund (a failed answer shows the same number as before the question). It is `null` when unlimited.
+
+`POST /client/chat/stream`: the `started` event carries `credits_remaining` after the charge, and the final `reply` event carries it again after any refund (use the last one):
+
+```json
+{"type": "started", "conversation_id": "…", "credits_remaining": 29}
+{"type": "reply", "reply": {"kind": "answer_failed", "…": "…"}, "credits_remaining": 30}
+```
+
+The stream refuses **before** it starts, as plain JSON with a status code, never mid-stream.
+
+Errors (`detail`). The check order is: sign-in, consent, AI rate limit (429), budget (503/429), then credits:
+
+| Status | `detail` |
+|---|---|
+| 402 | `{"code": "credits_exhausted", "message_ar": "…", "retryable": false, "login_required": false, "resets_at": "2026-12-31T22:00:00Z"}` for an account (show `resets_at` as the renewal date) |
+| 402 | the same with `"login_required": true, "resets_at": null` for a guest (show the log-in prompt) |
+| 409 | `{"code": "duplicate_request", "message_ar": "…", "retryable": false}`: this `Idempotency-Key` was already charged. Reload the conversation instead of asking again |
+| 422 | `{"code": "invalid_idempotency_key", "message_ar": "…", "retryable": false}`: the header isn't a UUID |
+
+### `GET /credits` (any role, consent required)
+
+```json
+{"balance": 29, "monthly_allowance": 30, "resets_at": "2026-12-31T22:00:00Z", "unlimited": false}
+```
+
+Admins and lawyers: `{"balance": null, "monthly_allowance": null, "resets_at": null, "unlimited": true}`. It writes nothing: before the month's first question it already shows the topped-up balance.
+
+### `GET /credits/ledger?limit=20&before=<id>` (own rows only, newest first)
+
+`limit` 1–100. `before` is the previous page's `next_before`; any other id is 422.
+
+```json
+{
+  "items": [
+    {"id": "…", "delta": -1, "reason": "question", "balance_after": 29,
+     "ref_type": "conversation", "ref_id": "…", "note": null, "created_at": "…Z"}
+  ],
+  "next_before": "…"
+}
+```
+
+`reason` is one of `monthly_grant`, `guest_grant`, `question`, `refund`, `admin_grant`. `note` is the admin's note on an `admin_grant`, shown to the user. A question's `ref_id` is the conversation it continued (`null` for a new conversation); a refund's is the conversation it was asked in.
+
+## Admin
+
+`POST /admin/credits/grant` with `{"user_id": "…", "amount": 5, "note": "تعويض عن عطل"}` and an optional `Idempotency-Key`. `amount` is 1–1000; `note` is optional, one line, ≤ 500 characters.
+
+→ `{"user_id": "…", "granted": 5, "balance": 35}`. This month's top-up is applied first, so the grant is on top of it. The same key again returns the same result and grants nothing.
+
+Errors: 404 unknown or deleted user; 409 `{"code": "unlimited_role"}` for a lawyer or admin; 422 invalid body. The audit log gets `credits.granted` with `{"user_id", "amount"}`, never the note.
+
+## For guest chat (PR #553)
+
+Guest chat is not on main yet. When it lands, its route does exactly this (`app/credits/charging.py`):
+
+```python
+from app.credits.charging import QuestionCharge, idempotency_key
+from services.credits.service import Subject
+
+# Dependencies: the guest token (decode_guest_token), the DB session, and
+# key: str = Depends(idempotency_key). The subject is the guest token's
+# "sub" ("guest:<uuid>"), the same id llm_usage.guest_session_id stores.
+credit = QuestionCharge(db, Subject.guest(claims["sub"]), key)
+
+# After the guest abuse limit and check_budget(guest_session_id=claims["sub"]),
+# before the question is saved or the model is called:
+remaining = credit.charge()  # 402 credits_exhausted with login_required: true
+try:
+    conversation_id, reply = await ask(...)
+except BaseException:
+    credit.settle(None)  # no answer: give it back
+    raise
+credits_remaining = credit.settle(reply.kind, conversation_id)
+```
+
+For a stream, follow `ask_legal_assistant_stream` in `app/client/router.py`: `charge()` before returning the `StreamingResponse`, `settle(kind)` at the `reply` event, `settle(None)` on an error and in `finally`. Return `credits_remaining` the same way. The 402 needs no change: `login_required` is already `true` for a guest subject. A new guest session is a new subject with 3 new credits, so the guest abuse limiter (sessions per IP and device) is what bounds that.
+
+## Notes
+
+- **Data deletion:** `credit_accounts.user_id` is set to null and admins' notes are cleared. The balance and the ledger rows stay, unlinked, for accounting.
+- **Config:** `CREDITS_ACCOUNT_MONTHLY` (0–10000, default 30), `CREDITS_GUEST_GRANT` (0–100, default 3). See `docs/configuration.md`.

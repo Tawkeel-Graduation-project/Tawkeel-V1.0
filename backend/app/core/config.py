@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     # AI endpoint rate limiting (SCRUM-520)
     ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)
     ai_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+
+    # Free questions (SCRUM-542): an account's balance is brought up to this
+    # at its first question of each Cairo month; a guest session gets
+    # CREDITS_GUEST_GRANT once. 0 means no free questions.
+    credits_account_monthly: int = Field(default=30, ge=0, le=10_000)
+    credits_guest_grant: int = Field(default=3, ge=0, le=100)
     # LLM provider settings (online vs local)
     llm_provider: str = Field(default="mock")
     llm_model: str = Field(default="tawkeel-legal-v1")

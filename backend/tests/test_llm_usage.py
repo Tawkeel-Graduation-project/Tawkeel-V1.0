@@ -52,6 +52,7 @@ from usage_fakes import InMemoryLedger
 
 from app.auth.dependencies import get_current_user
 from app.client.router import get_chat_provider, get_intake_provider
+from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import Conversation, User
 from app.db.session import get_db
 from app.llm.router import get_provider
@@ -558,6 +559,10 @@ def api(meter):
     app.dependency_overrides[get_current_user] = lambda: acting["user"]
     for dep in (get_chat_provider, get_intake_provider, get_provider):
         app.dependency_overrides[dep] = lambda: MeteredProvider(inner)
+    # Unlimited: these tests use a mock database (credits: SCRUM-542 tests).
+    app.dependency_overrides[get_question_charge] = lambda: QuestionCharge(
+        None, None, "k"
+    )
     try:
         with TestClient(app, raise_server_exceptions=False) as client:
             configure_meter(meter)  # startup installed the conftest meter

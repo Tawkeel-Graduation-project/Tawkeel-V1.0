@@ -28,6 +28,8 @@ from app.db.models import (
     Case,
     Consent,
     Conversation,
+    CreditAccount,
+    CreditLedger,
     Document,
     LawyerProfile,
     LlmUsage,
@@ -99,6 +101,15 @@ POLICY: dict[str, tuple[str, str]] = {
         "rows are set to null",
     ),
     "llm_usage": (ANONYMIZE, "user_id set to null; kept for budget accounting"),
+    "credit_accounts": (
+        ANONYMIZE,
+        "user_id set to null; the balance stays for accounting (SCRUM-542)",
+    ),
+    "credit_ledger": (
+        ANONYMIZE,
+        "append-only; linked to the user only through credit_accounts (now "
+        "anonymized); admins' notes cleared",
+    ),
     "llm_budget_alerts": (KEEP, "team-level spend, not linked to a user"),
 }
 
@@ -311,6 +322,19 @@ def delete_user_personal_data(
     run(
         "llm_usage_anonymized",
         update(LlmUsage).where(LlmUsage.user_id == user_id).values(user_id=None),
+    )
+    accounts = select(CreditAccount.id).where(CreditAccount.user_id == user_id)
+    run(
+        "credit_notes_cleared",  # the only change the ledger trigger allows
+        update(CreditLedger)
+        .where(CreditLedger.account_id.in_(accounts), CreditLedger.note.is_not(None))
+        .values(note=None),
+    )
+    run(
+        "credit_accounts_anonymized",
+        update(CreditAccount)
+        .where(CreditAccount.user_id == user_id)
+        .values(user_id=None),
     )
 
     # 5. A lawyer: pending requests declined (clients can send again),

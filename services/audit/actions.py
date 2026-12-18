@@ -72,6 +72,8 @@ class AuditAction(StrEnum):
     # Account settings (SCRUM-565): changed field names only, never values
     ACCOUNT_UPDATED = "account.updated"
     ACCOUNT_PASSWORD_CHANGED = "account.password_changed"
+    # An admin granted free questions (SCRUM-542): the user and the amount only
+    CREDITS_GRANTED = "credits.granted"
 
 
 # Actions that may be logged by the system actor (UUID zero)

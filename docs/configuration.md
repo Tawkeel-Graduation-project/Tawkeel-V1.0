@@ -13,6 +13,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LOGIN_RATE_LIMIT_EMAIL_MAX_FAILURES` | `5` | Failed logins per normalized email in the sliding window, from 1 to 100 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `900` | Sliding-window duration, from 1 to 86400 seconds |
 | `LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | Maximum in-memory IP and email keys per process; bounded from 1 to 10000 |
+| `CREDITS_ACCOUNT_MONTHLY` | `30` | 0–10000. Free legal-chat questions per account per Cairo month: the first question of a month brings the balance up to this (it doesn't accumulate). See `docs/credits.md` |
+| `CREDITS_GUEST_GRANT` | `3` | 0–100. Free questions for one guest session, granted once |
 | `APP_ENV` | `development` | Runtime environment name |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |

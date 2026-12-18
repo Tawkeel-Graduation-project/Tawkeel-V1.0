@@ -83,6 +83,7 @@ from app.client.schemas import (
     UpdateSummaryRequest,
 )
 from app.core.config import Settings, get_settings
+from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import Case, Conversation, Request, User, Workflow
 from app.db.session import get_db
 
@@ -383,6 +384,7 @@ async def ask_legal_assistant_stream(
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_question_charge),
 ) -> StreamingResponse:
     """Ask the legal assistant, with progress (SCRUM-462).
 
@@ -393,12 +395,18 @@ async def ask_legal_assistant_stream(
     checks and errors as ``POST /client/chat``, raised before streaming.
     A failure after streaming started ends the stream with one ``error``
     event (``services.rag.chat.stream_error_event``) instead of cutting it.
+
+    Credits (SCRUM-542): charged before streaming (402 ``credits_exhausted``
+    / 409 ``duplicate_request`` as JSON, never mid-stream); ``started`` and
+    ``reply`` carry ``credits_remaining``. No answer (an ``error`` event, a
+    failure reply, a disconnect): the credit is given back.
     """
     conversation = _chat_conversation(db, payload, current_user)
     try:  # SCRUM-484: before the question is saved
         check_budget(user_id=current_user.id, purpose=CHAT)
     except BudgetExceededError as exc:
         return _ndjson(_single_event(stream_error_event(exc)))
+    remaining = credit.charge(conversation.id if conversation else None)
     events = ask_stream(
         db,
         user_id=current_user.id,
@@ -411,12 +419,22 @@ async def ask_legal_assistant_stream(
     )
 
     async def lines():
+        conversation_id = None
         try:
             async for event in events:
+                if event["type"] == "started":
+                    conversation_id = uuid.UUID(event["conversation_id"])
+                    event = {**event, "credits_remaining": remaining}
+                elif event["type"] == "reply":
+                    left = credit.settle(event["reply"]["kind"], conversation_id)
+                    event = {**event, "credits_remaining": left}
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:  # the response has started: no HTTP error now
             logger.exception("Chat stream failed (%s)", type(exc).__name__)
+            credit.settle(None, conversation_id)
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
+        finally:  # the client went away before the reply: give it back
+            credit.settle(None, conversation_id)
 
     return _ndjson(lines())
 
@@ -446,6 +464,7 @@ async def ask_legal_assistant(
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_question_charge),
 ) -> ChatResponse:
     """Ask the legal assistant a question (SCRUM-461).
 
@@ -455,22 +474,35 @@ async def ask_legal_assistant(
     ``conversation_id`` is omitted), which "Request a Lawyer" then uses.
     403/404 for a conversation that isn't the client's; 422 if it is not a
     legal Q&A conversation.
+
+    Credits (SCRUM-542): one per question, charged before the model (402
+    ``credits_exhausted``, 409 ``duplicate_request`` for a replayed
+    ``Idempotency-Key``) and given back if the question got no answer.
     """
     conversation = _chat_conversation(db, payload, current_user)
     # SCRUM-484: 503 budget_exceeded / 429 user_limit_reached (app.main
     # handler) before the question is saved.
     check_budget(user_id=current_user.id, purpose=CHAT)
-    conversation_id, reply = await ask(
-        db,
-        user_id=current_user.id,
-        conversation=conversation,
-        question=payload.question.strip(),
-        embedder=embedder,
-        provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
-        rag=_rag_settings(settings),
-        cache=cache,
+    credit.charge(conversation.id if conversation else None)
+    try:
+        conversation_id, reply = await ask(
+            db,
+            user_id=current_user.id,
+            conversation=conversation,
+            question=payload.question.strip(),
+            embedder=embedder,
+            provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
+            rag=_rag_settings(settings),
+            cache=cache,
+        )
+    except BaseException:
+        credit.settle(None)
+        raise
+    return ChatResponse(
+        conversation_id=conversation_id,
+        reply=reply,
+        credits_remaining=credit.settle(reply.kind, conversation_id),
     )
-    return ChatResponse(conversation_id=conversation_id, reply=reply)
 
 
 def get_intake_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProvider:

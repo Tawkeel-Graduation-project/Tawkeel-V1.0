@@ -367,6 +367,9 @@ class ChatResponse(BaseModel):
 
     conversation_id: uuid.UUID
     reply: AssistantReply
+    # Free questions left after this one (SCRUM-542); null when unlimited. A
+    # question that got no answer is given back, and already counted here.
+    credits_remaining: int | None = None
 
 
 class IntakeTurnRequest(BaseModel):

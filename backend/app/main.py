@@ -28,6 +28,7 @@ from app.client.router import router as client_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.warmup import start_warmup
+from app.credits.router import router as credits_router
 from app.guest.router import router as guest_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
@@ -141,6 +142,7 @@ async def sensitive_validation_exception_handler(
             "/me/",
             "/guest/",
             "/notifications",
+            "/credits",
         )
     ):
         return await request_validation_exception_handler(request, exc)
@@ -174,6 +176,7 @@ for router, prefix in (
     (admin_router, "admin"),
     # Not under /me: /me is exempt from the consent check (SCRUM-570).
     (notifications_router, "notifications"),
+    (credits_router, "credits"),
 ):
     app.include_router(
         router, prefix=f"/{prefix}", tags=[prefix], dependencies=CONSENTED

@@ -43,6 +43,7 @@ import app.main as app_main
 from app.auth.dependencies import get_current_user
 from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
 from app.core.config import Settings
+from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import User
 from app.db.session import get_db
 from app.llm.router import get_provider
@@ -472,6 +473,10 @@ def chat_api():
     app.dependency_overrides[get_chat_provider] = lambda: Mock()
     app.dependency_overrides[get_chat_embedder] = lambda: Mock()
     app.dependency_overrides[get_answer_cache] = lambda: None
+    # Unlimited: these tests use a mock database (credits: SCRUM-542 tests).
+    app.dependency_overrides[get_question_charge] = lambda: QuestionCharge(
+        None, None, "k"
+    )
     try:
         with TestClient(app, raise_server_exceptions=False) as client:
             yield client

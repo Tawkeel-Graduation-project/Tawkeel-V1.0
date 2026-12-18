@@ -318,6 +318,7 @@ def test_only_verified_profiles_reach_clients(api, db) -> None:
         "fee_max": 900,
         "years_experience": 4,
         "bio": None,
+        "verified": True,
         "availability": [],  # SCRUM-378: weekly slots, none set here
     }
     resp = client.post(
@@ -454,7 +455,7 @@ def test_admin_roles_and_unknown_id(api, db) -> None:
         assert client.post(f"/admin/lawyers/{uuid.uuid4()}/{action}").status_code == 404
 
 
-def test_unverify_keeps_requests_and_cases_and_blocks_new_sends(api, db) -> None:
+def test_unverify_declines_sent_requests_keeps_cases_and_blocks_sends(api, db) -> None:
     client, act_as = api
     lawyer, profile = _complete_lawyer(api, db)
     admin = _user(db, role="admin")
@@ -481,7 +482,8 @@ def test_unverify_keeps_requests_and_cases_and_blocks_new_sends(api, db) -> None
 
     db.expire_all()
     assert db.get(Request, uuid.UUID(accepted_id)).status == "accepted"
-    assert db.get(Request, uuid.UUID(waiting)).status == "sent"
+    # SCRUM-550: a request still waiting is declined, so the client can resend.
+    assert db.get(Request, uuid.UUID(waiting)).status == "declined"
     case = db.get(Case, uuid.UUID(case_id))
     assert case is not None and case.status == "open"
     # The lawyer still works on what they have.

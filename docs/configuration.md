@@ -30,6 +30,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `REDACTION_HMAC_KEY` | Required with redacted `openai` | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Computes HMAC lookup keys for normalized redaction values; required at startup when `LLM_PROVIDER=openai` and `LLM_ALLOW_UNREDACTED=false` |
 | `VERIFICATION_ENCRYPTION_KEY` | Required for ID verification storage | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Encrypts lawyer verification ID cards and selfies at rest |
 | `VERIFICATION_STORAGE_DIR` | `.verification_docs` | Directory outside web roots where encrypted lawyer verification documents are stored |
+| `EVAL_RESULTS_DIR` | `backend/data/eval/results` (`/app/data/eval/results` in the image) | Saved evaluation runs (`*.json` from the eval scripts) shown on the admin evaluation screens. A missing folder shows no runs |
 | `EMBEDDING_MODEL` | `snowflake-arctic-embed2` | Ollama embedding model (1024 dimensions) |
 | `EMBEDDING_API_BASE` | `LLM_API_BASE` | Embedding server URL |
 | `RAG_CHAT_TOP_K` | `3` | Articles the chat reads per question |

@@ -6,6 +6,7 @@ Most tests run in a rolled-back transaction. The concurrency tests need real
 parallel transactions: they commit guest-only rows and remove them at the end.
 """
 
+import asyncio
 import os
 import threading
 import uuid
@@ -313,6 +314,34 @@ def test_refunds_are_idempotent(db) -> None:
     ]
 
 
+def test_a_retry_after_a_refund_is_charged_again(api, db) -> None:
+    """SCRUM-542 review: a failed question is given back; retrying it with the
+    same Idempotency-Key is a new attempt, not a 409."""
+    client, act_as = api
+    user = _client(db)
+    act_as(user)
+    key = str(uuid.uuid4())
+    with patch("app.client.router.ask", _fake_ask(ReplyKind.ANSWER_FAILED)):
+        assert _chat(client, key).json()["credits_remaining"] == 30
+    with patch("app.client.router.ask", _fake_ask(ReplyKind.ANSWERED)):
+        retry = _chat(client, key)
+        assert retry.status_code == 200
+        assert retry.json()["credits_remaining"] == 29
+        assert _chat(client, key).status_code == 409  # answered: now a replay
+    rows = _rows(db, user)
+    assert [(r.reason, r.idempotency_key) for r in rows[1:]] == [
+        ("question", f"question:{key}"),
+        ("refund", f"refund:{key}"),
+        ("question", f"question:{key}#2"),
+    ]
+    # The refund of a later attempt uses its own key, once.
+    subject = Subject.user(user.id)
+    assert refund_credit(db, subject, key) == 30
+    assert refund_credit(db, subject, key) is None
+    db.commit()
+    assert _rows(db, user)[-1].idempotency_key == f"refund:{key}#2"
+
+
 # --- the stream ----------------------------------------------------------------------
 
 
@@ -343,6 +372,88 @@ def test_stream_events_carry_the_remaining_credits(api, db, kind, left) -> None:
     started, reply = [json.loads(line) for line in resp.text.splitlines()]
     assert started["credits_remaining"] == 29  # charged before streaming
     assert reply["credits_remaining"] == left
+
+
+def _open_stream(db, user, key, events):
+    """The stream route called directly (no HTTP), to drive the response by
+    hand: which events reach the client, and when it leaves."""
+    from app.client.router import ask_legal_assistant_stream
+    from app.client.schemas import ChatRequest
+    from app.core.config import get_settings
+    from app.credits.charging import QuestionCharge
+
+    async def ask_stream(db, **kwargs):
+        for event in events:
+            yield event
+
+    charge = QuestionCharge(db, Subject.user(user.id), key)
+    with (
+        patch("services.credits.service.Policy.from_settings", return_value=POLICY),
+        patch("app.client.router.ask_stream", ask_stream),
+        patch("app.client.router.bind_usage", lambda provider, **_: provider),
+    ):
+        return asyncio.run(
+            ask_legal_assistant_stream(
+                ChatRequest(question="ما حقوقي؟"),
+                db=db,
+                current_user=user,
+                settings=get_settings(),
+                provider=None,
+                embedder=None,
+                cache=None,
+                credit=charge,
+            )
+        )
+
+
+STARTED = {"type": "started", "conversation_id": str(uuid.uuid4())}
+CLAIM = {"type": "claim", "claim": {"text": "..."}}
+
+
+@pytest.mark.parametrize(
+    ("sent", "refunded"),
+    [(1, True), (2, False)],  # left after "started" / after the first claim
+    ids=["before_any_claim", "after_a_claim"],
+)
+def test_a_disconnect_after_a_claim_keeps_the_credit(db, sent, refunded) -> None:
+    """SCRUM-542 review: reading the claims then leaving before ``reply`` must
+    not give the credit back; leaving before any claim does."""
+    user = _client(db)
+    resp = _open_stream(db, user, str(uuid.uuid4()), [STARTED, CLAIM, CLAIM])
+
+    async def read_then_leave():
+        body = resp.body_iterator
+        for _ in range(sent):
+            await body.__anext__()
+        await body.aclose()  # the client went away
+
+    with patch("services.credits.service.Policy.from_settings", return_value=POLICY):
+        asyncio.run(read_then_leave())
+    reasons = [r.reason for r in _rows(db, user)]
+    assert reasons == ["monthly_grant", "question"] + (["refund"] if refunded else [])
+
+
+def test_a_client_gone_before_the_body_starts_gets_the_credit_back(db) -> None:
+    """SCRUM-542 review: the charge is taken before the response; if sending
+    fails at once, ``lines()`` never runs and the response gives it back."""
+    user = _client(db)
+    resp = _open_stream(db, user, str(uuid.uuid4()), [STARTED, CLAIM])
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        raise OSError("client gone")
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with patch("services.credits.service.Policy.from_settings", return_value=POLICY):
+        with pytest.raises(Exception):  # noqa: B017 - ClientDisconnect or OSError
+            asyncio.run(resp(scope, receive, send))
+    assert [r.reason for r in _rows(db, user)] == [
+        "monthly_grant",
+        "question",
+        "refund",
+    ]
 
 
 # --- races (real parallel transactions) ----------------------------------------------

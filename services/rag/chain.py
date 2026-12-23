@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from app.db.vector_store import MAX_SEARCH_LIMIT, validate_embedding
+from services.llm.fallback import track_degraded
 from services.llm.models import LLMParameters
 from services.llm.provider import BaseLLMProvider
 from services.llm.structured import FailureKind, generate_structured
@@ -377,13 +378,55 @@ async def answer_question(
                         logger.warning("RAG on_claim callback failed", exc_info=True)
             return AnswerOutcome.success(cached, 0, len(source_ids))
 
+    # SCRUM-487: an answer from the local fallback isn't saved, or it would be
+    # served under the primary model's key once OpenAI is back.
+    with track_degraded() as degraded:
+        outcome = await _answer(
+            text,
+            kept,
+            provider=provider,
+            params=params,
+            repair=repair,
+            max_claims=max_claims,
+            source_chars=source_chars,
+            on_claim=on_claim,
+            allow_clarification=allow_clarification,
+        )
+    if (
+        cache is not None
+        and not degraded.used
+        and outcome.ok
+        and outcome.answer is not None
+        and source_ids
+    ):
+        try:
+            cache.store(text, embedding, source_ids, model, outcome.answer)
+        except Exception:
+            logger.warning("RAG answer cache store failed", exc_info=True)
+    return outcome
+
+
+async def _answer(
+    text,
+    kept,
+    *,
+    provider,
+    params,
+    repair,
+    max_claims,
+    source_chars,
+    on_claim,
+    allow_clarification,
+):
+    """The model's answer: the streaming chain with any speed option, else the
+    evaluated one."""
     if (
         on_claim is not None
         or max_claims is not None
         or source_chars is not None
         or allow_clarification is not None
     ):
-        outcome = await stream_answer(
+        return await stream_answer(
             text,
             kept,
             provider=provider,
@@ -393,13 +436,6 @@ async def answer_question(
             params=params,
             allow_clarification=allow_clarification,
         )
-    else:
-        outcome = await answer_from_sources(
-            text, kept, provider=provider, params=params, repair=repair
-        )
-    if cache is not None and outcome.ok and outcome.answer is not None and source_ids:
-        try:
-            cache.store(text, embedding, source_ids, model, outcome.answer)
-        except Exception:
-            logger.warning("RAG answer cache store failed", exc_info=True)
-    return outcome
+    return await answer_from_sources(
+        text, kept, provider=provider, params=params, repair=repair
+    )

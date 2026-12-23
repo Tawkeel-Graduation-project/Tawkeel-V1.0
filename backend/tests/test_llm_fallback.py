@@ -123,6 +123,16 @@ NEVER = [
 ]
 
 
+def test_trackers_nest_and_all_see_the_fallback(meter, breaker) -> None:
+    provider, _, _ = _pair(breaker, [ProviderUnavailableError("HTTP 503")])
+    with track_degraded() as outer:
+        with track_degraded() as inner:
+            provider.generate(MSGS)
+        with track_degraded() as after:
+            pass
+    assert (outer.used, inner.used, after.used) == (True, True, False)
+
+
 @pytest.mark.parametrize("exc", FALLS_BACK, ids=lambda e: type(e).__name__)
 def test_these_failures_fall_back(meter, breaker, exc) -> None:
     assert should_fall_back(exc)

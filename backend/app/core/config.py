@@ -83,6 +83,9 @@ class Settings(BaseSettings):
     redaction_hmac_key: SecretStr | None = Field(default=None)
     verification_encryption_key: SecretStr | None = Field(default=None)
     verification_storage_dir: str = Field(default=".verification_docs")
+    # A rejected lawyer's images are kept this long so they can replace just
+    # the bad one; then the purge job deletes them (SCRUM-556).
+    verification_rejected_retention_days: int = Field(default=14, ge=1, le=90)
     # Saved evaluation runs shown on the admin screens (SCRUM-438, SCRUM-439).
     eval_results_dir: Path = Field(default=BACKEND_ROOT / "data" / "eval" / "results")
 

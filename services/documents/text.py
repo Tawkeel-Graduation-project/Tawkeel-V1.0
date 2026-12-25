@@ -12,10 +12,18 @@ readable (a broken font gives symbols instead of letters), raises
 ``UnreadableDocumentError``; show the client ``UNREADABLE_MESSAGE_AR`` and let
 them paste the text instead.
 
-Limits against hostile files: at most ``MAX_PDF_PAGES`` pages, a DOCX may not
-unpack to more than ``MAX_DOCX_UNPACKED_BYTES`` (zip bomb), encrypted PDFs are
-refused unless they open with an empty password (many PDFs are "encrypted"
-only to restrict printing), and the text is cut at ``MAX_TEXT_CHARS``.
+Limits against hostile files: at most ``MAX_PDF_PAGES`` pages; a DOCX may
+hold at most ``MAX_DOCX_ENTRIES`` files and may not unpack to more than
+``MAX_DOCX_UNPACKED_BYTES`` (zip bomb), counted on the bytes actually
+decompressed, not the sizes the archive declares; a DOCX part may not contain
+``<!DOCTYPE`` or ``<!ENTITY`` (not allowed in OOXML, used by XML entity bombs);
+encrypted PDFs are refused unless they open with an empty password (many PDFs
+are "encrypted" only to restrict printing), and the text is cut at
+``MAX_TEXT_CHARS``.
+
+Any error from the PDF or DOCX parser (damaged XML, damaged compressed data, a
+PDF object that refers to itself...) becomes ``UnreadableDocumentError``. Only
+the exception's type is logged, never its message or the file's text.
 
 The text is untrusted: pass it to ``prepare_document_for_llm`` before it goes
 anywhere near a model.
@@ -35,6 +43,15 @@ logger = logging.getLogger(__name__)
 
 MAX_PDF_PAGES = 200
 MAX_DOCX_UNPACKED_BYTES = 50 * 1024 * 1024
+MAX_DOCX_ENTRIES = 1000
+_DOCX_CHUNK = 64 * 1024
+# Forbidden in OOXML (ECMA-376); also checked in UTF-16, which XML allows.
+_DTD_MARKERS = tuple(
+    marker.encode(encoding)
+    for marker in ("<!DOCTYPE", "<!doctype", "<!ENTITY", "<!entity")
+    for encoding in ("utf-8", "utf-16-le", "utf-16-be")
+)
+_DTD_OVERLAP = max(len(marker) for marker in _DTD_MARKERS)
 MAX_TEXT_CHARS = 200_000
 # Below this many letters a file is treated as having no text (a scan).
 MIN_LETTERS = 20
@@ -97,7 +114,6 @@ def _check_readable(text: str) -> None:
 
 def _read_pdf(content: bytes) -> tuple[str, int]:
     from pypdf import PdfReader
-    from pypdf.errors import PdfReadError
 
     try:
         reader = PdfReader(io.BytesIO(content))
@@ -116,10 +132,32 @@ def _read_pdf(content: bytes) -> tuple[str, int]:
                 break
     except UnreadableDocumentError:
         raise
-    except (PdfReadError, ValueError, KeyError, TypeError) as exc:
+    except Exception as exc:  # any parser failure: damaged file, loops, limits
         logger.info("PDF could not be parsed: %s", type(exc).__name__)
         raise UnreadableDocumentError("PDF could not be parsed") from exc
     return "\n".join(parts), pages
+
+
+def _check_docx_archive(content: bytes) -> None:
+    """Count the bytes really unpacked and refuse DTDs, before python-docx runs."""
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        entries = archive.infolist()
+        if len(entries) > MAX_DOCX_ENTRIES:
+            raise UnreadableDocumentError("DOCX has too many files")
+        unpacked = 0
+        for info in entries:
+            is_xml = info.filename.lower().endswith((".xml", ".rels"))
+            tail = b""
+            with archive.open(info) as part:
+                while chunk := part.read(_DOCX_CHUNK):
+                    unpacked += len(chunk)
+                    if unpacked > MAX_DOCX_UNPACKED_BYTES:
+                        raise UnreadableDocumentError("DOCX unpacks to too much data")
+                    if is_xml:
+                        window = tail + chunk
+                        if any(marker in window for marker in _DTD_MARKERS):
+                            raise UnreadableDocumentError("DOCX contains a DTD")
+                        tail = window[-_DTD_OVERLAP:]
 
 
 def _read_docx(content: bytes) -> str:
@@ -128,29 +166,24 @@ def _read_docx(content: bytes) -> str:
     from docx.text.paragraph import Paragraph
 
     try:
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            unpacked = sum(info.file_size for info in archive.infolist())
-    except zipfile.BadZipFile as exc:
-        raise UnreadableDocumentError("DOCX could not be opened") from exc
-    if unpacked > MAX_DOCX_UNPACKED_BYTES:
-        raise UnreadableDocumentError("DOCX unpacks to too much data")
-
-    try:
+        _check_docx_archive(content)
         document = Document(io.BytesIO(content))
-    except (KeyError, ValueError, zipfile.BadZipFile) as exc:
+        lines: list[str] = []
+        for block in document.iter_inner_content():
+            if isinstance(block, Paragraph):
+                lines.append(block.text)
+            elif isinstance(block, Table):
+                for row in block.rows:
+                    cells: list[str] = []
+                    for cell in row.cells:
+                        if cell.text not in cells:  # merged cells repeat their text
+                            cells.append(cell.text)
+                    lines.append(" | ".join(cells))
+    except UnreadableDocumentError:
+        raise
+    except Exception as exc:  # any parser failure: bad XML, bad zip data, ...
+        logger.info("DOCX could not be parsed: %s", type(exc).__name__)
         raise UnreadableDocumentError("DOCX could not be parsed") from exc
-
-    lines: list[str] = []
-    for block in document.iter_inner_content():
-        if isinstance(block, Paragraph):
-            lines.append(block.text)
-        elif isinstance(block, Table):
-            for row in block.rows:
-                cells: list[str] = []
-                for cell in row.cells:
-                    if cell.text not in cells:  # merged cells repeat their text
-                        cells.append(cell.text)
-                lines.append(" | ".join(cells))
     return "\n".join(lines)
 
 

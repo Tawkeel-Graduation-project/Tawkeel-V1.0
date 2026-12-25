@@ -4,6 +4,8 @@ Test files are built in memory; no real documents are stored.
 """
 
 import io
+import logging
+import struct
 import zipfile
 
 import pytest
@@ -14,7 +16,13 @@ from services.documents import (
     UnreadableDocumentError,
     extract_text,
 )
-from services.documents.text import MAX_PDF_PAGES, MAX_TEXT_CHARS
+from services.documents.text import (
+    _DOCX_CHUNK,
+    MAX_DOCX_ENTRIES,
+    MAX_DOCX_UNPACKED_BYTES,
+    MAX_PDF_PAGES,
+    MAX_TEXT_CHARS,
+)
 from services.security.documents import DocumentSecurityError
 
 CONTRACT_AR = "عقد إيجار بين الطرف الأول والطرف الثاني لمدة سنة تبدأ من أول الشهر."
@@ -27,14 +35,19 @@ def typed_pdf(lines: list[str]) -> bytes:
         for i, line in enumerate(lines)
     )
     stream = text_ops.encode("latin-1")
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
-    ]
+    return pdf_from_objects(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+        ]
+    )
+
+
+def pdf_from_objects(objects: list[bytes]) -> bytes:
     out = io.BytesIO()
     out.write(b"%PDF-1.4\n")
     offsets = []
@@ -81,6 +94,32 @@ def docx_file() -> bytes:
     out = io.BytesIO()
     document.save(out)
     return out.getvalue()
+
+
+def docx_with_part(name: str, data: bytes) -> bytes:
+    """A real DOCX with one part replaced."""
+    source = zipfile.ZipFile(io.BytesIO(docx_file()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for info in source.infolist():
+            body = data if info.filename == name else source.read(info.filename)
+            archive.writestr(info.filename, body)
+    return out.getvalue()
+
+
+def zip_with_declared_sizes_of_zero(entries: dict[str, bytes]) -> bytes:
+    """A zip whose headers say every file unpacks to 0 bytes."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, body in entries.items():
+            archive.writestr(name, body)
+    data = bytearray(out.getvalue())
+    for signature, offset in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        start = data.find(signature)
+        while start != -1:
+            data[start + offset : start + offset + 4] = struct.pack("<I", 0)
+            start = data.find(signature, start + 4)
+    return bytes(data)
 
 
 def test_scrum_586_typed_pdf() -> None:
@@ -136,6 +175,85 @@ def test_scrum_586_docx_zip_bomb_is_refused() -> None:
         archive.writestr("word/document.xml", b"\0" * (60 * 1024 * 1024))
     with pytest.raises(UnreadableDocumentError, match="too much data"):
         extract_text("bomb.docx", out.getvalue())
+
+
+def test_scrum_586_docx_zip_bomb_with_fake_sizes_is_refused() -> None:
+    """The sizes in the zip headers are not trusted."""
+    bomb = zip_with_declared_sizes_of_zero(
+        {
+            "[Content_Types].xml": b"<Types/>",
+            "word/document.xml": b"\0" * (MAX_DOCX_UNPACKED_BYTES + 1),
+        }
+    )
+    assert all(i.file_size == 0 for i in zipfile.ZipFile(io.BytesIO(bomb)).infolist())
+    with pytest.raises(UnreadableDocumentError):
+        extract_text("bomb.docx", bomb)
+
+
+def test_scrum_586_docx_with_too_many_files_is_refused() -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        for number in range(MAX_DOCX_ENTRIES):
+            archive.writestr(f"word/media/{number}.bin", b"")
+    with pytest.raises(UnreadableDocumentError, match="too many files"):
+        extract_text("many.docx", out.getvalue())
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_scrum_586_docx_with_an_xml_entity_bomb_is_refused(encoding: str) -> None:
+    xml = (
+        '<?xml version="1.0"?><!DOCTYPE w [<!ENTITY a "aaaaaaaaaa">'
+        '<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]><w:document>&b;</w:document>'
+    )
+    with pytest.raises(UnreadableDocumentError, match="DTD"):
+        extract_text(
+            "entities.docx", docx_with_part("word/document.xml", xml.encode(encoding))
+        )
+
+
+def test_scrum_586_dtd_split_across_two_reads_is_found() -> None:
+    xml = b" " * (_DOCX_CHUNK - 4) + b"<!DOCTYPE w>"
+    with pytest.raises(UnreadableDocumentError, match="DTD"):
+        extract_text("split.docx", docx_with_part("word/document.xml", xml))
+
+
+def test_scrum_586_docx_with_broken_xml_is_unreadable_not_a_crash(caplog) -> None:
+    broken = docx_with_part("word/document.xml", b"<w:document><w:body><w:p>")
+    with caplog.at_level(logging.INFO, logger="services.documents.text"):
+        with pytest.raises(UnreadableDocumentError, match="could not be parsed"):
+            extract_text("broken.docx", broken)
+    # Only the exception type is logged, never its message or the file's text.
+    assert [r.getMessage() for r in caplog.records] == [
+        "DOCX could not be parsed: XMLSyntaxError"
+    ]
+
+
+def test_scrum_586_docx_with_damaged_compressed_data_is_unreadable() -> None:
+    content = bytearray(docx_file())
+    archive = zipfile.ZipFile(io.BytesIO(bytes(content)))
+    info = archive.getinfo("word/document.xml")
+    name_len, extra_len = struct.unpack(
+        "<HH", content[info.header_offset + 26 : info.header_offset + 30]
+    )
+    data_start = info.header_offset + 30 + name_len + extra_len
+    for i in range(data_start, data_start + info.compress_size):
+        content[i] = 0xFF
+    with pytest.raises(UnreadableDocumentError):
+        extract_text("damaged.docx", bytes(content))
+
+
+@pytest.mark.parametrize(
+    "pages_object",
+    [
+        b"2 0 R",  # an object that refers to itself (crashed with AttributeError)
+        b"<< /Type /Pages /Kids [2 0 R] /Count 1 >>",  # a page tree that loops
+    ],
+)
+def test_scrum_586_looping_pdf_is_unreadable_not_a_crash(pages_object: bytes) -> None:
+    looping = pdf_from_objects([b"<< /Type /Catalog /Pages 2 0 R >>", pages_object])
+    with pytest.raises(UnreadableDocumentError, match="could not be parsed"):
+        extract_text("loop.pdf", looping)
 
 
 def test_scrum_586_txt() -> None:

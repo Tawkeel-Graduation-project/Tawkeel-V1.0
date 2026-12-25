@@ -9,27 +9,35 @@ container the job runs in. No lock is held while a request runs: that would
 keep a transaction open for a whole streamed answer (about 30 s), so the grace
 margin (at least one minute) covers it instead.
 
-Each batch locks its sessions with ``FOR UPDATE SKIP LOCKED``, deletes them one
-by one through ``delete_guest_session_data`` (conversations, messages and
-redaction mappings go; usage rows are kept unlinked) and commits. Two runs at
-once never take the same session: each skips the rows the other holds.
+Each session has its own transaction: lock it with ``FOR UPDATE SKIP LOCKED``,
+delete it through ``delete_guest_session_data`` (conversations, messages and
+redaction mappings go; usage rows are kept unlinked), commit. So few locks are
+held, briefly, and a deadlock or serialization failure undoes one session only:
+it is logged and left for the next run. Two runs at once never take the same
+session: each skips the rows the other holds.
 
-Only counts and the duration are logged: never tokens, ids or text.
+Only counts, error types and the duration are logged: never tokens, ids or text.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.db.models import Conversation, GuestSession, Message, RedactionPlaceholder
 from services.guest.deletion import delete_guest_session_data
 
 logger = logging.getLogger(__name__)
+
+# serialization_failure, deadlock_detected: PostgreSQL chose to cancel this
+# transaction because of another one; the same work can succeed later.
+RETRYABLE_SQLSTATES = {"40001", "40P01"}
 
 
 @dataclass
@@ -41,7 +49,7 @@ class CleanupResult:
     messages: int = 0
     redaction_mappings: int = 0
     usage_rows_unlinked: int = 0
-    batches: int = 0
+    failed: int = 0  # left for the next run (deadlock or serialization)
     dry_run: bool = False
 
 
@@ -80,6 +88,22 @@ def _preview(db: Session, condition) -> CleanupResult:
     )
 
 
+def _delete_if_due(db: Session, session_id: uuid.UUID, condition) -> dict | None:
+    """Delete one session in its own transaction. None if another run holds it
+    or it is no longer due."""
+    locked = db.scalar(
+        select(GuestSession.id)
+        .where(GuestSession.id == session_id, condition)
+        .with_for_update(skip_locked=True)
+    )
+    if locked is None:
+        db.rollback()
+        return None
+    counts = delete_guest_session_data(session_id, db)
+    db.commit()
+    return counts
+
+
 def cleanup_guest_sessions(
     db: Session,
     *,
@@ -88,9 +112,10 @@ def cleanup_guest_sessions(
     batch_size: int,
     dry_run: bool = False,
 ) -> CleanupResult:
-    """Delete every due guest session, ``batch_size`` per transaction.
+    """Delete every due guest session, one transaction each.
 
-    ``dry_run`` only counts what would be deleted and changes nothing.
+    ``batch_size`` is how many due ids are looked up at a time. ``dry_run`` only
+    counts what would be deleted and changes nothing.
     """
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
@@ -101,29 +126,38 @@ def cleanup_guest_sessions(
         return result
 
     result = CleanupResult()
+    left: set[uuid.UUID] = set()  # still there: not looked up again in this run
     while True:
         session_ids = db.scalars(
             select(GuestSession.id)
-            .where(condition)
+            .where(condition, GuestSession.id.not_in(left))
             .order_by(GuestSession.last_active_at)
             .limit(batch_size)
-            .with_for_update(skip_locked=True)
         ).all()
+        db.rollback()  # end the read before the first delete
         if not session_ids:
-            db.rollback()
-            break
+            return result
         for session_id in session_ids:
-            counts = delete_guest_session_data(session_id, db)
+            try:
+                counts = _delete_if_due(db, session_id, condition)
+            except DBAPIError as exc:
+                db.rollback()
+                if getattr(exc.orig, "sqlstate", None) not in RETRYABLE_SQLSTATES:
+                    raise
+                # Only the error type: the message can hold row values.
+                logger.warning(
+                    "Guest cleanup skipped a session: %s", type(exc.orig).__name__
+                )
+                result.failed += 1
+                counts = None
+            if counts is None:
+                left.add(session_id)
+                continue
             result.sessions += counts["guest_sessions"]
             result.conversations += counts["conversations"]
             result.messages += counts["messages"]
             result.redaction_mappings += counts["redaction_placeholders"]
             result.usage_rows_unlinked += counts["llm_usage_unlinked"]
-        db.commit()
-        result.batches += 1
-        if len(session_ids) < batch_size:
-            break
-    return result
 
 
 def log_summary(result: CleanupResult, duration_seconds: float) -> None:

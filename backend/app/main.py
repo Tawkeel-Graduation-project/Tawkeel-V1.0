@@ -25,6 +25,7 @@ from app.admin.router import router as admin_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.client.router import router as client_router
+from app.core.client_ip import TrustedProxyMiddleware
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.warmup import start_warmup
@@ -100,6 +101,10 @@ async def security_headers_middleware(request: Request, call_next):
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
     return response
+
+
+# Added last, so it runs first: everything after it sees the real client.
+app.add_middleware(TrustedProxyMiddleware, hops=settings.trusted_proxy_hops)
 
 
 @app.exception_handler(BudgetExceededError)

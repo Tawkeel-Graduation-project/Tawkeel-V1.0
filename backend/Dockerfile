@@ -56,7 +56,6 @@ USER app
 
 EXPOSE 8000
 
-# The per-IP limits use the client address uvicorn reports. X-Forwarded-For is
-# only believed from the proxies in FORWARDED_ALLOW_IPS (docs/configuration.md);
-# the quotes keep "*" from being expanded by the shell.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\""]
+# uvicorn's own X-Forwarded-For handling stays off: TRUSTED_PROXY_HOPS decides
+# which entry is believed (app.core.client_ip, docs/configuration.md).
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

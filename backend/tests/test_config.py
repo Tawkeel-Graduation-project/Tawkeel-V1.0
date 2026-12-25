@@ -221,15 +221,15 @@ def test_login_rate_limit_setting_rejects_out_of_bounds_values(
         Settings(_env_file=None)
 
 
-def test_guest_cleanup_grace_must_be_at_least_one_minute(
+def test_guest_cleanup_grace_must_be_at_least_five_minutes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost/test")
     monkeypatch.setenv("JWT_SECRET_KEY", _valid_secret())
-    monkeypatch.setenv("GUEST_CLEANUP_GRACE_MINUTES", "1")
-    assert Settings(_env_file=None).guest_cleanup_grace_minutes == 1
+    monkeypatch.setenv("GUEST_CLEANUP_GRACE_MINUTES", "5")
+    assert Settings(_env_file=None).guest_cleanup_grace_minutes == 5
 
-    monkeypatch.setenv("GUEST_CLEANUP_GRACE_MINUTES", "0")
+    monkeypatch.setenv("GUEST_CLEANUP_GRACE_MINUTES", "4")
     with pytest.raises(ValidationError, match="guest_cleanup_grace_minutes"):
         Settings(_env_file=None)
 

@@ -60,7 +60,7 @@ export const navigation: Record<Role, NavSection[]> = {
     },
     {
       title: "الحساب",
-      items: [{ label: "الملف الشخصي", href: "/client/profile", icon: UserRound }],
+      items: [{ label: "إعدادات الحساب", href: "/client/profile", icon: UserRound }],
     },
   ],
   lawyer: [

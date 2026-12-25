@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validato
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+# backend/ locally, /app in the image: both hold data/eval/results.
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
@@ -84,6 +86,8 @@ class Settings(BaseSettings):
     # A rejected lawyer's images are kept this long so they can replace just
     # the bad one; then the purge job deletes them (SCRUM-556).
     verification_rejected_retention_days: int = Field(default=14, ge=1, le=90)
+    # Saved evaluation runs shown on the admin screens (SCRUM-438, SCRUM-439).
+    eval_results_dir: Path = Field(default=BACKEND_ROOT / "data" / "eval" / "results")
 
     # Spending guard (SCRUM-484). Prices per model in USD per 1M tokens, as
     # JSON: LLM_PRICES='{"gpt-4o-mini": {"input_per_1m_usd": 0.15,

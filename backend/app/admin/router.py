@@ -3,11 +3,13 @@ shown to clients without editing the database; review uploaded verification
 documents in a queue (SCRUM-548)."""
 
 import logging
+import pathlib
 import uuid
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
+from services.eval.results import RUN_ID, EvalRun, EvalRunSummary, get_run, list_runs
 from services.lawyers.profile import (
     ADMIN_LIST_DEFAULT_LIMIT,
     ADMIN_LIST_MAX_LIMIT,
@@ -45,6 +47,7 @@ from app.admin.schemas import (
     VerificationQueueItem,
 )
 from app.auth.dependencies import require_admin
+from app.core.config import get_settings
 from app.db.models import LawyerProfile, User
 from app.db.session import get_db
 from app.lawyer.schemas import VerificationDocuments
@@ -341,3 +344,35 @@ def usage_status(db: Session = Depends(get_db)) -> UsageStatusResponse:
         ],
         user_daily_token_limit=info["user_daily_token_limit"],
     )
+
+
+# --- Evaluation runs (SCRUM-439 history, SCRUM-438 results) ---------------------
+# Read-only: the metrics of the runs the eval scripts saved. Prompts, attack
+# texts and per-case outputs are never returned.
+
+
+def get_eval_results_dir() -> pathlib.Path:
+    return get_settings().eval_results_dir
+
+
+@router.get("/eval/runs", response_model=list[EvalRunSummary])
+def eval_runs(
+    results_dir: pathlib.Path = Depends(get_eval_results_dir),
+) -> list[EvalRun]:
+    """Every saved run, newest first. Empty when nothing has been saved.
+    ``response_model`` keeps only the summary fields."""
+    return list_runs(results_dir)
+
+
+@router.get("/eval/runs/{run_id}", response_model=EvalRun)
+def eval_run(
+    run_id: str = Path(max_length=64, pattern=RUN_ID.pattern),
+    results_dir: pathlib.Path = Depends(get_eval_results_dir),
+) -> EvalRun:
+    """One run with its metrics; 404 if there is no such run."""
+    run = get_run(results_dir, run_id)
+    if run is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail="Evaluation run not found"
+        )
+    return run

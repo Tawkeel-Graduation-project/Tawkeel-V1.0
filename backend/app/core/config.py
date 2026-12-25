@@ -1,6 +1,7 @@
 """Environment-backed application settings."""
 
 import sys
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from ipaddress import ip_address
@@ -16,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.versioning import UNVERSIONED_DEPRECATED_ON
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 # backend/ locally, /app in the image: both hold data/eval/results.
@@ -198,6 +201,12 @@ class Settings(BaseSettings):
     # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
     cors_origins: list[str] = Field(
         default=["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    # The unversioned API paths announce this removal date in the Sunset header
+    # (SCRUM-568). Nothing is switched off automatically on that day.
+    api_unversioned_sunset: date = Field(
+        default=date(2027, 2, 15), ge=UNVERSIONED_DEPRECATED_ON
     )
 
     # Intake agent (SCRUM-336/337). The cap must leave room for the 10 fields.

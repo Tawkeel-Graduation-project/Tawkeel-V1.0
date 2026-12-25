@@ -34,6 +34,7 @@ from services.intake.niches import Niche
 from services.lawyers import profile as lawyer_profile
 from services.requests.states import RequestStatus
 
+from app.core.versioning import without_version
 from app.main import app
 
 FRONTEND_LIB = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib"
@@ -48,7 +49,7 @@ class Call:
 
     source: str  # frontend file (under frontend/src/lib) that makes the call
     method: str
-    path: str  # OpenAPI path template
+    path: str  # path template, without the /v1 prefix
     status: int  # success status the frontend expects
     sends: tuple[str, ...] = ()  # JSON body fields
     query: tuple[str, ...] = ()  # query parameters
@@ -492,7 +493,11 @@ def _call_id(call: Call) -> str:
 
 @cache
 def _spec() -> dict[str, Any]:
-    return app.openapi()
+    """The schema, with each path as the frontend writes it: relative to its base
+    URL, with or without /v1 (test_api_versioning.py: both run the same code)."""
+    spec = app.openapi()
+    paths = {without_version(path): item for path, item in spec["paths"].items()}
+    return {**spec, "paths": paths}
 
 
 def _resolve(schema: dict[str, Any]) -> dict[str, Any]:

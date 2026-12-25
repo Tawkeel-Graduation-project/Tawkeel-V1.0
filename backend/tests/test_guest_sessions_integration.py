@@ -6,6 +6,7 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 import pytest
+from api_routes import MOUNTS, api_operations
 from fastapi.testclient import TestClient
 from services.guest.deletion import delete_guest_session_data
 from services.guest.sessions import hash_value, utc_now
@@ -406,15 +407,11 @@ PUBLIC = {
 def _user_routes() -> list[tuple[str, str]]:
     """Every documented route outside /guest that is not public. Read from the
     OpenAPI schema: included routers are not flattened into ``app.routes``."""
-    app.openapi_schema = None  # rebuild: routes may have been added since
-    routes = []
-    for path, operations in app.openapi()["paths"].items():
-        if path.startswith("/guest/"):
-            continue
-        for method in operations:
-            if (method.upper(), path) not in PUBLIC:
-                routes.append((method.upper(), path))
-    return sorted(routes)
+    return [
+        (method, path)
+        for method, path in api_operations()
+        if not path.startswith("/guest/") and (method, path) not in PUBLIC
+    ]
 
 
 def _concrete(path: str) -> str:
@@ -441,10 +438,13 @@ def test_every_user_route_rejects_a_guest_token(client) -> None:
     assert any(p.startswith("/admin/") for p in paths)
 
     accepted = []
-    for method, path in routes:
-        resp = client.request(method, _concrete(path), json={}, headers=_auth(token))
-        if resp.status_code not in (401, 403):
-            accepted.append((method, path, resp.status_code))
+    for mount in MOUNTS:
+        for method, path in routes:
+            resp = client.request(
+                method, mount + _concrete(path), json={}, headers=_auth(token)
+            )
+            if resp.status_code not in (401, 403):
+                accepted.append((method, mount + path, resp.status_code))
     assert accepted == []
 
 

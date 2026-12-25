@@ -53,6 +53,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
+| `API_UNVERSIONED_SUNSET` | `2027-02-15` | Planned removal date (`YYYY-MM-DD`) of the API paths without `/v1`, announced in their `Sunset` header; not before 2026-12-25. Nothing is switched off automatically. See [api-versioning.md](api-versioning.md) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
 | `POSTGRES_USER` | Required by Compose | PostgreSQL user |
 | `POSTGRES_PASSWORD` | Required by Compose | PostgreSQL password |

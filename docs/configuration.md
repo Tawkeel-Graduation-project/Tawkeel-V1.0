@@ -30,6 +30,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `REDACTION_HMAC_KEY` | Required with redacted `openai` | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Computes HMAC lookup keys for normalized redaction values; required at startup when `LLM_PROVIDER=openai` and `LLM_ALLOW_UNREDACTED=false` |
 | `VERIFICATION_ENCRYPTION_KEY` | Required for ID verification storage | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Encrypts lawyer verification ID cards and selfies at rest |
 | `VERIFICATION_STORAGE_DIR` | `.verification_docs` | Directory outside web roots where encrypted lawyer verification documents are stored |
+| `VERIFICATION_REJECTED_RETENTION_DAYS` | `14` | 1–90. Days a rejected lawyer's images are kept so they can replace only the bad one; then `scripts.purge_verification_documents` deletes them (see `docs/verification.md`) |
 | `EVAL_RESULTS_DIR` | `backend/data/eval/results` (`/app/data/eval/results` in the image) | Saved evaluation runs (`*.json` from the eval scripts) shown on the admin evaluation screens. A missing folder shows no runs |
 | `EMBEDDING_MODEL` | `snowflake-arctic-embed2` | Ollama embedding model (1024 dimensions) |
 | `EMBEDDING_API_BASE` | `LLM_API_BASE` | Embedding server URL |
@@ -42,6 +43,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | `MODEL_WARMUP` | `true` | Load the models and read the chat prompt at startup |
 | `INTAKE_MAX_QUESTIONS` | `15` | Question cap for the intake agent |
 | `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
+| `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
+| `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
 | `POSTGRES_USER` | Required by Compose | PostgreSQL user |

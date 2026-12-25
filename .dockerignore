@@ -2,8 +2,10 @@
 # both backend/ and services/ are available. Send only what the image needs;
 # secrets (.env, .aws), frontend, docs, and tests stay out of the context.
 *
-# The legacy crypto re-seal job only (SCRUM-616); other scripts stay out.
+# Only the jobs the image runs: the verification image purge (SCRUM-556) and
+# the legacy crypto re-seal (SCRUM-616); other scripts stay out.
 !backend/scripts/__init__.py
+!backend/scripts/purge_verification_documents.py
 !backend/scripts/reseal_legacy_crypto.py
 !backend/pyproject.toml
 !backend/uv.lock

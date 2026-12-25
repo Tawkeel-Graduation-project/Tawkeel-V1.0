@@ -55,11 +55,23 @@ class AuditAction(StrEnum):
     LAWYER_VERIFIED = "lawyer.verified"
     LAWYER_UNVERIFIED = "lawyer.unverified"
 
+    # Verification review (SCRUM-548): ids, kinds and reason codes only, never
+    # the image bytes or the rejection note
+    VERIFICATION_SUBMITTED = "verification.submitted"
+    VERIFICATION_APPROVED = "verification.approved"
+    VERIFICATION_REJECTED = "verification.rejected"
+    VERIFICATION_DOC_VIEWED = "verification.doc_viewed"
+    # The purge job deleted a lawyer's images (SCRUM-556): reason and counts
+    VERIFICATION_DOCUMENTS_PURGED = "verification.documents_purged"
+
     # A lawyer changed weekly slots or time off; counts only (SCRUM-378)
     AVAILABILITY_UPDATED = "availability.updated"
 
     # The user deleted their data; row counts only (SCRUM-560)
     USER_DATA_DELETED = "user.data_deleted"
+    # Account settings (SCRUM-565): changed field names only, never values
+    ACCOUNT_UPDATED = "account.updated"
+    ACCOUNT_PASSWORD_CHANGED = "account.password_changed"
 
 
 # Actions that may be logged by the system actor (UUID zero)
@@ -67,6 +79,7 @@ SYSTEM_ACTIONS = frozenset(
     {
         AuditAction.REQUEST_EXPIRED,
         AuditAction.LLM_PII_REDACTED,
+        AuditAction.VERIFICATION_DOCUMENTS_PURGED,
     }
 )
 

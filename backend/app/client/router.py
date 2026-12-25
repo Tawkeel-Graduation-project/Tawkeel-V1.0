@@ -398,7 +398,7 @@ async def ask_legal_assistant_stream(
     try:  # SCRUM-484: before the question is saved
         check_budget(user_id=current_user.id, purpose=CHAT)
     except BudgetExceededError as exc:
-        return _ndjson(_single_event(stream_error_event(exc)))
+        return chat_stream_error(exc)
     events = ask_stream(
         db,
         user_id=current_user.id,
@@ -409,6 +409,13 @@ async def ask_legal_assistant_stream(
         rag=_rag_settings(settings),
         cache=cache,
     )
+    return chat_stream_response(events)
+
+
+def chat_stream_response(events) -> StreamingResponse:
+    """NDJSON response for ``ask_stream`` events; shared with the guest chat
+    (SCRUM-538). A failure after streaming started becomes one ``error``
+    event instead of a cut stream."""
 
     async def lines():
         try:
@@ -419,6 +426,11 @@ async def ask_legal_assistant_stream(
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
 
     return _ndjson(lines())
+
+
+def chat_stream_error(exc: Exception) -> StreamingResponse:
+    """A one-event stream for an error found before streaming (budget)."""
+    return _ndjson(_single_event(stream_error_event(exc)))
 
 
 async def _single_event(event: dict):

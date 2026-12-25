@@ -1,6 +1,8 @@
 """Admin: list lawyers and verify them (SCRUM-350), so a new lawyer can be
-shown to clients without editing the database."""
+shown to clients without editing the database; review uploaded verification
+documents in a queue (SCRUM-548)."""
 
+import logging
 import pathlib
 import uuid
 from datetime import date
@@ -13,8 +15,16 @@ from services.lawyers.profile import (
     ADMIN_LIST_MAX_LIMIT,
     IncompleteProfileError,
     ProfileNotFoundError,
+    SelfReviewError,
     list_profiles,
     set_verified,
+)
+from services.lawyers.verification import (
+    VerificationConflictError,
+    approve,
+    pending_queue,
+    record_doc_view,
+    reject,
 )
 from services.llm.report import ReportRangeError, daily_usage, month_status
 from services.llm.usage import get_meter, micros_to_usd
@@ -22,27 +32,46 @@ from services.security.verification_storage import (
     EncryptedVerificationStore,
     VerificationDocKind,
 )
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.account.router import get_verification_store
 from app.admin.schemas import (
     AdminLawyerResponse,
     BudgetAlertResponse,
     DailyUsageResponse,
+    RejectVerificationRequest,
     UsageDay,
     UsageStatusResponse,
     UsageTotals,
+    VerificationQueueItem,
 )
 from app.auth.dependencies import require_admin
 from app.core.config import get_settings
 from app.db.models import LawyerProfile, User
 from app.db.session import get_db
+from app.lawyer.schemas import VerificationDocuments
 
+logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 def _response(profile: LawyerProfile, user: User) -> AdminLawyerResponse:
     return AdminLawyerResponse.of(
-        profile, user, email=user.email, created_at=user.created_at
+        profile,
+        user,
+        email=user.email,
+        created_at=user.created_at,
+        verification_status=profile.verification_status,
+        submitted_at=profile.submitted_at,
+        decided_at=profile.decided_at,
+        rejection_reason_code=profile.rejection_reason_code,
+    )
+
+
+def _self_review(exc: SelfReviewError) -> HTTPException:
+    return HTTPException(
+        status.HTTP_403_FORBIDDEN, detail={"code": "self_review", "message": str(exc)}
     )
 
 
@@ -58,16 +87,38 @@ def list_lawyers(
     return [_response(profile, user) for profile, user in rows]
 
 
+def _purge_after_commit(
+    store: EncryptedVerificationStore, profile_id: uuid.UUID
+) -> None:
+    """After a decision is committed, the images go (SCRUM-556). On a rollback
+    this never runs, so nothing is lost; if it fails, the purge job retries."""
+    try:
+        store.purge_profile(profile_id)
+    except OSError:
+        logger.exception("Verification images not purged; the purge job will retry")
+
+
 def _set_verified(
-    db: Session, profile_id: uuid.UUID, verified: bool, admin: User
+    db: Session,
+    profile_id: uuid.UUID,
+    verified: bool,
+    admin: User,
+    store: EncryptedVerificationStore,
 ) -> AdminLawyerResponse:
+    was = db.scalar(
+        select(LawyerProfile.verified).where(LawyerProfile.id == profile_id)
+    )
     try:
         profile, user = set_verified(db, profile_id, verified, actor_id=admin.id)
     except ProfileNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except IncompleteProfileError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except SelfReviewError as exc:
+        raise _self_review(exc) from exc
     db.commit()
+    if was is not None and was != verified:  # a no-op never touches uploads
+        _purge_after_commit(store, profile.id)
     return _response(profile, user)
 
 
@@ -76,10 +127,11 @@ def verify_lawyer(
     profile_id: uuid.UUID,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
 ) -> AdminLawyerResponse:
     """Show the lawyer to clients. 409 if full_name, niches or city is missing;
-    already verified: 200, nothing written."""
-    return _set_verified(db, profile_id, True, admin)
+    already verified: 200, nothing written. Images are purged after the commit."""
+    return _set_verified(db, profile_id, True, admin, store)
 
 
 @router.post("/lawyers/{profile_id}/unverify", response_model=AdminLawyerResponse)
@@ -87,20 +139,27 @@ def unverify_lawyer(
     profile_id: uuid.UUID,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
 ) -> AdminLawyerResponse:
     """Hide the lawyer from clients and block new requests. Existing requests
-    and cases are unchanged."""
-    return _set_verified(db, profile_id, False, admin)
+    and cases are unchanged. Any image left is purged after the commit."""
+    return _set_verified(db, profile_id, False, admin, store)
 
 
 @router.get("/lawyers/{profile_id}/verification-docs/{doc_kind}")
 def get_verification_document(
     profile_id: uuid.UUID,
     doc_kind: VerificationDocKind,
-    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
 ) -> Response:
-    """Admin-only decrypted access to verification ID/selfie before decision."""
-    store = EncryptedVerificationStore()
+    """One decrypted image. 404 if the profile or the image doesn't exist.
+    Every view is written to the audit log (``verification.doc_viewed``)."""
+    if db.get(LawyerProfile, profile_id) is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail="Lawyer profile not found"
+        )
     try:
         content = store.load(profile_id, doc_kind)
     except FileNotFoundError as exc:
@@ -108,10 +167,109 @@ def get_verification_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Verification document not found",
         ) from exc
+    record_doc_view(db, admin_id=admin.id, profile_id=profile_id, kind=doc_kind)
+    db.commit()  # logged before a byte is sent
     return Response(
         content=content,
-        media_type="application/octet-stream",
-        headers={"Cache-Control": "no-store"},
+        media_type=_media_type(content),
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": 'attachment; filename="verification-doc"',
+        },
+    )
+
+
+def _media_type(content: bytes) -> str:
+    for prefix, media_type in (
+        (b"\xff\xd8\xff", "image/jpeg"),
+        (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (b"%PDF-", "application/pdf"),
+    ):
+        if content.startswith(prefix):
+            return media_type
+    return "application/octet-stream"
+
+
+# --- verification queue (SCRUM-548) -------------------------------------------
+
+
+@router.get("/verification/queue", response_model=list[VerificationQueueItem])
+def verification_queue(
+    limit: int = Query(default=ADMIN_LIST_DEFAULT_LIMIT, ge=1, le=ADMIN_LIST_MAX_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
+) -> list[VerificationQueueItem]:
+    """Lawyers waiting for review, oldest submission first."""
+    return [
+        VerificationQueueItem(
+            profile_id=profile.id,
+            full_name=user.full_name,
+            email=user.email,
+            bar_card_number=profile.bar_card_number,
+            city=profile.city,
+            niches=profile.niches or [],
+            submitted_at=profile.submitted_at,
+            documents=VerificationDocuments(**store.present(profile.id)),
+        )
+        for profile, user in pending_queue(db, limit=limit, offset=offset)
+    ]
+
+
+def _decide(db: Session, decide) -> AdminLawyerResponse:
+    try:
+        profile, user = decide()
+    except ProfileNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SelfReviewError as exc:
+        raise _self_review(exc) from exc
+    except VerificationConflictError as exc:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail={"code": "not_pending", "status": exc.status},
+        ) from exc
+    except IncompleteProfileError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    db.commit()
+    return _response(profile, user)
+
+
+@router.post(
+    "/lawyers/{profile_id}/verification/approve", response_model=AdminLawyerResponse
+)
+def approve_verification(
+    profile_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+    store: EncryptedVerificationStore = Depends(get_verification_store),
+) -> AdminLawyerResponse:
+    """pending -> approved: the lawyer is verified and shown to clients. The
+    images are purged after the commit."""
+    response = _decide(db, lambda: approve(db, profile_id, admin_id=admin.id))
+    _purge_after_commit(store, profile_id)
+    return response
+
+
+@router.post(
+    "/lawyers/{profile_id}/verification/reject", response_model=AdminLawyerResponse
+)
+def reject_verification(
+    profile_id: uuid.UUID,
+    payload: RejectVerificationRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+) -> AdminLawyerResponse:
+    """pending -> rejected, with a reason (and note) the lawyer sees. They can
+    upload again and resubmit."""
+    return _decide(
+        db,
+        lambda: reject(
+            db,
+            profile_id,
+            admin_id=admin.id,
+            reason_code=payload.reason_code,
+            note=payload.note,
+        ),
     )
 
 

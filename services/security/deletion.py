@@ -41,6 +41,7 @@ from app.db.models import (
 )
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
+from services.lawyers.verification_states import VerificationStatus
 from services.requests.service import decline_request
 from services.requests.states import RequestStatus
 from services.security.verification_storage import EncryptedVerificationStore
@@ -50,8 +51,9 @@ DELETE, ANONYMIZE, KEEP = "delete", "anonymize", "keep"
 POLICY: dict[str, tuple[str, str]] = {
     "users": (
         ANONYMIZE,
-        "tombstone: email deleted-<id>@deleted.invalid, no name, unusable "
-        "password, deleted_at set; keeps consents and audit events valid",
+        "tombstone: email deleted-<id>@deleted.invalid, no name, no phone, "
+        "unusable password, deleted_at set; keeps consents and audit events "
+        "valid (password_changed_at stays: a date, not personal data)",
     ),
     "lawyer_profiles": (
         ANONYMIZE,
@@ -99,6 +101,27 @@ POLICY: dict[str, tuple[str, str]] = {
     "llm_usage": (ANONYMIZE, "user_id set to null; kept for budget accounting"),
     "llm_budget_alerts": (KEEP, "team-level spend, not linked to a user"),
 }
+
+# lawyer_profiles columns emptied on deletion. Every other column must be in
+# PROFILE_KEPT; a test checks the two cover the table (SCRUM-548).
+PROFILE_CLEARED = (
+    "niches",
+    "city",
+    "fee_min",
+    "fee_max",
+    "years_experience",
+    "bio",
+    "verified_at",
+    "verified_by",
+    "bar_card_number",
+    "rating",
+    "submitted_at",
+    "decided_at",
+    "rejection_reason_code",
+    "rejection_note",  # free text from the admin about this lawyer
+)
+# Kept: keys, the row's age, and the flags reset to "not verified" above.
+PROFILE_KEPT = ("id", "user_id", "created_at", "verified", "verification_status")
 
 # Audit actions whose before/after hold free text: scrubbed with their row.
 TEXT_BEARING_ACTIONS = (AuditAction.CASE_NOTES_UPDATED.value,)
@@ -310,20 +333,10 @@ def delete_user_personal_data(
             "availability_blocks",
             delete(AvailabilityBlock).where(AvailabilityBlock.lawyer_id == profile.id),
         )
-        for name in (
-            "niches",
-            "city",
-            "fee_min",
-            "fee_max",
-            "years_experience",
-            "bio",
-            "verified_at",
-            "verified_by",
-            "bar_card_number",
-            "rating",
-        ):
+        for name in PROFILE_CLEARED:
             setattr(profile, name, None)
         profile.verified = False
+        profile.verification_status = VerificationStatus.NOT_SUBMITTED.value
         counts["lawyer_profiles_anonymized"] = 1
 
     # 6. One audit event (counts only), then the tombstone.
@@ -337,6 +350,7 @@ def delete_user_personal_data(
         )
     user.email = f"deleted-{user.id}@deleted.invalid"
     user.full_name = None
+    user.phone = None
     user.password_hash = "!deleted"  # not an Argon2 hash: never verifies
     user.deleted_at = user.deleted_at or now
     counts["users_anonymized"] = 0 if already_deleted else 1

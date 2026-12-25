@@ -47,10 +47,31 @@ def verify_dummy_password(password: str) -> None:
     verify_password(password, DUMMY_ARGON2_HASH)
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def password_stamp(changed_at: datetime | None) -> int | None:
+    """The ``pwc`` claim: when the user's password last changed, in whole
+    microseconds since the epoch, or None if it never changed (SCRUM-565).
+
+    get_current_user refuses a token whose claim isn't the user's current
+    stamp, so a password change ends every older token in every worker. Exact
+    microseconds, not ``iat`` (whole seconds), so a token issued in the same
+    second as the change is still told apart.
+    """
+    if changed_at is None:
+        return None
+    if changed_at.tzinfo is None:
+        changed_at = changed_at.replace(tzinfo=timezone.utc)
+    return (changed_at - _EPOCH) // timedelta(microseconds=1)
+
+
 def create_access_token(
     subject: str,
     expires_delta: timedelta | None = None,
     now: datetime | None = None,
+    *,
+    password_changed_at: datetime | None = None,
 ) -> str:
     """Create a signed JWT access token.
 
@@ -59,6 +80,8 @@ def create_access_token(
         - iat: Issued at (UTC timestamp)
         - exp: Expiration (UTC timestamp)
         - jti: Unique token identifier (UUID4 string)
+        - pwc: ``password_stamp(password_changed_at)``, only once the password
+          has been changed
     """
     settings = get_settings()
     current_time = now if now is not None else datetime.now(timezone.utc)
@@ -75,6 +98,9 @@ def create_access_token(
         "exp": int(expire_time.timestamp()),
         "jti": str(uuid.uuid4()),
     }
+    stamp = password_stamp(password_changed_at)
+    if stamp is not None:
+        payload["pwc"] = stamp
 
     return jwt.encode(
         payload,

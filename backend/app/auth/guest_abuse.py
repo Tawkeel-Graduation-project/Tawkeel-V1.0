@@ -1,22 +1,21 @@
-"""Per-IP and per-device guest rate limiting and signed guest tokens (SCRUM-491)."""
+"""Per-IP and per-device guest rate limiting (SCRUM-491).
+
+The guest credential itself lives in ``services.guest.sessions`` (SCRUM-538):
+an opaque token stored as a hash, replacing the signed guest JWT that shared
+``JWT_SECRET_KEY`` with user tokens.
+"""
 
 from __future__ import annotations
 
 import math
 import time
-import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from functools import lru_cache
 from threading import Lock
-from typing import Any, Callable
+from typing import Callable
 
-import jwt
-from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials
-
-from app.auth.dependencies import bearer_scheme
-from app.core.config import JWT_ALGORITHM, get_settings
+from app.core.config import get_settings
 
 GUEST_RATE_LIMIT_MESSAGE_AR = (
     "لقد أرسلت عدداً كبيراً من الطلبات خلال وقت قصير. حاول مرة أخرى بعد قليل."
@@ -110,73 +109,3 @@ def get_guest_abuse_limiter() -> GuestAbuseLimiter:
         ai_device_limit=s.guest_ai_device_limit,
         window_seconds=s.guest_rate_limit_window_seconds,
     )
-
-
-def issue_guest_token(*, device_id: str, ip: str) -> tuple[str, int]:
-    """Issue a signed short-lived JWT bound to the guest device."""
-    s = get_settings()
-    now = int(time.time())
-    ttl = s.guest_session_ttl_seconds
-    payload = {
-        "sub": f"guest:{uuid.uuid4()}",
-        "role": "guest",
-        "device_id": device_id,
-        "ip": ip,
-        "iat": now,
-        "exp": now + ttl,
-    }
-    token = jwt.encode(
-        payload, s.jwt_secret_key.get_secret_value(), algorithm=JWT_ALGORITHM
-    )
-    return token, ttl
-
-
-def decode_guest_token(token: str) -> dict[str, Any]:
-    """Decode and validate a signed guest JWT."""
-    s = get_settings()
-    payload = jwt.decode(
-        token,
-        s.jwt_secret_key.get_secret_value(),
-        algorithms=[JWT_ALGORITHM],
-        options={"require": ["exp", "sub", "iat"]},
-    )
-    if payload.get("role") != "guest" or not payload.get("device_id"):
-        raise jwt.InvalidTokenError("Not a valid guest token")
-    return payload
-
-
-def enforce_guest_ai_rate_limit(
-    request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    limiter: GuestAbuseLimiter = Depends(get_guest_abuse_limiter),
-) -> dict[str, Any]:
-    """Validate guest token and enforce per-IP and per-device AI rate limits.
-
-    Dependency ready for guest AI endpoints once implemented (SCRUM-489/538).
-    """
-    unauthorized = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate guest credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    if credentials is None or not credentials.credentials:
-        raise unauthorized
-    try:
-        claims = decode_guest_token(credentials.credentials)
-    except jwt.PyJWTError as exc:
-        raise unauthorized from exc
-
-    ip = request.client.host if request.client else "unknown"
-    device_id = str(claims["device_id"])
-    retry_after = limiter.check_ai_call(ip=ip, device_id=device_id)
-    if retry_after is not None:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail={
-                "code": "rate_limited",
-                "message_ar": GUEST_RATE_LIMIT_MESSAGE_AR,
-                "retryable": True,
-            },
-            headers={"Retry-After": str(retry_after)},
-        )
-    return claims

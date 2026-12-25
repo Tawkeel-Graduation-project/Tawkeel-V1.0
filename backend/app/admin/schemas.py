@@ -1,11 +1,19 @@
 """Schemas for admin endpoints."""
 
+import unicodedata
+import uuid
 from datetime import date
+from typing import Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from services.lawyers.verification_states import (
+    REJECTION_NOTE_MAX,
+    RejectionReason,
+    VerificationStatus,
+)
 
 from app.core.timestamps import UTCDateTime
-from app.lawyer.schemas import LawyerProfileResponse
+from app.lawyer.schemas import LawyerProfileResponse, VerificationDocuments
 
 
 class AdminLawyerResponse(LawyerProfileResponse):
@@ -14,6 +22,50 @@ class AdminLawyerResponse(LawyerProfileResponse):
 
     email: str
     created_at: UTCDateTime
+    # The review (SCRUM-548); ``verified`` is still what clients' lists use.
+    verification_status: VerificationStatus
+    submitted_at: UTCDateTime | None
+    decided_at: UTCDateTime | None
+    rejection_reason_code: RejectionReason | None
+
+
+class VerificationQueueItem(BaseModel):
+    """``GET /admin/verification/queue``: one pending lawyer."""
+
+    profile_id: uuid.UUID
+    full_name: str | None
+    email: str
+    bar_card_number: str | None
+    city: str | None
+    niches: list[str]
+    submitted_at: UTCDateTime | None
+    documents: VerificationDocuments
+
+
+class RejectVerificationRequest(BaseModel):
+    """The lawyer sees ``reason_code`` and ``note``; ``other`` needs a note.
+    The note is never written to the audit log."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason_code: RejectionReason
+    note: str | None = Field(default=None, max_length=REJECTION_NOTE_MAX)
+
+    @field_validator("note")
+    @classmethod
+    def _note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if any(unicodedata.category(c) == "Cc" and c not in "\n\t" for c in value):
+            raise ValueError("note contains an invalid character")
+        return value or None
+
+    @model_validator(mode="after")
+    def _other_needs_a_note(self) -> Self:
+        if self.reason_code is RejectionReason.OTHER and not self.note:
+            raise ValueError("reason_code 'other' needs a note")
+        return self
 
 
 # --- LLM usage (SCRUM-484). Money is a decimal string in USD, 6 places. -------

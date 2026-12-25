@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -13,6 +12,7 @@ from typing import Callable
 from fastapi import Depends, HTTPException, status
 
 from app.auth.dependencies import get_current_user
+from app.auth.rate_limit import retry_after_seconds
 from app.core.config import get_settings
 from app.db.models import User
 
@@ -62,9 +62,8 @@ class AIRateLimiter:
                 state.timestamps.popleft()
 
             if len(state.timestamps) >= self.max_requests:
-                return max(
-                    1, math.ceil(state.timestamps[0] + self.window_seconds - now)
-                )
+                deadline = state.timestamps[0] + self.window_seconds
+                return retry_after_seconds(deadline, now, self.window_seconds)
 
             state.timestamps.append(now)
             return None

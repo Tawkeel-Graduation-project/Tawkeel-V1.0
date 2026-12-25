@@ -7,7 +7,6 @@ an opaque token stored as a hash, replacing the signed guest JWT that shared
 
 from __future__ import annotations
 
-import math
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
@@ -15,6 +14,7 @@ from functools import lru_cache
 from threading import Lock
 from typing import Callable
 
+from app.auth.rate_limit import retry_after_seconds
 from app.core.config import get_settings
 
 GUEST_RATE_LIMIT_MESSAGE_AR = (
@@ -66,10 +66,8 @@ class GuestAbuseLimiter:
             state.timestamps.popleft()
 
         if len(state.timestamps) >= limit:
-            retry_after = max(
-                1, math.ceil(state.timestamps[0] + self.window_seconds - now)
-            )
-            return retry_after
+            deadline = state.timestamps[0] + self.window_seconds
+            return retry_after_seconds(deadline, now, self.window_seconds)
 
         state.timestamps.append(now)
         return None

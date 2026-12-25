@@ -5,7 +5,7 @@ Story SCRUM-490. Counter and log-in prompt: SCRUM-543. Tamper tests: SCRUM-682.
 ## Rules
 
 - **What costs a credit:** one legal-chat question (`POST /client/chat` or `/client/chat/stream`) that gets an answer. A saved (cached) answer and "no reliable source" are answers and cost 1. Intake turns are free.
-- **Given back** (a `refund` row, +1) when the question gets no answer: a model, retrieval or budget failure, a timeout, an invalid question, an error while streaming, or the client disconnecting before the reply. A **clarification** question from the assistant is also given back: the client's follow-up is the charged question, so one answered question costs 1.
+- **Given back** (a `refund` row, +1) when the question gets no answer: a model, retrieval or budget failure, a timeout, an invalid question, an error while streaming, or the client disconnecting before any part of the answer was sent (before the first `claim` event, or before the response started). A client that leaves after a `claim` keeps having been charged: it already has part of the answer. A **clarification** question from the assistant is also given back: the client's follow-up is the charged question, so one answered question costs 1.
 - **Accounts (clients):** at the first question of each Cairo calendar month the balance is brought **up to** `CREDITS_ACCOUNT_MONTHLY` (default 30). It resets and does not accumulate. It never lowers a higher balance, such as one after an admin grant.
 - **Guest sessions:** `CREDITS_GUEST_GRANT` (default 3), granted once per guest session. Out of credits → log in.
 - **Admins and lawyers** are unlimited; nothing is written for them. Today neither can reach the chat: `/client/*` is clients only, and lawyers have no AI route (the admin `/llm/*` routes are not charged).
@@ -13,7 +13,7 @@ Story SCRUM-490. Counter and log-in prompt: SCRUM-543. Tamper tests: SCRUM-682.
 
 ## Chat (Noura, SCRUM-543)
 
-Send an `Idempotency-Key: <uuid>` header with every question: a **new** UUID per question, and the **same** one only when resending a request whose response never arrived. Without it the server makes one, and a resent request is charged again.
+Send an `Idempotency-Key: <uuid>` header with every question: a **new** UUID per question, and the **same** one only when resending a request whose response never arrived. Without it the server makes one, and a resent request is charged again. A question that was given back (a failure) can be retried with the same key: the retry is charged as a new attempt (ledger keys `question:<key>`, `question:<key>#2`, …), not refused.
 
 `POST /client/chat` → the reply as before, plus:
 
@@ -38,7 +38,7 @@ Errors (`detail`). The check order is: sign-in, consent, AI rate limit (429), bu
 |---|---|
 | 402 | `{"code": "credits_exhausted", "message_ar": "…", "retryable": false, "login_required": false, "resets_at": "2026-12-31T22:00:00Z"}` for an account (show `resets_at` as the renewal date) |
 | 402 | the same with `"login_required": true, "resets_at": null` for a guest (show the log-in prompt) |
-| 409 | `{"code": "duplicate_request", "message_ar": "…", "retryable": false}`: this `Idempotency-Key` was already charged. Reload the conversation instead of asking again |
+| 409 | `{"code": "duplicate_request", "message_ar": "…", "retryable": false}`: this `Idempotency-Key` was already charged and not given back (answered, or still being answered). Reload the conversation instead of asking again |
 | 422 | `{"code": "invalid_idempotency_key", "message_ar": "…", "retryable": false}`: the header isn't a UUID |
 
 ### `GET /credits` (any role, consent required)

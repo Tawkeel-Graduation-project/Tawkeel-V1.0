@@ -194,6 +194,28 @@ def _locked_account(
     return account
 
 
+def _attempt(db: Session, account: CreditAccount, idempotency_key: str):
+    """The key's open attempt: ``(question key, refund key, charged)``.
+
+    A question given back (a failure) may be retried with the same
+    Idempotency-Key: each retry is a new attempt, ``question:<key>``, then
+    ``question:<key>#2`` ... (refund keys alike). ``charged``: the latest
+    attempt is charged and not given back, so the key is a replay.
+    """
+    n = 1
+    while True:
+        suffix = "" if n == 1 else f"#{n}"
+        question, refund = (
+            f"question:{idempotency_key}{suffix}",
+            (f"refund:{idempotency_key}{suffix}"),
+        )
+        if _find(db, account, question) is None:
+            return question, refund, False
+        if _find(db, account, refund) is None:
+            return question, refund, True
+        n += 1
+
+
 def consume_credit(
     db: Session,
     subject: Subject,
@@ -204,15 +226,15 @@ def consume_credit(
     now: datetime | None = None,
     policy: Policy | None = None,
 ) -> Charge:
-    """Charge one question. A key already charged returns that charge
-    (``replayed=True``) and charges nothing. CreditsExhaustedError at 0.
-    The caller commits right away, in both cases."""
+    """Charge one question. A key already charged (and not given back)
+    returns that charge (``replayed=True``) and charges nothing; a key whose
+    charge was given back is charged again, as a new attempt.
+    CreditsExhaustedError at 0. The caller commits right away, in both cases."""
     now = now or datetime.now(UTC)
     account = _locked_account(db, subject, policy or Policy.from_settings(), now)
-    key = f"question:{idempotency_key}"
-    prior = _find(db, account, key)
-    if prior is not None:
-        return Charge(balance=prior.balance_after, replayed=True)
+    key, _, charged = _attempt(db, account, idempotency_key)
+    if charged:
+        return Charge(balance=_find(db, account, key).balance_after, replayed=True)
     if account.balance < 1:
         raise CreditsExhaustedError(subject, resets_at(subject, now))
     row = _add(
@@ -237,9 +259,9 @@ def refund_credit(
     ref_id: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> int | None:
-    """Give back the question charged with this key: the new balance, or None
-    when there is nothing to give back (never charged, or already refunded).
-    The caller commits right away."""
+    """Give back the question charged with this key (its latest attempt): the
+    new balance, or None when there is nothing to give back (never charged,
+    or already refunded). The caller commits right away."""
     now = now or datetime.now(UTC)
     column, value = _column(subject)
     account = db.scalar(
@@ -248,16 +270,17 @@ def refund_credit(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if account is None or _find(db, account, f"question:{idempotency_key}") is None:
+    if account is None:
         return None
-    if _find(db, account, f"refund:{idempotency_key}") is not None:
+    _, refund, charged = _attempt(db, account, idempotency_key)
+    if not charged:
         return None
     row = _add(
         db,
         account,
         1,
         CreditReason.REFUND,
-        f"refund:{idempotency_key}",
+        refund,
         now,
         ref_type=ref_type,
         ref_id=ref_id,

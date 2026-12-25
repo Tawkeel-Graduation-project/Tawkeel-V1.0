@@ -63,6 +63,8 @@ The local model gets the client's original text: redaction happens inside the Op
 | `POST /client/chat/stream`, `reply` event | whether this answer came from the local model (the one to trust) | as above |
 | `POST /client/intakes/{id}/turns` | top level (the turn, and the case summary when the intake ends) | as above |
 
+Answers from the fallback are never saved in the answer cache (it is keyed by the primary model, so a saved local answer would come back after OpenAI recovers, without `degraded`).
+
 `degraded` is `false` and `notice_ar` `null` for a normal answer (other intake endpoints always return `false`). The notice reads «المساعد يعمل حالياً بنموذج محلي، وقد تكون الإجابات أبطأ من المعتاد.»
 
 ## Evaluating the intake agent

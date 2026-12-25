@@ -37,6 +37,7 @@ from services.rag.chat import (
     stream_error_event,
 )
 from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.rag.presenter import ReplyKind
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
     UNKNOWN_LAWYER,
@@ -420,7 +421,9 @@ async def ask_legal_assistant_stream(
     Credits (SCRUM-542): charged before streaming (402 ``credits_exhausted``
     / 409 ``duplicate_request`` as JSON, never mid-stream); ``started`` and
     ``reply`` carry ``credits_remaining``. No answer (an ``error`` event, a
-    failure reply, a disconnect): the credit is given back.
+    failure reply, a disconnect before any ``claim``, or before the body
+    starts): the credit is given back. A disconnect after a ``claim`` was
+    sent keeps it (the client has part of the answer).
     """
     conversation = _chat_conversation(db, payload, current_user)
     try:  # SCRUM-484: before the question is saved
@@ -440,13 +443,25 @@ async def ask_legal_assistant_stream(
         cache=cache,
     )
 
+    state = {"conversation_id": None, "delivered": False}
+
+    def close() -> None:
+        """Settle what the stream left open (a disconnect): keep the credit once
+        a claim was sent, else give it back. A no-op once settled."""
+        kind = ReplyKind.ANSWERED if state["delivered"] else None
+        credit.settle(kind, state["conversation_id"])
+
     async def lines():
-        conversation_id = None
         try:
             with track_degraded() as degraded:  # SCRUM-487
                 async for event in events:
-                    if event["type"] == "started":
+                    if event["type"] == "claim":
+                        # Set before the yield: once it is handed over, a
+                        # disconnect must not give the credit back.
+                        state["delivered"] = True
+                    elif event["type"] == "started":
                         conversation_id = uuid.UUID(event["conversation_id"])
+                        state["conversation_id"] = conversation_id
                         # Known up front only when OpenAI is being skipped.
                         event = {
                             **event,
@@ -454,7 +469,9 @@ async def ask_legal_assistant_stream(
                             **degraded_fields(primary_skipped(bound)),
                         }
                     elif event["type"] == "reply":
-                        left = credit.settle(event["reply"]["kind"], conversation_id)
+                        left = credit.settle(
+                            event["reply"]["kind"], state["conversation_id"]
+                        )
                         event = {
                             **event,
                             "credits_remaining": left,
@@ -463,24 +480,44 @@ async def ask_legal_assistant_stream(
                     yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:  # the response has started: no HTTP error now
             logger.exception("Chat stream failed (%s)", type(exc).__name__)
-            credit.settle(None, conversation_id)
+            credit.settle(None, state["conversation_id"])
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
-        finally:  # the client went away before the reply: give it back
-            credit.settle(None, conversation_id)
+        finally:  # the client went away before the reply
+            close()
 
-    return _ndjson(lines())
+    # The response settles too: if the client leaves before the body starts,
+    # ``lines()`` never runs, and after a disconnect its ``finally`` may run
+    # later than the response ends.
+    return _ndjson(lines(), on_close=close)
 
 
 async def _single_event(event: dict):
     yield json.dumps(event, ensure_ascii=False) + "\n"
 
 
-def _ndjson(lines) -> StreamingResponse:
-    return StreamingResponse(
-        lines,
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
+class _SettlingStream(StreamingResponse):
+    """A stream that runs ``on_close`` once the response is over, however it
+    ended (finished, failed, or the client left before the body started)."""
+
+    def __init__(self, content, *, on_close, **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_close()
+
+
+def _ndjson(lines, on_close=None) -> StreamingResponse:
+    kwargs = {
+        "media_type": "application/x-ndjson",
+        "headers": {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    }
+    if on_close is None:
+        return StreamingResponse(lines, **kwargs)
+    return _SettlingStream(lines, on_close=on_close, **kwargs)
 
 
 @router.post(

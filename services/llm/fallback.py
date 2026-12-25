@@ -96,16 +96,18 @@ class Degraded:
     used: bool = False
 
 
-_degraded: ContextVar[Degraded | None] = ContextVar("llm_degraded", default=None)
+# Every tracker in effect: blocks nest (the route tracks the request, the RAG
+# chain tracks one answer, to keep fallback answers out of the cache).
+_degraded: ContextVar[tuple[Degraded, ...]] = ContextVar("llm_degraded", default=())
 
 
 @contextmanager
 def track_degraded() -> Iterator[Degraded]:
-    """Model calls in the block mark the returned object when the fallback
-    answers. It is one shared object, so calls in ``asyncio.to_thread`` or in
-    tasks started inside the block mark it too."""
+    """Model calls in the block mark the returned object (and every enclosing
+    tracker's) when the fallback answers. It is one shared object, so calls in
+    ``asyncio.to_thread`` or in tasks started inside the block mark it too."""
     state = Degraded()
-    token = _degraded.set(state)
+    token = _degraded.set((*_degraded.get(), state))
     try:
         yield state
     finally:
@@ -116,8 +118,7 @@ def track_degraded() -> Iterator[Degraded]:
 
 
 def _mark_degraded() -> None:
-    state = _degraded.get()
-    if state is not None:
+    for state in _degraded.get():
         state.used = True
 
 

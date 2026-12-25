@@ -6,7 +6,7 @@ owner is set. messages.conversation_id gets ON DELETE CASCADE so deleting a
 guest session removes its conversations and their messages.
 
 Revision ID: c6f2a8d4e1b7
-Revises: 3f9a1c7e5b42
+Revises: b7d2f5a9c318
 Create Date: 2026-12-17 12:00:00.000000
 
 """
@@ -19,9 +19,9 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c6f2a8d4e1b7"
-# SCRUM-562 (b8e5d1f3a6c9) also revises 3f9a1c7e5b42: whichever merges second
-# moves its down_revision onto the other so there is one head.
-down_revision: Union[str, Sequence[str], None] = "3f9a1c7e5b42"
+# SCRUM-562 (b8e5d1f3a6c9, not merged yet) still revises 3f9a1c7e5b42: whichever
+# merges second moves its down_revision onto the other so there is one head.
+down_revision: Union[str, Sequence[str], None] = "b7d2f5a9c318"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

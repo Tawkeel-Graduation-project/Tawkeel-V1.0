@@ -36,6 +36,7 @@ import {
   type RequestStatus,
 } from "@/lib/requests/status";
 import { RequestStatusBadge, formatRequestDate } from "@/components/requests/request-status-badge";
+import { VerifiedBadge } from "@/components/lawyer/verified-badge";
 
 const STATUS_ALERT_TONES: Record<RequestStatus, "info" | "success" | "danger" | "warning"> = {
   sent: "info",
@@ -385,13 +386,14 @@ function LawyerCard({
       )}
     >
       <span className="flex items-start justify-between gap-2">
-        <span className="flex items-baseline gap-2">
+        <span className="flex flex-wrap items-baseline gap-2">
           <span className="text-xs font-semibold tabular-nums text-muted" aria-label={`الترتيب ${rank}`}>
             {rank}.
           </span>
           <span className="font-semibold text-foreground" dir="auto">
             {lawyer.fullName}
           </span>
+          {lawyer.verified ? <VerifiedBadge className="self-center" /> : null}
         </span>
         {selected ? <CheckCircle2 aria-hidden className="size-5 shrink-0 text-primary" /> : null}
       </span>

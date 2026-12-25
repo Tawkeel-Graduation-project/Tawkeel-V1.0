@@ -290,6 +290,7 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "fee_max",
             "years_experience",
             "bio",
+            "verified",
         ),
     ),
     # Ranked lawyers for an approved intake (SCRUM-611).
@@ -310,6 +311,7 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "lawyers.fee_max",
             "lawyers.years_experience",
             "lawyers.bio",
+            "lawyers.verified",
             "lawyers.availability",
             "lawyers.rating",
             "lawyers.within_budget",

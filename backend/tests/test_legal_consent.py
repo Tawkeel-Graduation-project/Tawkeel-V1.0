@@ -55,6 +55,8 @@ EXEMPT_PREFIXES = (
     "/me/delete-data",
     "/health",
 )
+# Exempt operations on a path whose other methods need consent (SCRUM-565).
+EXEMPT_OPERATIONS = {("GET", "/me/account"), ("POST", "/me/password")}
 
 
 def _user(role: str = "client") -> User:
@@ -225,7 +227,8 @@ def _protected_operations() -> list[tuple[str, str]]:
         if path.startswith(EXEMPT_PREFIXES):
             continue
         for method in methods:
-            ops.append((method.upper(), path))
+            if (method.upper(), path) not in EXEMPT_OPERATIONS:
+                ops.append((method.upper(), path))
     return ops
 
 

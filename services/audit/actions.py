@@ -69,6 +69,9 @@ class AuditAction(StrEnum):
 
     # The user deleted their data; row counts only (SCRUM-560)
     USER_DATA_DELETED = "user.data_deleted"
+    # Account settings (SCRUM-565): changed field names only, never values
+    ACCOUNT_UPDATED = "account.updated"
+    ACCOUNT_PASSWORD_CHANGED = "account.password_changed"
 
 
 # Actions that may be logged by the system actor (UUID zero)

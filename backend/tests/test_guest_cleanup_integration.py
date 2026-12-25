@@ -13,7 +13,11 @@ from datetime import timedelta
 
 import pytest
 from services.guest import cleanup
-from services.guest.cleanup import cleanup_guest_sessions, due_condition
+from services.guest.cleanup import (
+    cleanup_guest_sessions,
+    due_condition,
+    orphan_condition,
+)
 from services.guest.deletion import delete_guest_session_data
 from services.guest.sessions import (
     create_session,
@@ -383,8 +387,10 @@ def test_dry_run_counts_what_is_due(db) -> None:
     active = _guest(db, idle_for=timedelta(minutes=1))
     due = due_condition(IDLE, GRACE)
 
-    mine = cleanup._preview(db, due & (GuestSession.id == idle.id))
-    other = cleanup._preview(db, due & (GuestSession.id == active.id))
+    orphans = orphan_condition(GRACE)
+
+    mine = cleanup._preview(db, due & (GuestSession.id == idle.id), orphans)
+    other = cleanup._preview(db, due & (GuestSession.id == active.id), orphans)
 
     assert (mine.sessions, mine.conversations, mine.messages) == (1, 2, 4)
     assert mine.redaction_mappings == 2
@@ -555,6 +561,108 @@ def test_a_mapping_stored_during_the_delete_does_not_survive(
         ).all()
 
 
+# --- mappings without a conversation -----
+
+
+def _mapping(
+    db: Session, scope_id: uuid.UUID, *, age: timedelta, scope_type="conversation"
+) -> uuid.UUID:
+    """A mapping stored ``age`` ago, in UTC like the app's connections write it."""
+    now_utc = db.scalar(select(func.timezone("UTC", func.now())))
+    row = RedactionPlaceholder(
+        scope_type=scope_type,
+        scope_id=scope_id,
+        entity_type="person",
+        placeholder=f"[شخص_{uuid.uuid4().int % 10**9}]",
+        original_value="sealed",
+        lookup_key=uuid.uuid4().hex * 2,
+        created_at=now_utc - age,
+    )
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def _kept(db: Session, *mapping_ids: uuid.UUID) -> set[uuid.UUID]:
+    return set(
+        db.scalars(
+            select(RedactionPlaceholder.id).where(
+                RedactionPlaceholder.id.in_(mapping_ids)
+            )
+        )
+    )
+
+
+OLD = GRACE + timedelta(seconds=1)
+
+
+def test_a_mapping_stored_after_the_chat_was_deleted_goes_on_a_later_run(db) -> None:
+    guest = _guest(db, idle_for=timedelta(hours=2))
+    conversation_id = db.scalar(
+        select(Conversation.id).where(Conversation.guest_session_id == guest.id)
+    )
+    _run(db)
+    assert not _exists(db, guest.id)
+    late = _mapping(db, conversation_id, age=timedelta(0))
+
+    _run(db)
+    assert _kept(db, late) == {late}  # inside the grace margin
+
+    db.get(RedactionPlaceholder, late).created_at -= OLD
+    db.commit()
+    result = _run(db)
+    assert _kept(db, late) == set()
+    assert result.orphan_mappings >= 1
+
+
+# The job's connection uses the server's zone; created_at is always UTC.
+@pytest.mark.parametrize("zone", ["UTC", "Africa/Cairo", "America/New_York"])
+def test_only_old_mappings_without_a_conversation_are_swept(db, zone: str) -> None:
+    db.execute(text(f"SET LOCAL TIME ZONE '{zone}'"))
+    user = User(
+        email=f"u-{uuid.uuid4().hex[:8]}@example.com",
+        role="client",
+        password_hash=hash_password("Password123!"),
+    )
+    db.add(user)
+    db.flush()
+    owned = Conversation(user_id=user.id, type="qa")
+    db.add(owned)
+    db.commit()
+    active = _guest(db, idle_for=timedelta(minutes=1))
+    guest_chat = db.scalar(
+        select(Conversation.id).where(Conversation.guest_session_id == active.id)
+    )
+    gone = uuid.uuid4()
+    orphan = _mapping(db, gone, age=OLD)
+    kept = {
+        _mapping(db, gone, age=GRACE),  # exactly at the margin
+        _mapping(db, gone, age=timedelta(0)),
+        _mapping(db, owned.id, age=timedelta(days=30)),
+        _mapping(db, guest_chat, age=timedelta(days=1)),
+        # A case's mapping is never this job's, even without a conversation.
+        _mapping(db, uuid.uuid4(), age=timedelta(days=30), scope_type="case"),
+    }
+
+    _run(db)
+
+    assert _kept(db, orphan, *kept) == kept
+
+
+def test_orphans_are_swept_over_several_batches(db) -> None:
+    orphans = [_mapping(db, uuid.uuid4(), age=OLD) for _ in range(5)]
+    result = _run(db, batch_size=2)
+    assert _kept(db, *orphans) == set()
+    assert result.orphan_mappings >= len(orphans)
+
+
+def test_dry_run_counts_orphans_and_keeps_them(db) -> None:
+    before = _run(db, dry_run=True).orphan_mappings
+    orphan = _mapping(db, uuid.uuid4(), age=OLD)
+    assert _run(db, dry_run=True).orphan_mappings == before + 1
+    assert _kept(db, orphan) == {orphan}
+
+
 # --- the command -----
 
 
@@ -573,6 +681,7 @@ def test_command_dry_run_reports_counts_only(job_sessions, caplog) -> None:
     ]
     assert line.startswith("Guest cleanup dry run:")
     assert "sessions=" in line and "messages=" in line and "duration_ms=" in line
+    assert "orphan_mappings=" in line
     assert str(session.id) not in caplog.text
     assert hash_value(session.token) not in caplog.text
     assert session.token not in caplog.text

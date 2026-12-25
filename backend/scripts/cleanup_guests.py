@@ -55,7 +55,8 @@ def _parser() -> argparse.ArgumentParser:
         "--batch-size",
         type=int,
         default=None,
-        help="due sessions looked up at a time (default: GUEST_CLEANUP_BATCH_SIZE)",
+        help="due sessions looked up, and orphan mappings deleted, at a time "
+        "(default: GUEST_CLEANUP_BATCH_SIZE)",
     )
     return parser
 

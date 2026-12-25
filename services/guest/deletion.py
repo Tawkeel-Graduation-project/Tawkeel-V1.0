@@ -8,7 +8,8 @@ session past ``GUEST_SESSION_IDLE_MINUTES`` or ``expires_at``.
 - ``redaction_placeholders`` point at conversations without a foreign key,
   so they are deleted here: once before the session, and once after it for a
   mapping an answer still in progress stored in between (the redaction store
-  commits on its own connection).
+  commits on its own connection). One stored even later is removed by the
+  cleanup job's orphan sweep (``services.guest.cleanup``).
 - ``llm_usage`` rows are kept but unlinked (``guest_session_id`` set to
   NULL), like a deleted user's rows (SCRUM-560 policy: anonymize). They hold
   no text, only token counts and cost, and the monthly team budget is summed

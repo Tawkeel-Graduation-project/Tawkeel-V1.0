@@ -261,6 +261,17 @@ class GuestSession(Base):
     notice_version: Mapped[str | None] = mapped_column(String(64))
     notice_sha256: Mapped[str | None] = mapped_column(String(64))
     notice_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when an account took over this session's chats (SCRUM-544,
+    # services.guest.claim): the token stops working. The row stays until the
+    # cleanup job, so the same user can safely repeat the claim.
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(
+            "users.id",
+            ondelete="SET NULL",
+            name="fk_guest_sessions_claimed_by_user_id",
+        )
+    )
 
 
 class Conversation(Base):

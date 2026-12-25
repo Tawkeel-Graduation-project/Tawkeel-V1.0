@@ -38,6 +38,11 @@ def generate_token() -> str:
     return TOKEN_PREFIX + secrets.token_urlsafe(TOKEN_BYTES)
 
 
+def is_token(value: str) -> bool:
+    """True if ``value`` has the shape of a guest token."""
+    return value.startswith(TOKEN_PREFIX) and len(value) <= MAX_TOKEN_LENGTH
+
+
 def hash_value(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -76,12 +81,15 @@ def find_active_session(
     *,
     idle: timedelta,
 ) -> GuestSession | None:
-    """The session for a bearer token, or None if unknown, expired or idle."""
-    if not raw_token.startswith(TOKEN_PREFIX) or len(raw_token) > MAX_TOKEN_LENGTH:
+    """The session for a bearer token, or None if unknown, expired, idle or
+    already claimed by an account (SCRUM-544)."""
+    if not is_token(raw_token):
         return None
     return db.scalar(
         select(GuestSession).where(
-            GuestSession.token_hash == hash_value(raw_token), is_active(idle)
+            GuestSession.token_hash == hash_value(raw_token),
+            is_active(idle),
+            GuestSession.claimed_at.is_(None),
         )
     )
 

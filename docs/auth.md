@@ -4,7 +4,7 @@ Back to the [README](../README.md).
 
 ## Authentication API
 
-All authentication endpoints use the `/auth` prefix. Argon2 password hashing and synchronous SQLAlchemy work execute in FastAPI's threadpool.
+All authentication endpoints use the `/auth` prefix. Like every API route they are served under `/v1` (`/v1/auth/login`) and, until its removal, at the unversioned path used below; see [api-versioning.md](api-versioning.md). Argon2 password hashing and synchronous SQLAlchemy work execute in FastAPI's threadpool.
 
 ### Register: `POST /auth/register`
 
@@ -141,4 +141,4 @@ The health route is a repository setup check, not a product API contract.
 
 ## Auth task conventions and limitations (`<JIRA-KEY>`)
 
-The auth implementation uses JWT access tokens with PyJWT, Argon2id password hashing, synchronous SQLAlchemy with Psycopg 3, and routes under `/auth/*` without an API version prefix. It uses standard HTTP status codes and the standard `Authorization: Bearer <token>` header. Refresh tokens, email verification, and password reset remain out of scope for `<JIRA-KEY>`.
+The auth implementation uses JWT access tokens with PyJWT, Argon2id password hashing, synchronous SQLAlchemy with Psycopg 3, and routes under `/auth/*` (also under `/v1/auth/*` since SCRUM-568). It uses standard HTTP status codes and the standard `Authorization: Bearer <token>` header. Refresh tokens, email verification, and password reset remain out of scope for `<JIRA-KEY>`.

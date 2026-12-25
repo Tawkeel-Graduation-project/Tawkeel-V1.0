@@ -40,6 +40,7 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-Tawkeel <onboarding@resend.dev>}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      API_UNVERSIONED_SUNSET: ${API_UNVERSIONED_SUNSET:-2027-02-15}
     ports:
       - "8000:8000"
     volumes:

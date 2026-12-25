@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,6 +27,11 @@ from app.auth.router import router as auth_router
 from app.client.router import router as client_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.core.versioning import (
+    V1_PREFIX,
+    UnversionedDeprecationMiddleware,
+    without_version,
+)
 from app.core.warmup import start_warmup
 from app.guest.router import router as guest_router
 from app.lawyer.router import router as lawyer_router
@@ -70,6 +75,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Tawkeel Backend", lifespan=lifespan)
+
+# Added first, so it is the innermost: see the class (SCRUM-568).
+app.add_middleware(
+    UnversionedDeprecationMiddleware, sunset=settings.api_unversioned_sunset
+)
 
 # The frontend runs on another origin (localhost:3000), so the browser needs
 # CORS to call the API. Auth is a Bearer header, never cookies.
@@ -127,9 +137,9 @@ async def sensitive_validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
     """Redact submitted values from client, lawyer, auth, and retrieval errors."""
-    if not request.url.path.startswith(
+    if not without_version(request.url.path).startswith(
         (
-            "/audit/",
+            "/audit",  # GET /audit itself has no trailing slash
             "/auth/",
             "/retrieval/",
             "/client/",
@@ -154,14 +164,15 @@ async def sensitive_validation_exception_handler(
 # GET /me/account, POST /me/password and /health needs the current terms and
 # privacy consents (SCRUM-558).
 CONSENTED = [Depends(require_consent)]
-app.include_router(auth_router, prefix="/auth", tags=["auth"])
-app.include_router(guest_router, prefix="/guest", tags=["guest"])
-app.include_router(legal_router, prefix="/legal", tags=["legal"])
-app.include_router(consents_router, prefix="/me", tags=["legal"])
+api = APIRouter()
+api.include_router(auth_router, prefix="/auth", tags=["auth"])
+api.include_router(guest_router, prefix="/guest", tags=["guest"])
+api.include_router(legal_router, prefix="/legal", tags=["legal"])
+api.include_router(consents_router, prefix="/me", tags=["legal"])
 # No consent needed to delete your data (SCRUM-560).
-app.include_router(account_router, prefix="/me", tags=["account"])
+api.include_router(account_router, prefix="/me", tags=["account"])
 # Account settings (SCRUM-565): PATCH /me/account checks consent itself.
-app.include_router(account_settings_router, prefix="/me", tags=["account"])
+api.include_router(account_settings_router, prefix="/me", tags=["account"])
 for router, prefix in (
     (audit_router, "audit"),
     (retrieval_router, "retrieval"),
@@ -171,9 +182,14 @@ for router, prefix in (
     (llm_router, "llm"),
     (admin_router, "admin"),
 ):
-    app.include_router(
+    api.include_router(
         router, prefix=f"/{prefix}", tags=[prefix], dependencies=CONSENTED
     )
+
+# The same routes twice (SCRUM-568): under /v1, and at the original paths, which
+# are deprecated and left out of the API docs. /health stays unversioned.
+app.include_router(api, prefix=V1_PREFIX)
+app.include_router(api, include_in_schema=False)
 
 
 @app.get("/health")

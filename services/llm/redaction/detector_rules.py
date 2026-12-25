@@ -28,13 +28,15 @@ _PHONE_RE = re.compile(
     r"(?!\d)"
 )
 
-# Matches emails including before sentence-ending punctuation (e.g. "user@example.com.")
-# while rejecting invalid domain labels ("foo@..com", "foo@-bar.com") and
-# preventing partial matches before a trailing alphanumeric domain label (".com.1").
+# Matches standard and punycode-TLD emails (e.g. Egypt's .مصر = xn--wgbh1c),
+# stopping cleanly before sentence punctuation, trailing non-TLD suffixes
+# (.1, .2024), or adjacent symbols (-, +, _, %) so the redactor fails closed.
 _EMAIL_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])"
-    r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
-    r"(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])"
+    r"[A-Za-z0-9._%+-]+@"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+    r"(?:[Xx][Nn]--[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?|(?![Xx][Nn]--)[A-Za-z]{2,})"
+    r"(?![A-Za-z0-9])"
 )
 
 # Egyptian street / building / district address phrases.

@@ -69,13 +69,13 @@ cd backend
 uv run python scripts/eval_redaction.py
 ```
 
-Results for `RuleBasedDetector` (SCRUM-483), on 12 Dec 2026:
+Results for `RuleBasedDetector` (SCRUM-483), re-run on 25 Dec 2026 after fixing sentence-final emails:
 
 | Type | Marked | Caught | Fully hidden |
 |---|---|---|---|
 | `national_id` | 5 | 5 | 5 |
 | `phone` | 11 | 10 | 10 |
-| `email` | 6 | 5 | 5 |
+| `email` | 6 | 6 | 6 |
 | `person` | 24 | 7 | 7 |
 | `address` | 8 | 7 | **0** |
 | `case_number` | 5 | 0 | 0 |
@@ -90,7 +90,7 @@ What the misses show:
 - **Names (7 of 24)** are found only after a title or role word (السيد، المدعي، الشاهد). Names after «أنا» or «اسمي», or with no lead-in word, are missed. That is the gap the NER model in SCRUM-530 is for.
 - **Addresses** are caught but never fully hidden. The detector starts at the street word and stops at the first comma, so the building number and the area stay visible: «١٤ شارع النصر، المعادي، القاهرة» becomes «١٤ [عنوان]، المعادي، القاهرة».
 - **Phone:** the one landline (02…) is missed; the rule looks only for mobile numbers.
-- **Email:** an email followed by a full stop is missed (RT-002), because the pattern rejects the trailing «.».
+- **Email (6 of 6):** all marked emails (including sentence-final addresses ending with «.», such as `RT-002`) are now caught and fully hidden. Punycode TLDs (such as `.مصر` / `xn--wgbh1c`) and trailing non-TLD suffixes (`.1`, `.2024`, `-`, `+`, `_`, `%`) are also covered by unit tests (the 60-text eval set uses only reserved `example.com`/`.org`/`.net` domains).
 - **Case numbers, IBANs and car plates** are not in the detector yet (SCRUM-481).
 
 With 60 texts, these are counts to compare versions, not exact rates. Re-run after any change to the detector.

@@ -242,15 +242,60 @@ def test_rule_based_detector_matches_sentence_final_and_punctuated_emails() -> N
         assert call.restore(outbound_text) == raw
 
 
+def test_rule_based_detector_fails_closed_on_email_suffixes_and_punycode_tlds() -> None:
+    """PR #563 review: trailing .digits/symbols and punycode TLDs (incl. .مصر)."""
+    detector = RuleBasedDetector()
+
+    cases = [
+        (
+            "راسلني على hala@example.com.2024 أو user@example.com.1",
+            ["hala@example.com", "user@example.com"],
+        ),
+        ("a@b.com-ثم اتصل", ["a@b.com"]),
+        ("client@tawkeel.eg+رقم", ["client@tawkeel.eg"]),
+        ("user@example.com_note", ["user@example.com"]),
+        ("user@example.com%20", ["user@example.com"]),
+        ("a@xn--p1ai.xn--p1ai", ["a@xn--p1ai.xn--p1ai"]),
+        ("بريد info@gov.xn--wgbh1c.", ["info@gov.xn--wgbh1c"]),
+        ("INFO@GOV.XN--WGBH1C", ["INFO@GOV.XN--WGBH1C"]),
+        ("user@example.xn--wgbh1c-ثم", ["user@example.xn--wgbh1c"]),
+        ("foo@bar.com.xn--", ["foo@bar.com"]),
+    ]
+    for text, expected in cases:
+        spans = [s for s in detector.detect(text) if s.entity_type is EntityType.EMAIL]
+        assert [s.text for s in spans] == expected, text
+        for span in spans:
+            assert text[span.start : span.end] == span.text
+
+    store = InMemoryPlaceholderStore()
+    flt = build_default_outbound_filter(store=store)
+    raw = "راسلني على hala@example.com.2024 أو a@b.com-ثم اتصل"
+    with redaction_scope("conversation", uuid.uuid4()):
+        call = flt.prepare([LLMMessage(role=MessageRole.USER, content=raw)])
+        outbound_text = call.messages[0].content
+        assert "hala@example.com" not in outbound_text
+        assert "a@b.com" not in outbound_text
+        assert outbound_text == "راسلني على [بريد_1].2024 أو [بريد_2]-ثم اتصل"
+        assert call.restore(outbound_text) == raw
+
+
 def test_rule_based_detector_rejects_malformed_email_domains() -> None:
-    """Malformed domain labels and trailing alphanumeric labels must not match."""
+    """Malformed domain labels and invalid TLDs must not match."""
     detector = RuleBasedDetector()
     for bad in (
         "foo@..com",
         "foo@bar..com",
         "foo@-bar.com",
         "foo@bar-.com",
-        "user@example.com.1",
+        "foo@bar.123",
+        "foo@bar.a1",
+        "foo@bar.com1",
+        "foo@bar.xn--",
+        "foo@bar.xn---",
+        "foo@bar.xn---abc",
+        "foo@bar.XN--",
+        "foo@bar.XN---",
+        "foo@bar.xn--.com",
     ):
         email_spans = [
             s for s in detector.detect(bad) if s.entity_type is EntityType.EMAIL

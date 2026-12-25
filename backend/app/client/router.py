@@ -429,7 +429,7 @@ async def ask_legal_assistant_stream(
     try:  # SCRUM-484: before the question is saved
         check_budget(user_id=current_user.id, purpose=CHAT)
     except BudgetExceededError as exc:
-        return _ndjson(_single_event(stream_error_event(exc)))
+        return chat_stream_error(exc)
     remaining = credit.charge(conversation.id if conversation else None)
     bound = bind_usage(provider, user_id=current_user.id, purpose=CHAT)
     events = ask_stream(
@@ -442,7 +442,22 @@ async def ask_legal_assistant_stream(
         rag=_rag_settings(settings),
         cache=cache,
     )
+    return chat_stream_response(events, bound, credit, remaining)
 
+
+def chat_stream_response(
+    events,
+    provider: BaseLLMProvider,
+    credit: QuestionCharge | None = None,
+    remaining: int | None = None,
+) -> StreamingResponse:
+    """NDJSON response for ``ask_stream`` events; shared with the guest chat
+    (SCRUM-538). A failure after streaming started becomes one ``error``
+    event instead of a cut stream. ``credit`` is the question's charge with
+    its ``remaining`` balance; without one (guests, for now) nothing is
+    settled and ``credits_remaining`` is null."""
+    if credit is None:
+        credit = QuestionCharge(None, None, "")  # unlimited: settles nothing
     state = {"conversation_id": None, "delivered": False}
 
     def close() -> None:
@@ -466,7 +481,7 @@ async def ask_legal_assistant_stream(
                         event = {
                             **event,
                             "credits_remaining": remaining,
-                            **degraded_fields(primary_skipped(bound)),
+                            **degraded_fields(primary_skipped(provider)),
                         }
                     elif event["type"] == "reply":
                         left = credit.settle(
@@ -489,6 +504,11 @@ async def ask_legal_assistant_stream(
     # ``lines()`` never runs, and after a disconnect its ``finally`` may run
     # later than the response ends.
     return _ndjson(lines(), on_close=close)
+
+
+def chat_stream_error(exc: Exception) -> StreamingResponse:
+    """A one-event stream for an error found before streaming (budget)."""
+    return _ndjson(_single_event(stream_error_event(exc)))
 
 
 async def _single_event(event: dict):

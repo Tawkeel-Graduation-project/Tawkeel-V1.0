@@ -212,11 +212,55 @@ class Case(Base):
     )
 
 
-class Conversation(Base):
-    __tablename__ = "conversations"
+class GuestSession(Base):
+    """An anonymous guest using the legal assistant (SCRUM-538).
+
+    Only the SHA-256 of the bearer token is stored, and no IP address.
+    ``device_hash`` is the SHA-256 of the browser's device id, kept for the
+    per-device AI rate limit. SCRUM-541 deletes idle and expired sessions with
+    ``services.guest.deletion.delete_guest_session_data``.
+    """
+
+    __tablename__ = "guest_sessions"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    device_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_active_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # The guest notice accepted in this session (services.legal.registry).
+    notice_version: Mapped[str | None] = mapped_column(String(64))
+    notice_sha256: Mapped[str | None] = mapped_column(String(64))
+    notice_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        # Exactly one owner: a user, or a guest session (SCRUM-538). Moving a
+        # guest's chat to a new account (SCRUM-544) sets user_id and clears
+        # guest_session_id in one UPDATE.
+        CheckConstraint(
+            "(user_id IS NULL) <> (guest_session_id IS NULL)",
+            name="ck_conversations_one_owner",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    guest_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(
+            "guest_sessions.id",
+            ondelete="CASCADE",
+            name="fk_conversations_guest_session_id",
+        ),
+        index=True,
+    )
     type: Mapped[str]  # qa | intake | case_research
     # use_alter: requests -> conversations -> cases -> requests is a circle
     case_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -229,7 +273,11 @@ class Message(Base):
     __tablename__ = "messages"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"))
+    # CASCADE: deleting a guest session removes its conversations, and with
+    # them their messages (SCRUM-538). User deletion deletes messages first.
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE")
+    )
     sender: Mapped[str]  # user | assistant
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list | None] = mapped_column(JSONB)

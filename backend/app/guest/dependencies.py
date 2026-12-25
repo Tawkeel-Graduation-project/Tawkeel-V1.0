@@ -36,13 +36,22 @@ GUEST_SESSION_INVALID = {
 NOTICE_REQUIRED = "notice_required"
 
 
+def guest_session_invalid() -> HTTPException:
+    """The one 401 for any guest token that can't be used."""
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=GUEST_SESSION_INVALID,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 def get_guest_session(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> GuestSession:
     """The caller's active guest session, or one 401 for a missing, unknown,
-    tampered, expired or idle token (the answer never says which)."""
+    tampered, expired, idle or claimed token (the answer never says which)."""
     session = None
     if credentials is not None and credentials.credentials:
         session = find_active_session(
@@ -51,11 +60,7 @@ def get_guest_session(
             idle=timedelta(minutes=settings.guest_session_idle_minutes),
         )
     if session is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=GUEST_SESSION_INVALID,
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise guest_session_invalid()
     touch(db, session)
     return session
 

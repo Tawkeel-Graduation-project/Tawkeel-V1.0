@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from services.guest.cleanup import cleanup_guest_sessions
+from services.guest.deletion import delete_guest_session_data
 from services.guest.sessions import create_session, hash_value
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -334,9 +335,9 @@ def committed(engine):
     yield factory, make
     with factory() as db:
         for session_id in made:
-            db.execute(
-                GuestSession.__table__.delete().where(GuestSession.id == session_id)
-            )
+            # Not a plain DELETE: redaction mappings have no foreign key, so
+            # they would stay behind and break tests that read the whole table.
+            delete_guest_session_data(session_id, db)
         db.commit()
 
 

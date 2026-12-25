@@ -37,6 +37,8 @@ services:
       LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS: ${LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS:-10000}
     ports:
       - "8000:8000"
+    volumes:
+      - verification_docs:/app/.verification_docs
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -55,3 +57,4 @@ services:
 
 volumes:
   postgres_data:
+  verification_docs:

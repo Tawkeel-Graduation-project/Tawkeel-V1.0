@@ -27,6 +27,7 @@ WORKDIR /app
 
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --create-home app \
+    && install -d -o app -g app -m 0700 /app/.verification_docs \
     && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.12
 
 COPY --from=builder --chown=app:app /app/.venv /app/.venv

@@ -7,6 +7,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | Variable | Default | Description |
 |---|---|---|
 | `DATABASE_URL` | Required | PostgreSQL URL used by the app and migration/seed scripts |
+| `DEMO_PASSWORD` | Only for the demo scripts | Password of the demo accounts, read by `scripts.seed --demo` and `scripts.reset_demo` from the shell; the backend doesn't use it. Never commit it |
 | `JWT_SECRET_KEY` | Required | At least 32 characters, at least 8 distinct characters, no edge whitespace, and not a `replace_with...` placeholder |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Token lifetime from 1 to 1440 minutes |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `14` | A refresh token expires after this many days; each refresh starts it again (1 to 90) |

@@ -188,6 +188,15 @@ def test_start_session_runs_turnstile_and_rate_limits(client, db) -> None:
     assert "Retry-After" in limited.headers
 
 
+def test_start_session_rejects_unknown_fields(client) -> None:
+    resp = client.post(
+        "/guest/session", json={"device_id": "device-12345678", "role": "admin"}
+    )
+    assert resp.status_code == 422
+    [error] = resp.json()["detail"]
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ["body", "role"])
+
+
 def test_each_session_gets_a_different_token(client) -> None:
     device = "device-same-browser"
     assert _start(client, device) != _start(client, device)

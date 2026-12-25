@@ -51,6 +51,8 @@ router = APIRouter()
 
 
 class GuestSessionStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     device_id: str = Field(min_length=8, max_length=128)
     captcha_token: str | None = Field(default=None, max_length=4096)
 

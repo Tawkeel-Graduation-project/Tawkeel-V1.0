@@ -16,16 +16,24 @@ from alembic.operations import Operations
 from fastapi.testclient import TestClient
 from services.accounts.service import set_password
 from services.security.deletion import delete_user_personal_data
-from sqlalchemy import create_engine, delete, inspect, select
+from sqlalchemy import create_engine, delete, inspect, select, text
 from sqlalchemy.orm import Session
 
 from app.auth import refresh_tokens
 from app.auth.ai_rate_limit import AIRateLimiter
 from app.auth.email_tokens import RESET_PASSWORD, hash_token, issue_token, utc_now
 from app.auth.rate_limit import InMemoryRateLimiter, get_login_rate_limiter
-from app.auth.refresh_tokens import get_refresh_rate_limiter
+from app.auth.refresh_tokens import (
+    get_refresh_failure_limiter,
+    get_refresh_family_limiter,
+)
 from app.auth.schemas import UserLogin
-from app.auth.security import create_access_token, decode_access_token, hash_password
+from app.auth.security import (
+    clear_revoked_tokens,
+    create_access_token,
+    decode_access_token,
+    hash_password,
+)
 from app.auth.service import authenticate_user
 from app.core.config import get_settings
 from app.db.models import AuditEvent, RefreshToken, User
@@ -43,6 +51,7 @@ if not os.environ.get("TEST_DATABASE_URL"):
 PASSWORD = "OldPassword123!"
 NEW_PASSWORD = "NewPassword456!"
 REUSED = "auth.refresh_token_reused"
+GRACE_USED = "auth.refresh_grace_used"
 MIGRATION = next(
     (Path(__file__).parents[1] / "alembic" / "versions").glob("e7c4a9d2b516_*.py")
 )
@@ -138,11 +147,13 @@ def _age(db, raw: str, column: str, **by) -> None:
     db.commit()
 
 
-def _reuse_events(session: Session, user: User) -> list[AuditEvent]:
+def _reuse_events(
+    session: Session, user: User, action: str = REUSED
+) -> list[AuditEvent]:
     return list(
         session.scalars(
             select(AuditEvent).where(
-                AuditEvent.actor_id == user.id, AuditEvent.action == REUSED
+                AuditEvent.actor_id == user.id, AuditEvent.action == action
             )
         )
     )
@@ -266,6 +277,23 @@ def test_reuse_after_the_grace_window_revokes_the_family_once(client, db, user) 
     _rotated(client, other_device)
 
 
+def test_reuse_ends_the_access_tokens_of_that_session_only(client, db, user) -> None:
+    other_device = _login(client, user)
+    first = _login(client, user)
+    second = _refresh(client, first["refresh_token"]).json()
+    _age(db, first["refresh_token"], "used_at", seconds=31)
+    for tokens in (first, second):
+        assert client.get("/auth/me", headers=_auth(tokens)).status_code == 200
+
+    _assert_refused(_refresh(client, first["refresh_token"]))
+
+    for tokens in (first, second):
+        resp = client.get("/auth/me", headers=_auth(tokens))
+        assert resp.status_code == 401
+        assert resp.json()["detail"] == "Could not validate credentials"
+    assert client.get("/auth/me", headers=_auth(other_device)).status_code == 200
+
+
 def test_reuse_within_the_grace_window_keeps_the_family(client, db, user) -> None:
     first = _login(client, user)["refresh_token"]
     second = _rotated(client, first)
@@ -274,6 +302,10 @@ def test_reuse_within_the_grace_window_keeps_the_family(client, db, user) -> Non
     _assert_refused(_refresh(client, first))  # still no token for the caller
 
     assert _reuse_events(db, user) == []
+    [event] = _reuse_events(db, user, GRACE_USED)
+    assert event.before is None
+    row = _row(db, first)
+    assert event.after == {"family_id": str(row.family_id), "token_id": str(row.id)}
     assert _row(db, second).revoked_at is None
     _rotated(client, second)
 
@@ -287,6 +319,7 @@ def test_reuse_within_the_window_is_strict_once_the_replacement_was_used(
     _assert_refused(_refresh(client, first))
 
     assert len(_reuse_events(db, user)) == 1
+    assert _reuse_events(db, user, GRACE_USED) == []
     _assert_refused(_refresh(client, third))
 
 
@@ -362,6 +395,49 @@ def test_logout_revokes_only_the_current_family(client, db, user) -> None:
     _rotated(client, phone["refresh_token"])
 
 
+def test_logout_ends_every_access_token_of_the_session_in_every_worker(
+    client, db, user
+) -> None:
+    laptop, phone = _login(client, user), _login(client, user)
+    latest = _refresh(client, laptop["refresh_token"]).json()
+
+    assert client.post("/auth/logout", headers=_auth(latest)).status_code == 204
+    clear_revoked_tokens()  # another worker, or a restart: no in-memory list
+
+    for tokens in (laptop, latest):
+        assert client.get("/auth/me", headers=_auth(tokens)).status_code == 401
+    assert client.get("/auth/me", headers=_auth(phone)).status_code == 200
+
+
+def test_a_login_does_not_forget_a_revoked_family_too_early(client, db, user) -> None:
+    """The family's rows are what makes its access tokens invalid."""
+    tokens = _login(client, user)
+    client.post("/auth/logout", headers=_auth(tokens))
+    clear_revoked_tokens()
+    _age(db, tokens["refresh_token"], "expires_at", days=14, minutes=5)  # expired
+
+    _login(client, user)
+
+    assert client.get("/auth/me", headers=_auth(tokens)).status_code == 401
+    _age(db, tokens["refresh_token"], "expires_at", minutes=26)  # 30 since expiry
+    _login(client, user)
+    assert _row(db, tokens["refresh_token"]) is None
+
+
+def test_the_revoked_family_lookup_uses_its_index(db) -> None:
+    db.execute(text("SET LOCAL enable_seqscan = off"))
+    plan = "\n".join(
+        db.scalars(
+            text(
+                "EXPLAIN SELECT id FROM refresh_tokens"
+                " WHERE family_id = :family AND revoked_at IS NOT NULL LIMIT 1"
+            ),
+            {"family": uuid.uuid4()},
+        )
+    )
+    assert "ix_refresh_tokens_revoked_family_id" in plan
+
+
 def test_logout_with_an_access_token_from_before_refresh_tokens(client, user) -> None:
     legacy = {"access_token": create_access_token(str(user.id))}
     session = _login(client, user)
@@ -424,20 +500,78 @@ def test_a_deleted_user_cannot_refresh_even_with_a_stored_token(
 # --- rate limit ----------------------------------------------------------------------
 
 
-def test_refresh_is_rate_limited_per_ip(client, user) -> None:
-    limiter = AIRateLimiter(max_requests=2, window_seconds=60)
-    app.dependency_overrides[get_refresh_rate_limiter] = lambda: limiter
-    try:
+@pytest.fixture
+def limits(client):
+    """Small limits: 2 refused refreshes per IP, 3 successful ones per family."""
+    clock = [1000.0]
+    failures, family = (
+        AIRateLimiter(max_requests=n, window_seconds=900, clock=lambda: clock[0])
+        for n in (2, 3)
+    )
+    app.dependency_overrides[get_refresh_failure_limiter] = lambda: failures
+    app.dependency_overrides[get_refresh_family_limiter] = lambda: family
+    yield clock
+    for dependency in (get_refresh_failure_limiter, get_refresh_family_limiter):
+        app.dependency_overrides.pop(dependency, None)
+
+
+def _assert_limited(resp) -> None:
+    assert resp.status_code == 429
+    assert resp.json()["detail"]["code"] == "rate_limited"
+    assert 1 <= int(resp.headers["retry-after"]) <= 900
+    assert resp.headers["cache-control"] == "no-store"
+
+
+def test_only_refused_refreshes_count_against_the_ip(client, db, user, limits) -> None:
+    # Many users behind one address: far more successes than either limit.
+    for _ in range(4):
         raw = _login(client, user)["refresh_token"]
+        for _ in range(2):
+            raw = _rotated(client, raw)
+    for _ in range(2):
         _assert_refused(_refresh(client, "unknown"))
-        latest = _rotated(client, raw)
-        blocked = _refresh(client, latest)
-    finally:
-        app.dependency_overrides.pop(get_refresh_rate_limiter)
-    assert blocked.status_code == 429
-    assert blocked.json()["detail"]["code"] == "rate_limited"
-    assert int(blocked.headers["retry-after"]) >= 1
-    _rotated(client, latest)  # the blocked request did not use the token
+
+    _assert_limited(_refresh(client, "unknown"))
+    _assert_limited(_refresh(client, raw))
+    assert _row(db, raw).used_at is None  # not used up
+    limits[0] += 900
+    _rotated(client, raw)
+
+
+def test_successful_refreshes_are_limited_per_family(client, db, user, limits) -> None:
+    busy = _login(client, user)["refresh_token"]
+    other = _login(client, user)["refresh_token"]
+    for _ in range(3):
+        busy = _rotated(client, busy)
+
+    for _ in range(3):  # a 429 is not a failure: the IP limit (2) stays clear
+        _assert_limited(_refresh(client, busy))
+
+    row = _row(db, busy)
+    assert row.used_at is None and row.revoked_at is None
+    _rotated(client, other)  # same IP and user, another session
+    limits[0] += 900
+    _rotated(client, busy)
+
+
+def test_reuse_is_still_detected_when_the_family_is_limited(
+    client, db, user, limits
+) -> None:
+    first = _login(client, user)["refresh_token"]
+    latest = first
+    for _ in range(3):
+        latest = _rotated(client, latest)
+
+    _assert_refused(_refresh(client, first))
+
+    assert len(_reuse_events(db, user)) == 1
+    assert _row(db, latest).revoked_at is not None
+
+
+def test_default_limits() -> None:
+    failures, family = get_refresh_failure_limiter(), get_refresh_family_limiter()
+    assert (failures.max_requests, failures.window_seconds) == (60, 900)
+    assert (family.max_requests, family.window_seconds) == (10, 900)
 
 
 # --- concurrency (real transactions, committed and cleaned up) -----------------------

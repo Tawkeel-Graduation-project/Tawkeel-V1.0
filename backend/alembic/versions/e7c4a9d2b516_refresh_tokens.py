@@ -56,9 +56,17 @@ def upgrade() -> None:
     )
     op.create_index("ix_refresh_tokens_user_id", "refresh_tokens", ["user_id"])
     op.create_index("ix_refresh_tokens_family_id", "refresh_tokens", ["family_id"])
+    # Read by get_current_user on every request.
+    op.create_index(
+        "ix_refresh_tokens_revoked_family_id",
+        "refresh_tokens",
+        ["family_id"],
+        postgresql_where=sa.text("revoked_at IS NOT NULL"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_refresh_tokens_revoked_family_id", table_name="refresh_tokens")
     op.drop_index("ix_refresh_tokens_family_id", table_name="refresh_tokens")
     op.drop_index("ix_refresh_tokens_user_id", table_name="refresh_tokens")
     op.drop_table("refresh_tokens")

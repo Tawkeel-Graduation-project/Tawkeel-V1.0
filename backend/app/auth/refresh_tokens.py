@@ -8,7 +8,8 @@ for the response and never logged.
 - A used token presented again means two parties hold it: the whole family is
   revoked. The exception is a short grace period while the replacement is still
   unused (two tabs refreshing at once, or a lost response): the caller still
-  gets nothing, but the family survives.
+  gets nothing, but the family survives. An audit event records it, because a
+  thief who refreshed first looks the same (docs/auth.md).
 - Each token expires after REFRESH_TOKEN_EXPIRE_DAYS, and never later than
   REFRESH_TOKEN_MAX_FAMILY_DAYS after the login.
 
@@ -49,12 +50,33 @@ class IssuedRefreshToken:
     expires_in: int  # seconds
 
 
+class RefreshRateLimitedError(Exception):
+    """The family refreshed too often; its token was not used up."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("refresh rate limit reached")
+        self.retry_after = retry_after
+
+
+# Two sliding windows for /auth/refresh, in memory and per process. Successful
+# refreshes never count against the IP, so users behind one proxy or NAT don't
+# share a budget.
 @lru_cache(maxsize=1)
-def get_refresh_rate_limiter() -> AIRateLimiter:
-    """Per-IP sliding window for /auth/refresh, in memory and per process."""
+def get_refresh_failure_limiter() -> AIRateLimiter:
+    """Refused refreshes per client IP."""
     settings = get_settings()
     return AIRateLimiter(
-        max_requests=settings.refresh_rate_limit_per_ip,
+        max_requests=settings.refresh_rate_limit_ip_max_failures,
+        window_seconds=settings.refresh_rate_limit_window_seconds,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_refresh_family_limiter() -> AIRateLimiter:
+    """Successful refreshes per token family."""
+    settings = get_settings()
+    return AIRateLimiter(
+        max_requests=settings.refresh_rate_limit_per_family,
         window_seconds=settings.refresh_rate_limit_window_seconds,
     )
 
@@ -111,7 +133,9 @@ def start_family(
 
     ``user`` was authenticated without a lock. Returns None if the account was
     deleted or its password changed since then: the caller must refuse the
-    login. Also deletes the user's expired tokens, which keeps the table small.
+    login. Also deletes the user's expired tokens, which keeps the table small,
+    but only once the access tokens issued with them have expired too:
+    ``get_current_user`` reads these rows to see that a family was revoked.
     """
     authenticated_stamp = password_stamp(user.password_changed_at)
     locked = lock_user(db, user.id)
@@ -120,9 +144,11 @@ def start_family(
     ):
         return None
     current = now or utc_now()
+    access_lifetime = timedelta(minutes=settings.access_token_expire_minutes)
     db.execute(
         delete(RefreshToken).where(
-            RefreshToken.user_id == locked.id, RefreshToken.expires_at <= current
+            RefreshToken.user_id == locked.id,
+            RefreshToken.expires_at <= current - access_lifetime,
         )
     )
     _token, issued = _add_token(
@@ -137,21 +163,36 @@ def start_family(
 
 
 def rotate(
-    db: Session, raw_token: str, settings: Settings, *, now: datetime | None = None
+    db: Session,
+    raw_token: str,
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+    family_limiter: AIRateLimiter | None = None,
 ) -> IssuedRefreshToken | None:
     """Exchange a refresh token for its replacement, and commit.
 
     Returns None for an unknown, expired, used or revoked token and for a
     deleted user; callers give all of these the same answer. Revoking a family
     after reuse is committed here, so the caller's 401 can't roll it back.
+    Raises RefreshRateLimitedError, without using the token up, when
+    ``family_limiter`` refuses a refresh that would otherwise succeed.
     """
-    issued = _rotate(db, raw_token, settings, now)
+    try:
+        issued = _rotate(db, raw_token, settings, now, family_limiter)
+    except RefreshRateLimitedError:
+        db.rollback()  # nothing changed: release the locks
+        raise
     db.commit()  # also releases the locks when nothing changed
     return issued
 
 
 def _rotate(
-    db: Session, raw_token: str, settings: Settings, now: datetime | None
+    db: Session,
+    raw_token: str,
+    settings: Settings,
+    now: datetime | None,
+    family_limiter: AIRateLimiter | None,
 ) -> IssuedRefreshToken | None:
     if not raw_token or len(raw_token) > MAX_TOKEN_LENGTH:
         return None
@@ -182,15 +223,22 @@ def _rotate(
     ):
         return None
     if token.used_at is not None:
-        if not _within_grace(db, token, settings, current):
+        if _within_grace(db, token, settings, current):
+            action = AuditAction.AUTH_REFRESH_GRACE_USED
+        else:
+            action = AuditAction.AUTH_REFRESH_TOKEN_REUSED
             revoke_family(db, user.id, token.family_id, now=current)
-            log_event(
-                db,
-                actor_id=user.id,
-                action=AuditAction.AUTH_REFRESH_TOKEN_REUSED,
-                after={"family_id": str(token.family_id), "token_id": str(token.id)},
-            )
+        log_event(
+            db,
+            actor_id=user.id,
+            action=action,
+            after={"family_id": str(token.family_id), "token_id": str(token.id)},
+        )
         return None
+    if family_limiter is not None:
+        retry_after = family_limiter.check(f"refresh-family:{token.family_id}")
+        if retry_after is not None:
+            raise RefreshRateLimitedError(retry_after)
 
     replacement, issued = _add_token(
         db,

@@ -12,7 +12,9 @@ Settings are loaded from environment variables or the root `.env` file:
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `14` | A refresh token expires after this many days; each refresh starts it again (1 to 90) |
 | `REFRESH_TOKEN_MAX_FAMILY_DAYS` | `30` | Days after a login when its session ends, however often it was refreshed (1 to 365) |
 | `REFRESH_REUSE_GRACE_SECONDS` | `30` | A used refresh token presented again this soon, while its replacement is unused, is refused without revoking the session (0 to 300; `0` always revokes) |
-| `REFRESH_RATE_LIMIT_PER_IP` / `REFRESH_RATE_LIMIT_WINDOW_SECONDS` | `60` / `900` | `POST /auth/refresh` requests per client IP in the window (in memory, per process) |
+| `REFRESH_RATE_LIMIT_IP_MAX_FAILURES` | `60` | Refused `POST /auth/refresh` requests per client IP in the window (1 to 10000; in memory, per process). Successful ones don't count |
+| `REFRESH_RATE_LIMIT_PER_FAMILY` | `10` | Successful refreshes per session (token family) in the window (1 to 1000; in memory, per process) |
+| `REFRESH_RATE_LIMIT_WINDOW_SECONDS` | `900` | Window of both refresh limits, from 1 to 86400 seconds |
 | `LOGIN_RATE_LIMIT_IP_MAX_FAILURES` | `20` | Failed logins per client IP in the sliding window, from 1 to 100 |
 | `LOGIN_RATE_LIMIT_EMAIL_MAX_FAILURES` | `5` | Failed logins per normalized email in the sliding window, from 1 to 100 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `900` | Sliding-window duration, from 1 to 86400 seconds |

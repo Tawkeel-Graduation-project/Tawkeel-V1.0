@@ -140,9 +140,9 @@ Login returns a short-lived access token and a refresh token. The refresh token 
 | Endpoint | Body | Response |
 |---|---|---|
 | `POST /auth/login` | as before | `{"access_token", "token_type", "expires_in", "refresh_token", "refresh_expires_in"}` (seconds) |
-| `POST /auth/refresh` | `{"refresh_token"}` (no bearer token needed) | `200`, the same shape as login; `401 invalid_refresh_token`; `429 rate_limited` with `Retry-After` |
+| `POST /auth/refresh` | `{"refresh_token"}` (no bearer token needed) | `200`, the same shape as login; `401 invalid_refresh_token`; `429 rate_limited` with `Retry-After` (the token is not used up) |
 | `POST /me/password` | as before | the same shape as login: a new pair for this session |
-| `POST /auth/logout` | none (bearer) | `204`; also ends this session's refresh tokens |
+| `POST /auth/logout` | none (bearer) | `204`; also ends this session's refresh tokens and its other access tokens |
 
 Rules:
 
@@ -150,17 +150,19 @@ Rules:
 - **Rotation.** Each refresh token works once. `/auth/refresh` marks it used and returns its replacement. All tokens that come from one login form a family (`family_id`), and the access token carries the family in its `sid` claim so logout knows which one to end.
 - **Lifetime.** A token expires after `REFRESH_TOKEN_EXPIRE_DAYS` (14), counted again at each refresh. The family ends `REFRESH_TOKEN_MAX_FAMILY_DAYS` (30) after the login, however often it was refreshed; then the user signs in again. `refresh_expires_in` already takes both into account.
 - **Reuse detection.** A used token presented again means two parties hold it. The whole family is revoked and `auth.refresh_token_reused` is written to the audit log once (family and token ids only).
-- **Grace period.** If the used token comes back within `REFRESH_REUSE_GRACE_SECONDS` (30) and its replacement has not been used yet, the answer is the same `401`, but the family is not revoked and no event is written. This covers two tabs refreshing at once. It returns no tokens: a client that lost the response must sign in again.
+- **Grace period.** If the used token comes back within `REFRESH_REUSE_GRACE_SECONDS` (30) and its replacement has not been used yet, the answer is the same `401`, but the family is not revoked. `auth.refresh_grace_used` is written to the audit log (family and token ids only). This covers two tabs refreshing at once. It returns no tokens: a client that lost the response must sign in again.
+- **Grace trade-off: when the attacker refreshes first.** If a thief uses a stolen refresh token and the real client presents the same token within the grace period, before the thief refreshes again, this looks exactly like two tabs. The real client gets a `401`, but the thief's session is **not** revoked. It lasts until the thief logs out, the user changes or resets the password, or the family reaches `REFRESH_TOKEN_MAX_FAMILY_DAYS`. The user signing in again does not end it, because that starts another family. After the grace period, or once the thief has refreshed again, the same replay does revoke the family. We accept this so that two tabs, or a retried request, don't sign the user out. An `auth.refresh_grace_used` event followed by a new login of the same user, with the old family still being refreshed, is the sign to look for. `REFRESH_REUSE_GRACE_SECONDS=0` closes the gap, at the price of ending the session on every such race.
+- **Access tokens end with their family.** `get_current_user` refuses an access token whose `sid` family is revoked, with one indexed lookup per request. So after a logout or reuse detection, every access token of that session stops working at once, in every worker. Tokens without a `sid` (issued before SCRUM-567) are not affected.
+- **Rate limits.** Only *refused* refreshes count against the client IP (`REFRESH_RATE_LIMIT_IP_MAX_FAILURES`, 60 per 15 minutes). Successful ones count against their own family (`REFRESH_RATE_LIMIT_PER_FAMILY`, 10 per 15 minutes), so users behind one proxy or NAT don't share a budget.
 - **Revocation.** Logout ends the current family. A password change or reset ends all of the user's families, in the same transaction. Deleting the account deletes the rows.
 - An unknown, expired, used, revoked or tampered token and a deleted user all get the same `401`. Unknown body fields are `422`.
 - Each refresh, login, logout and password change locks the user row first, then the tokens. Two refreshes with one token at the same time: only one succeeds. A login or refresh running next to a password change can't leave a working token behind.
-- A user's expired rows are deleted at their next login.
+- A user's expired rows are deleted at their next login, once the access tokens issued with them have expired too (`ACCESS_TOKEN_EXPIRE_MINUTES` later), so a revoked family is not forgotten too early.
 
 Known limitations:
 
-- Access tokens are not checked against the family. After reuse detection, or a logout from another worker, an access token already issued keeps working until it expires (30 minutes at most).
 - A used token replayed after its own expiry is only refused; it no longer triggers reuse detection.
-- The rate limit is in memory and per process, like the login limiter, and keyed by direct client IP, so users behind one proxy or NAT share it.
+- The rate limits are in memory and per process, like the login limiter. The failure limit is keyed by direct client IP: once an address reaches it, every refresh from that address gets `429` until the window moves on, valid ones included.
 
 ### Frontend steps (for Noura)
 

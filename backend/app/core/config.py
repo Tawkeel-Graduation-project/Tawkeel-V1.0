@@ -67,8 +67,10 @@ class Settings(BaseSettings):
     # Presenting a used token again within this time, while its replacement is
     # unused, is refused but does not revoke the session. 0 = always revoke.
     refresh_reuse_grace_seconds: int = Field(default=30, ge=0, le=300)
-    # /auth/refresh requests per client IP, per process (in memory).
-    refresh_rate_limit_per_ip: int = Field(default=60, ge=1, le=10_000)
+    # /auth/refresh, per process (in memory): refused requests per client IP,
+    # and successful ones per session (token family).
+    refresh_rate_limit_ip_max_failures: int = Field(default=60, ge=1, le=10_000)
+    refresh_rate_limit_per_family: int = Field(default=10, ge=1, le=1000)
     refresh_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_ip_max_failures: int = Field(default=20, ge=1, le=100)
     login_rate_limit_email_max_failures: int = Field(default=5, ge=1, le=100)

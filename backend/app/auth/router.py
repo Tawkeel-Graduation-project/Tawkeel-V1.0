@@ -27,7 +27,10 @@ from app.auth.ai_rate_limit import AIRateLimiter
 from app.auth.dependencies import bearer_scheme, get_current_user
 from app.auth.email import normalize_email
 from app.auth.rate_limit import RateLimiter, get_login_rate_limiter
-from app.auth.refresh_tokens import get_refresh_rate_limiter
+from app.auth.refresh_tokens import (
+    get_refresh_failure_limiter,
+    get_refresh_family_limiter,
+)
 from app.auth.schemas import (
     EmailOnlyRequest,
     MeResponse,
@@ -105,15 +108,6 @@ def _enforce_token_rate_limit(
     """Per-IP limit on the endpoints that take an emailed token."""
     _raise_if_limited(
         limiter.check_token_attempt(ip=_client_ip(request)),
-        TOKEN_RATE_LIMIT_MESSAGE_AR,
-    )
-
-
-def _enforce_refresh_rate_limit(
-    request: Request, limiter: AIRateLimiter = Depends(get_refresh_rate_limiter)
-) -> None:
-    _raise_if_limited(
-        limiter.check(f"refresh-ip:{_client_ip(request)}"),
         TOKEN_RATE_LIMIT_MESSAGE_AR,
     )
 
@@ -199,22 +193,35 @@ def login(
 @router.post(
     "/refresh",
     response_model=TokenResponse,
-    dependencies=[Depends(_enforce_refresh_rate_limit)],
     responses={
         401: {"description": "Unknown, expired, used or revoked refresh token"},
-        429: {"description": "Too many requests from this IP"},
+        429: {
+            "description": "Too many refused from this IP, or too many in this session"
+        },
     },
 )
 def refresh(
     payload: RefreshRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    failures: AIRateLimiter = Depends(get_refresh_failure_limiter),
+    family_limiter: AIRateLimiter = Depends(get_refresh_family_limiter),
 ) -> TokenResponse:
     """Exchange a refresh token for a new access token and a new refresh token.
     The old one stops working; presenting it again ends the whole session."""
-    issued = refresh_tokens.rotate(db, payload.refresh_token, settings)
+    ip_key = f"refresh-ip:{_client_ip(request)}"
+    _raise_if_limited(failures.retry_after(ip_key), TOKEN_RATE_LIMIT_MESSAGE_AR)
+    try:
+        issued = refresh_tokens.rotate(
+            db, payload.refresh_token, settings, family_limiter=family_limiter
+        )
+    except refresh_tokens.RefreshRateLimitedError as exc:
+        _raise_if_limited(exc.retry_after, TOKEN_RATE_LIMIT_MESSAGE_AR)
+        raise
     if issued is None:
+        failures.check(ip_key)  # only refused refreshes count against the IP
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=INVALID_REFRESH_TOKEN,

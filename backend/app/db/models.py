@@ -108,6 +108,15 @@ class RefreshToken(Base):
     """
 
     __tablename__ = "refresh_tokens"
+    __table_args__ = (
+        # get_current_user asks on every request whether a family is revoked.
+        # Without this it would read all rows of a long-lived family.
+        Index(
+            "ix_refresh_tokens_revoked_family_id",
+            "family_id",
+            postgresql_where=text("revoked_at IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(

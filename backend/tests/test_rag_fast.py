@@ -583,3 +583,36 @@ def test_prompt_version_changes_with_the_rules() -> None:
     assert prompt_version(3, 1000) == prompt_version(3, 1000)
     assert prompt_version(3, 1000) != prompt_version(4, 1000)
     assert prompt_version(3, 1000) != prompt_version(3, 600)
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_retrieval_waits_for_its_thread(monkeypatch):
+    """Review fix (SCRUM-542): the thread still uses the session after a
+    cancel, so the credit refund must not run on it until the thread is done."""
+    import threading
+
+    from services.rag import retrieval
+
+    started, release, finished = threading.Event(), threading.Event(), []
+
+    def search(session, embedding, *, limit):
+        started.set()
+        release.wait(5)
+        finished.append(True)
+        return []
+
+    monkeypatch.setattr(retrieval, "search_legal_chunks", search)
+    task = asyncio.ensure_future(
+        retrieval.PgVectorRetriever(object()).retrieve([0.0], limit=1)
+    )
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()  # cancelled twice: still waits
+    await asyncio.sleep(0.05)
+    assert not task.done()  # the thread is still using the session
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished == [True]

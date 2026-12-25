@@ -56,7 +56,10 @@ class PgVectorRetriever:
     """``Retriever`` over ``legal_chunks`` using the caller's SQLAlchemy session.
 
     The search runs in a worker thread because the session is synchronous. The
-    session must not be used by anything else while ``retrieve`` is running.
+    session must not be used by anything else while ``retrieve`` is running, so
+    a cancelled ``retrieve`` (a client that left) waits for the thread before
+    it passes the cancellation on: the caller may then use the session, e.g. to
+    give the credit back (SCRUM-542).
     """
 
     def __init__(self, session: Session) -> None:
@@ -65,6 +68,18 @@ class PgVectorRetriever:
     async def retrieve(
         self, embedding: Sequence[float], *, limit: int
     ) -> list[tuple[LegalChunkLike, float]]:
-        return await asyncio.to_thread(
-            search_legal_chunks, self._session, embedding, limit=limit
+        search = asyncio.ensure_future(
+            asyncio.to_thread(
+                search_legal_chunks, self._session, embedding, limit=limit
+            )
         )
+        try:
+            return await asyncio.shield(search)
+        except asyncio.CancelledError:
+            # The thread can't be stopped and still holds the session.
+            while not search.done():
+                try:
+                    await asyncio.shield(search)
+                except asyncio.CancelledError:
+                    pass
+            raise

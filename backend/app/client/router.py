@@ -128,10 +128,13 @@ def get_client_request(
 
 
 @router.get("/lawyers", response_model=list[ClientLawyerResponse])
-def list_client_lawyers(db: Session = Depends(get_db)) -> list[ClientLawyerResponse]:
+def list_client_lawyers(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+) -> list[ClientLawyerResponse]:
     """Verified lawyers the client can send a request to (SCRUM-344), with
     their weekly slots (SCRUM-378; Africa/Cairo local times, no blocks)."""
-    lawyers = list_verified_lawyers(db)
+    lawyers = list_verified_lawyers(db, current_user.id)
     slots = weekly_slots_by_lawyer(db, [profile.id for profile, _ in lawyers])
     return [
         ClientLawyerResponse(

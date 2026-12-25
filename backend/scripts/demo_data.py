@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from typing import Any
 
+from services.accounts.demo import DEMO_EMAIL_DOMAIN
 from services.lawyers.verification_states import VerificationStatus
 from services.legal.consent import missing_account_consents, record_consent
 from sqlalchemy import create_engine, delete, func, select
@@ -52,7 +53,7 @@ class DemoAccount:
 
     @property
     def email(self) -> str:
-        return f"{self.key}@demo.tawkeel.test"
+        return f"{self.key}@{DEMO_EMAIL_DOMAIN}"
 
     @property
     def user_id(self) -> uuid.UUID:
@@ -153,7 +154,7 @@ def database_url() -> str:
 
 def database_hosts(url: str) -> list[str]:
     """Every host this URL may connect to. libpq also reads ``?host=``,
-    ``?hostaddr=`` and ``PGHOST``, so they count too."""
+    ``?hostaddr=``, ``PGHOST`` and ``PGHOSTADDR``, so they count too."""
     parsed = make_url(url)
     named: list[str] = [parsed.host] if parsed.host else []
     for option in ("host", "hostaddr"):
@@ -162,16 +163,30 @@ def database_hosts(url: str) -> list[str]:
             named += [value] if isinstance(value, str) else list(value)
     if not named:
         named = [os.environ.get("PGHOST") or "localhost"]
+    # Used even when the URL names a host: the address wins over the name.
+    if not parsed.query.get("hostaddr"):
+        named.append(os.environ.get("PGHOSTADDR", ""))
     return [h.strip() for part in named for h in part.split(",") if h.strip()]
 
 
+def uses_service(url: str) -> bool:
+    """True if libpq may read the host from a connection service file, which we
+    don't parse."""
+    return any(key in make_url(url).query for key in ("service", "servicefile")) or any(
+        os.environ.get(name) for name in ("PGSERVICE", "PGSERVICEFILE")
+    )
+
+
 def is_local_database(url: str) -> bool:
-    return all(h.lower() in LOCAL_HOSTS for h in database_hosts(url))
+    return not uses_service(url) and all(
+        h.lower() in LOCAL_HOSTS for h in database_hosts(url)
+    )
 
 
 def describe_database(url: str) -> str:
     """Host and database name only: never the user or the password."""
-    return f"{', '.join(database_hosts(url))}/{make_url(url).database}"
+    label = f"{', '.join(database_hosts(url))}/{make_url(url).database}"
+    return f"{label} (or what the service file says)" if uses_service(url) else label
 
 
 def make_engine(url: str):

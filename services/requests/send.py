@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import LawyerProfile, Request, User
+from services.accounts.demo import same_side_as_client
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.fields import FieldStatus, IntakeField
@@ -40,14 +41,22 @@ class LawyerUnavailableError(SendError):
     """The lawyer doesn't exist or isn't verified (HTTP 404)."""
 
 
-def list_verified_lawyers(db: Session) -> list[tuple[LawyerProfile, User]]:
-    """Verified lawyers with their user rows, by name. Unverified and deleted
+def list_verified_lawyers(
+    db: Session, client_id: uuid.UUID
+) -> list[tuple[LawyerProfile, User]]:
+    """The verified lawyers this client may choose, with their user rows, by
+    name. Demo clients see only demo lawyers and other clients never see them
+    (SCRUM-443). Unverified and deleted
     accounts are never listed (deletion also clears ``verified``; the
     ``deleted_at`` check does not rely on that)."""
     stmt = (
         select(LawyerProfile, User)
         .join(User, LawyerProfile.user_id == User.id)
-        .where(LawyerProfile.verified.is_(True), User.deleted_at.is_(None))
+        .where(
+            LawyerProfile.verified.is_(True),
+            User.deleted_at.is_(None),
+            same_side_as_client(client_id),
+        )
         .order_by(User.full_name, LawyerProfile.id)
     )
     return [(profile, user) for profile, user in db.execute(stmt).all()]
@@ -95,7 +104,8 @@ def send_request(
     Raises:
         SendConflictError: summary not approved, the latest request is still
             sent/accepted, or this lawyer already declined this intake.
-        LawyerUnavailableError: unknown or unverified lawyer.
+        LawyerUnavailableError: unknown or unverified lawyer, or a demo lawyer
+            for a real client or the reverse (never listed for them).
         StaleVersionError: ``share_summary_version`` is not the current one
             (None means the current one).
     """
@@ -107,8 +117,12 @@ def send_request(
         raise SendConflictError("The summary has not been approved") from exc
 
     lawyer = db.scalar(
-        select(LawyerProfile).where(
-            LawyerProfile.id == lawyer_id, LawyerProfile.verified.is_(True)
+        select(LawyerProfile)
+        .join(User, LawyerProfile.user_id == User.id)
+        .where(
+            LawyerProfile.id == lawyer_id,
+            LawyerProfile.verified.is_(True),
+            same_side_as_client(actor_id),
         )
     )
     if lawyer is None:

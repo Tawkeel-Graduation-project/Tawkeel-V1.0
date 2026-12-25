@@ -6,19 +6,26 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+from services.accounts.demo import DEMO_EMAIL_DOMAIN
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.audit.timeline import request_timeline
 from services.intake.agent import new_intake_state
 from services.intake.summary import approve_summary
 from services.matching.service import match_intake
-from services.requests.send import send_request
+from services.requests import send as send_module
+from services.requests.send import (
+    LawyerUnavailableError,
+    list_verified_lawyers,
+    send_request,
+)
 from services.requests.service import accept_request, decline_request
 from services.security.deletion import delete_user_personal_data, user_linked_tables
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth.email import normalize_email
 from app.auth.security import hash_password, verify_password
 from app.db.models import (
     AuditEvent,
@@ -368,13 +375,60 @@ def test_our_id_with_another_email_or_role_is_refused(demo, command) -> None:
         command(demo, PASSWORD)
 
 
+def _matched(db: Session, client_id: uuid.UUID) -> list[uuid.UUID]:
+    found = match_intake(
+        db, _intake(db, client_id), now=datetime(2027, 1, 4, 9, tzinfo=UTC)
+    )
+    return [m.candidate.id for m in found.result.matches]
+
+
+def _listed(db: Session, client_id: uuid.UUID) -> set[uuid.UUID]:
+    return {profile.id for profile, _ in list_verified_lawyers(db, client_id)}
+
+
+def test_a_real_client_never_gets_a_demo_lawyer(demo) -> None:
+    real, client = _real_lawyer(demo), _real_user(demo, "client")
+    # Looks similar, but is not the demo domain.
+    client.email = "someone@demo.tawkeel.test.example.com"
+    demo.flush()
+
+    for lawyers in (_matched(demo, client.id), _listed(demo, client.id)):
+        assert real.id in lawyers
+        assert not set(lawyers) & set(DEMO_PROFILE_IDS)
+    with pytest.raises(LawyerUnavailableError):  # not by its id either
+        send_request(
+            demo,
+            _intake(demo, client.id).id,
+            LAWYER_FIRST.profile_id,
+            actor_id=client.id,
+        )
+
+
+def test_the_demo_client_gets_only_demo_lawyers(demo) -> None:
+    real = _real_lawyer(demo)
+
+    assert _matched(demo, CLIENT.user_id) == [
+        LAWYER_FIRST.profile_id,
+        LAWYER_SECOND.profile_id,
+    ]
+    assert _listed(demo, CLIENT.user_id) == set(DEMO_PROFILE_IDS)
+    with pytest.raises(LawyerUnavailableError):
+        send_request(
+            demo, _intake(demo, CLIENT.user_id).id, real.id, actor_id=CLIENT.user_id
+        )
+
+
+def test_nobody_can_register_a_demo_address() -> None:
+    with pytest.raises(ValueError):
+        normalize_email(f"new@{DEMO_EMAIL_DOMAIN}")
+
+
 def test_ranking_shows_two_labour_lawyers_and_hides_the_best_rated(demo) -> None:
     matches = match_intake(
         demo, _intake(demo, CLIENT.user_id), now=datetime(2027, 1, 4, 9, tzinfo=UTC)
     )
     ranked = [m.candidate.id for m in matches.result.matches]
-    ours = [i for i in ranked if i in DEMO_PROFILE_IDS]
-    assert ours == [LAWYER_FIRST.profile_id, LAWYER_SECOND.profile_id]
+    assert ranked == [LAWYER_FIRST.profile_id, LAWYER_SECOND.profile_id]
     assert LAWYER_OTHER.profile["rating"] > LAWYER_FIRST.profile["rating"]
     assert all(m.within_budget for m in matches.result.matches)
 
@@ -448,7 +502,9 @@ def test_reset_leaves_real_users_untouched(db) -> None:
             assert after[name] == rows, name
 
 
-def test_requests_with_a_real_person_are_kept_and_reported(demo) -> None:
+def test_requests_with_a_real_person_are_kept_and_reported(demo, monkeypatch) -> None:
+    # Sent before demo and real accounts were kept apart.
+    monkeypatch.setattr(send_module, "same_side_as_client", lambda _id: true())
     # A real client wrote to a demo lawyer.
     client = _real_user(demo, "client")
     theirs, _ = _play(demo, client.id, LAWYER_FIRST.profile_id, LAWYER_FIRST.user_id)
@@ -499,6 +555,13 @@ def test_a_failure_in_the_middle_changes_nothing(demo) -> None:
 
 
 # --- commands -----
+
+
+@pytest.fixture(autouse=True)
+def no_libpq_environment(monkeypatch):
+    """The developer's own PG* variables must not change these tests."""
+    for name in ("PGHOST", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
@@ -589,6 +652,9 @@ def test_commands_seed_dry_run_and_reset(commands, capsys) -> None:
         ("postgresql://u:p@localhost.example.com/t", False),
         ("postgresql://u:p@localhost/t?host=dpg-example.render.com", False),
         ("postgresql://u:p@localhost/t?hostaddr=203.0.113.7", False),
+        ("postgresql://u:p@localhost/t?service=production", False),
+        ("postgresql://u:p@localhost/t?servicefile=/tmp/pg.conf", False),
+        ("postgresql:///t?service=production", False),
     ],
 )
 def test_only_local_hosts_count_as_local(url, local) -> None:
@@ -599,6 +665,30 @@ def test_pghost_counts_when_the_url_names_no_host(monkeypatch) -> None:
     monkeypatch.setenv("PGHOST", "dpg-example.render.com")
     assert database_hosts("postgresql:///t") == ["dpg-example.render.com"]
     assert not is_local_database("postgresql:///t")
+
+
+def test_pghostaddr_counts_even_when_the_url_names_a_host(monkeypatch) -> None:
+    url = "postgresql://u:p@localhost/t"
+    monkeypatch.setenv("PGHOSTADDR", "203.0.113.7")
+    assert database_hosts(url) == ["localhost", "203.0.113.7"]
+    assert not is_local_database(url)
+    assert is_local_database(f"{url}?hostaddr=127.0.0.1")  # the URL wins
+    monkeypatch.setenv("PGHOSTADDR", "127.0.0.1")
+    assert is_local_database(url)
+
+
+@pytest.mark.parametrize("name", ["PGSERVICE", "PGSERVICEFILE"])
+def test_a_connection_service_is_never_local(
+    monkeypatch, capsys, no_engine, name
+) -> None:
+    url = "postgresql://u:p@localhost/t"
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("DEMO_PASSWORD", PASSWORD)
+    monkeypatch.setenv(name, "production")
+    assert not is_local_database(url)
+    assert "service file" in describe_database(url)
+    assert seed_module.main([]) == 2
+    assert reset_module.main([]) == 2
 
 
 def test_accounts_are_distinct_and_the_database_label_has_no_secret() -> None:

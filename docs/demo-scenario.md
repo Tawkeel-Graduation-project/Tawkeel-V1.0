@@ -43,6 +43,8 @@ All people are invented. `python -m scripts.seed --demo` creates these five and 
 | `lawyer3@demo.tawkeel.test` | رحاب السنهوتي | Family law, rating 4.9: **not** listed, although rated highest |
 | `admin@demo.tawkeel.test` | مدير العرض التجريبي | Evaluation screens |
 
+**Kept apart from real users.** The email domain `@demo.tawkeel.test` marks a demo account; nobody can register one. Demo lawyers are never listed, matched or reachable for a real client, and the demo client sees only demo lawyers (`services/accounts/demo.py`).
+
 Phone numbers are empty on purpose. `.test` addresses receive no email, so don't show "forgot password" with them.
 
 ## The case
@@ -166,7 +168,8 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 - Both commands print the database's host and name first. Read it.
 - Both can be run again safely. They only touch accounts whose id **and** email are the demo ones, and stop without changing anything if another account uses either.
 - The reset deletes the demo accounts' chats, intakes, requests, cases, notes, meetings, documents and notifications. Audit events and consents stay, unlinked, with note text removed; a new run still starts with an empty timeline.
-- A request between a demo account and a real person is kept and reported.
+- A request between a demo account and a real person (possible only before the two were kept apart) is kept and reported.
+- "Remote" means anything not certainly local: `PGHOST`, `PGHOSTADDR` and `?hostaddr=` count, and a connection service (`?service=`, `PGSERVICE`, `PGSERVICEFILE`) is never treated as local.
 - Plain `scripts.seed` is for local development and refuses a remote database: its password is published in this repository.
 - The backend image doesn't include these scripts. Run them from a laptop, with the deployed database's external URL. Never paste that URL in chat, tickets or screenshots (SCRUM-609).
 
@@ -179,8 +182,7 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 - [ ] **Frontend:** built with `NEXT_PUBLIC_API_URL`. If the login page shows «وضع تجريبي», it is in practice mode and nothing reaches the backend.
 - [ ] **Migrations:** `uv run alembic upgrade head`.
 - [ ] **Law:** only 14/2025 is loaded (see the top of this page).
-- [ ] **Old seed accounts are gone or locked.** The SCRUM-609 steps ran the development seed on the deployed database. Its password is public, and one of its accounts is an **admin**. For each `…@tawkeel.test` account (not `…@demo.tawkeel.test`): change the password (`POST /me/password`). Then, as the demo admin, `POST /admin/lawyers/{id}/unverify` for its lawyers, or the old labour lawyer also appears in step 5.
-- [ ] **No other verified labour lawyer** appears in step 5 (`GET /admin/lawyers?verified=true`).
+- [ ] **Old seed accounts are gone or locked.** The SCRUM-609 steps ran the development seed on the deployed database. Its password is public, and one of its accounts is an **admin**. For each `…@tawkeel.test` account (not `…@demo.tawkeel.test`): change the password (`POST /me/password`). Then, as the demo admin, `POST /admin/lawyers/{id}/unverify` for its lawyers, or real clients can still be matched with them.
 - [ ] `scripts.seed --demo`, then one full rehearsal with a timer.
 
 ### 30 minutes before

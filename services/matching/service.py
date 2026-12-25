@@ -2,16 +2,18 @@
 
 Only the approved snapshot is read (the client checked it), and only two of
 its fields: the niche and the budget. Lawyers who already declined this intake
-are left out, because the send step would refuse them anyway.
+are left out, because the send step would refuse them anyway. So are demo
+lawyers for a real client, and real lawyers for a demo client (SCRUM-443).
 """
 
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import LawyerProfile, User, Workflow
+from app.db.models import Conversation, LawyerProfile, User, Workflow
 from services.availability.service import (
     upcoming_blocks_by_lawyer,
     weekly_slots_by_lawyer,
@@ -51,7 +53,12 @@ def match_intake(db: Session, run: Workflow, *, now: datetime) -> IntakeMatches:
         for r in intake_requests(db, run.id)
         if r.status == RequestStatus.DECLINED
     }
-    lawyers = [(p, u) for p, u in list_verified_lawyers(db) if p.id not in declined]
+    client_id = db.scalar(
+        select(Conversation.user_id).where(Conversation.id == run.conversation_id)
+    )
+    lawyers = [
+        (p, u) for p, u in list_verified_lawyers(db, client_id) if p.id not in declined
+    ]
     ids = [p.id for p, _ in lawyers]
     slots = weekly_slots_by_lawyer(db, ids)
     blocks = upcoming_blocks_by_lawyer(db, ids, now)

@@ -73,20 +73,20 @@ Admins and lawyers: `{"balance": null, "monthly_allowance": null, "resets_at": n
 
 Errors: 404 unknown or deleted user; 409 `{"code": "unlimited_role"}` for a lawyer or admin; 422 invalid body. The audit log gets `credits.granted` with `{"user_id", "amount"}`, never the note.
 
-## For guest chat (PR #553)
+## For guest chat (not wired yet)
 
-Guest chat is not on main yet. When it lands, its route does exactly this (`app/credits/charging.py`):
+Guest chat (`app/guest/router.py`, #553) does not charge credits yet: guests are not limited here and get `credits_remaining: null`. `app/guest/quota.py` is the hook. To charge them, both guest routes do this (`app/credits/charging.py`):
 
 ```python
 from app.credits.charging import QuestionCharge, idempotency_key
 from services.credits.service import Subject
 
-# Dependencies: the guest token (decode_guest_token), the DB session, and
-# key: str = Depends(idempotency_key). The subject is the guest token's
-# "sub" ("guest:<uuid>"), the same id llm_usage.guest_session_id stores.
-credit = QuestionCharge(db, Subject.guest(claims["sub"]), key)
+# Dependencies: the guest session, the DB session, and
+# key: str = Depends(idempotency_key). The subject is str(session.id), the
+# same id llm_usage.guest_session_id stores.
+credit = QuestionCharge(db, Subject.guest(str(session.id)), key)
 
-# After the guest abuse limit and check_budget(guest_session_id=claims["sub"]),
+# After the notice check and check_budget(guest_session_id=str(session.id)),
 # before the question is saved or the model is called:
 remaining = credit.charge()  # 402 credits_exhausted with login_required: true
 try:
@@ -97,7 +97,7 @@ except BaseException:
 credits_remaining = credit.settle(reply.kind, conversation_id)
 ```
 
-For a stream, follow `ask_legal_assistant_stream` in `app/client/router.py`: `charge()` before returning the `StreamingResponse`, `settle(kind)` at the `reply` event, `settle(None)` on an error and in `finally`. Return `credits_remaining` the same way. The 402 needs no change: `login_required` is already `true` for a guest subject. A new guest session is a new subject with 3 new credits, so the guest abuse limiter (sessions per IP and device) is what bounds that.
+For a stream, call `charge()` before building the response, then pass `credit` and the balance to `chat_stream_response(events, bound, credit, remaining)`, which settles as for clients. The 402 needs no change: `login_required` is already `true` for a guest subject. A new guest session is a new subject with 3 new credits, so the guest abuse limiter (sessions per IP and device) is what bounds that.
 
 ## Notes
 

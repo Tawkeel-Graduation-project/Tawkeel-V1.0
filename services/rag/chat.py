@@ -146,17 +146,29 @@ def clarified_question(
 
 
 def _start(
-    db: Session, user_id: uuid.UUID, conversation: Conversation | None, question: str
+    db: Session,
+    user_id: uuid.UUID | None,
+    conversation: Conversation | None,
+    question: str,
+    guest_session_id: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID, str | None]:
     """Create the conversation if needed and commit the client's question.
+
+    A new conversation belongs to ``user_id`` or, for a guest (SCRUM-538), to
+    ``guest_session_id``: exactly one of them.
 
     Returns the conversation id and, when the question answers a clarification
     request, the combined question for the model (see ``clarified_question``).
     """
     clarified = None
     if conversation is None:
+        if (user_id is None) == (guest_session_id is None):
+            raise ValueError("a conversation needs exactly one owner")
         conversation = Conversation(
-            id=uuid.uuid4(), user_id=user_id, type=QA_CONVERSATION
+            id=uuid.uuid4(),
+            user_id=user_id,
+            guest_session_id=guest_session_id,
+            type=QA_CONVERSATION,
         )
         db.add(conversation)
         db.flush()
@@ -182,7 +194,8 @@ def _finish(db: Session, conversation_id: uuid.UUID, reply: AssistantReply) -> N
 async def ask(
     db: Session,
     *,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None = None,
+    guest_session_id: uuid.UUID | None = None,
     conversation: Conversation | None,
     question: str,
     embedder: QueryEmbedder,
@@ -193,10 +206,14 @@ async def ask(
     """Answer ``question`` in ``conversation`` (created when None).
 
     ``conversation`` must already be ownership-checked by the caller and be a
-    ``qa`` conversation. Never raises for model or retrieval failures: they
-    become a reply the client can read. Returns (conversation id, reply).
+    ``qa`` conversation. A new one is owned by ``user_id``, or by
+    ``guest_session_id`` for a guest (SCRUM-538): the same path either way.
+    Never raises for model or retrieval failures: they become a reply the
+    client can read. Returns (conversation id, reply).
     """
-    conversation_id, clarified = _start(db, user_id, conversation, question)
+    conversation_id, clarified = _start(
+        db, user_id, conversation, question, guest_session_id
+    )
     answering = answer_question(
         clarified or question,
         embedder=embedder,
@@ -239,7 +256,8 @@ def stream_error_event(exc: BaseException) -> dict[str, Any]:
 async def ask_stream(
     db: Session,
     *,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None = None,
+    guest_session_id: uuid.UUID | None = None,
     conversation: Conversation | None,
     question: str,
     embedder: QueryEmbedder,
@@ -259,7 +277,9 @@ async def ask_stream(
     Model failures end in a ``reply`` with a notice. Anything that still
     escapes is turned by the endpoint into ``stream_error_event``.
     """
-    conversation_id, clarified = _start(db, user_id, conversation, question)
+    conversation_id, clarified = _start(
+        db, user_id, conversation, question, guest_session_id
+    )
     yield {"type": "started", "conversation_id": str(conversation_id)}
 
     claims: asyncio.Queue[GroundedClaim] = asyncio.Queue()

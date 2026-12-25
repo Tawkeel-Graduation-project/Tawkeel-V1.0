@@ -6,15 +6,21 @@ retriever are fully injectable to allow testing without live DB dependencies.
 
 A question may name its law (``"law": "قانون العمل رقم 14 لسنة 2025"``): then
 only chunks from that law count, and its issuing articles (مواد الإصدار) are
-written ``"issuing:1"``, so they never match body article 1 (SCRUM-583). Sets
-that name no law are scored as before. The Law 14/2025 set needs the loader
-from SCRUM-582 (#540), which stores those law names.
+written ``"issuing:1"``, so they never match body article 1 (SCRUM-583). A
+question that names no law (the original set) is a Law 12/2003 question.
+
+Only chunks of the question's law are scored: the search fetches
+``FETCH_FACTOR`` times more chunks and keeps the first ``top_k`` from that
+law, so another law in the same database cannot push the right article out of
+the top 5. Before a live run, the law's own articles (not only its issuing
+articles) must be in the database, or the run stops. The Law 14/2025 set
+needs the loader from SCRUM-582 (#540), which stores those law names.
 
 Usage (from backend/):
     uv run python scripts/eval_retrieval.py
     uv run python scripts/eval_retrieval.py \
         --dataset data/eval/retrieval_eval_set_law14_2025.jsonl
-    uv run python scripts/eval_retrieval.py --verified-only
+    uv run python scripts/eval_retrieval.py --verified-only  # *_verified.json
     uv run python scripts/eval_retrieval.py --output data/eval/results/custom.json
 """
 
@@ -43,6 +49,10 @@ ISSUING_PREFIX = "issuing:"
 # Added after a law's name for its issuing articles, for the Gazette records
 # in data/laws/ (scripts/load_corpus.py, SCRUM-582).
 ISSUING_SUFFIX = " (مواد الإصدار)"
+# The law of a question that names none: the original set (SCRUM-423).
+DEFAULT_LAW = "قانون العمل رقم 12 لسنة 2003"
+# How many more chunks to fetch than are scored, before keeping one law's.
+FETCH_FACTOR = 10
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
 
@@ -117,6 +127,29 @@ class RetrieverProtocol(Protocol):
     async def retrieve(self, query_or_embedding: Any, *, limit: int) -> list[Any]: ...
 
 
+def chunk_source(chunk_item: Any) -> str | None:
+    """The chunk's ``source_name``, or None for a plain value with no source."""
+    if isinstance(chunk_item, tuple) and chunk_item:
+        chunk_item = chunk_item[0]
+    if hasattr(chunk_item, "source_name"):
+        return chunk_item.source_name or ""
+    if isinstance(chunk_item, dict):
+        return chunk_item.get("source_name") or ""
+    return None
+
+
+def is_from_law(chunk_item: Any, law: str) -> bool:
+    """Whether the chunk is that law's body or issuing article.
+
+    A plain value with no source is kept: it cannot be told apart.
+    """
+    source = chunk_source(chunk_item)
+    if source is None:
+        return True
+    got, wanted = normalize_law_name(source), normalize_law_name(law)
+    return got in (wanted, normalize_law_name(wanted + ISSUING_SUFFIX))
+
+
 def extract_article_from_chunk(chunk_item: Any, law: str | None = None) -> str | None:
     """Extract article number from chunk row, tuple, or dict.
 
@@ -184,13 +217,16 @@ async def evaluate_retrieval(
         q_text = item.get("question", "")
         expected = item.get("relevant_articles", [])
 
+        fetch = top_k * FETCH_FACTOR
         if embedder is not None:
             query_vector = await embedder.embed_query(q_text)
-            results = await retriever.retrieve(query_vector, limit=top_k)
+            results = await retriever.retrieve(query_vector, limit=fetch)
         else:
-            results = await retriever.retrieve(q_text, limit=top_k)
+            results = await retriever.retrieve(q_text, limit=fetch)
 
         law = item.get("law")
+        own_law = law or DEFAULT_LAW
+        results = [c for c in results if is_from_law(c, own_law)][:top_k]
         retrieved_articles = [
             extract_article_from_chunk(chunk, law) for chunk in results
         ]
@@ -291,20 +327,18 @@ def load_dataset(path: Path) -> list[dict[str, Any]]:
 def missing_laws(
     questions: Sequence[dict[str, Any]], source_counts: dict[str, int]
 ) -> list[str]:
-    """Laws the questions name that have no embedded chunks.
+    """Laws of the questions whose own articles have no embedded chunks.
 
-    ``source_counts`` maps ``source_name`` to its number of embedded rows. A
-    set that names no law only needs a non-empty table.
+    ``source_counts`` maps ``source_name`` to its number of embedded rows.
+    Only a law's body articles count: its issuing articles alone (« (مواد
+    الإصدار)») do not make it loaded. A question with no law is a
+    ``DEFAULT_LAW`` question.
     """
     loaded: dict[str, int] = {}
     for source, count in source_counts.items():
         name = normalize_law_name(source)
-        if name.endswith(normalize_law_name(ISSUING_SUFFIX)):
-            name = name[: -len(normalize_law_name(ISSUING_SUFFIX))].rstrip()
         loaded[name] = loaded.get(name, 0) + count
-    laws = {q["law"] for q in questions if q.get("law")}
-    if not laws:
-        return [] if sum(source_counts.values()) else ["(any law)"]
+    laws = {q.get("law") or DEFAULT_LAW for q in questions}
     return sorted(law for law in laws if not loaded.get(normalize_law_name(law)))
 
 
@@ -391,12 +425,20 @@ async def run_live_evaluation(
     return _finish(report, output_path)
 
 
-def default_output_for(dataset: Path) -> Path:
-    """The baseline file for the default set; one file per other set."""
+def default_output_for(dataset: Path, verified_only: bool = False) -> Path:
+    """The baseline file for the default set; one file per other set.
+
+    ``--verified-only`` runs get a ``_verified`` suffix, so they never
+    overwrite the full baseline.
+    """
     if dataset.resolve() == DEFAULT_EVAL_SET.resolve():
-        return DEFAULT_OUTPUT
-    stem = dataset.stem.removeprefix("retrieval_eval_set_") or dataset.stem
-    return DEFAULT_OUTPUT.parent / f"retrieval_{stem}.json"
+        path = DEFAULT_OUTPUT
+    else:
+        stem = dataset.stem.removeprefix("retrieval_eval_set_") or dataset.stem
+        path = DEFAULT_OUTPUT.parent / f"retrieval_{stem}.json"
+    if verified_only:
+        path = path.with_name(f"{path.stem}_verified{path.suffix}")
+    return path
 
 
 def _finish(report: dict[str, Any], output_path: Path | None) -> dict[str, Any]:
@@ -427,7 +469,8 @@ def main() -> None:
         help=(
             "Path to write output metrics JSON file. Default: "
             "retrieval_baseline.json for the default set, otherwise "
-            "retrieval_<set name>.json, so runs don't overwrite each other."
+            "retrieval_<set name>.json, with _verified added for "
+            "--verified-only, so runs don't overwrite each other."
         ),
     )
     parser.add_argument(
@@ -438,7 +481,7 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        output = args.output or default_output_for(args.dataset)
+        output = args.output or default_output_for(args.dataset, args.verified_only)
         asyncio.run(run_live_evaluation(args.dataset, output, args.verified_only))
     except RuntimeError as err:
         sys.stderr.write(f"\n[ERROR] {err}\n\n")

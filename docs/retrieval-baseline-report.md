@@ -64,7 +64,7 @@ From the `backend/` directory:
 # Evaluate all questions in the evaluation set
 uv run python scripts/eval_retrieval.py
 
-# Evaluate only lawyer-verified questions
+# Evaluate only lawyer-verified questions (written to *_verified.json)
 uv run python scripts/eval_retrieval.py --verified-only
 
 # Write custom output location
@@ -79,7 +79,11 @@ uv run python scripts/eval_retrieval.py \
   --output data/eval/results/retrieval_law14_2025.json
 ```
 
-The live run uses the same embedder (`OllamaEmbedder`) and retriever (`PgVectorRetriever`) as the chat, so `DATABASE_URL` and Ollama must be set up. It refuses to run on an empty `legal_chunks` table.
+The live run uses the same embedder (`OllamaEmbedder`) and retriever (`PgVectorRetriever`) as the chat, so `DATABASE_URL` and Ollama must be set up.
+
+- **The law must be loaded.** The run stops unless the body articles of each question's law are in `legal_chunks`. Issuing articles alone don't count. Questions that name no law (the original set) are Law 12/2003 questions, so that set needs Law 12/2003 loaded.
+- **Only that law is scored.** The search fetches 50 chunks, keeps those from the question's law, and scores the first 5. Another law in the same database can't take top-5 places, so the scores don't depend on what else is loaded.
+- **Separate output files.** `--verified-only` writes to its own `*_verified.json` file, so it never overwrites the full baseline.
 
 ---
 

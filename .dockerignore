@@ -2,6 +2,9 @@
 # both backend/ and services/ are available. Send only what the image needs;
 # secrets (.env, .aws), frontend, docs, and tests stay out of the context.
 *
+# The verification image purge only (SCRUM-556); other scripts stay out.
+!backend/scripts/__init__.py
+!backend/scripts/purge_verification_documents.py
 !backend/pyproject.toml
 !backend/uv.lock
 !backend/.python-version

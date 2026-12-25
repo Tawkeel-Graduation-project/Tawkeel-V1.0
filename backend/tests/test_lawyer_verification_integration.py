@@ -287,6 +287,7 @@ def test_every_image_view_is_audited(api, db) -> None:
         resp = client.get(url)
         assert resp.status_code == 200 and resp.content == JPEG
         assert resp.headers["cache-control"] == "no-store"
+        assert resp.headers["content-disposition"].startswith("attachment")
         assert resp.headers["content-type"] == "image/jpeg"
     events = _events(db, "verification.doc_viewed")
     assert len(events) == 2

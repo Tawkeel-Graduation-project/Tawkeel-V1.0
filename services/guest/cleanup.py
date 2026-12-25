@@ -7,7 +7,7 @@ limit, so a request that started just before either limit can finish before its
 session is deleted. The database's ``now()`` decides, not the clock of the
 container the job runs in. No lock is held while a request runs: that would
 keep a transaction open for a whole streamed answer (about 30 s), so the grace
-margin (at least one minute) covers it instead.
+margin (at least five minutes) covers it instead.
 
 Each session has its own transaction: lock it with ``FOR UPDATE SKIP LOCKED``,
 delete it through ``delete_guest_session_data`` (conversations, messages and
@@ -15,6 +15,10 @@ redaction mappings go; usage rows are kept unlinked), commit. So few locks are
 held, briefly, and a deadlock or serialization failure undoes one session only:
 it is logged and left for the next run. Two runs at once never take the same
 session: each skips the rows the other holds.
+
+Then a sweep deletes redaction mappings whose conversation no longer exists.
+The redaction store commits them on its own connection with no foreign key, so
+an answer still in progress can store one after its conversation was deleted.
 
 Only counts, error types and the duration are logged: never tokens, ids or text.
 """
@@ -26,7 +30,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import DateTime, and_, delete, func, or_, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -49,6 +53,7 @@ class CleanupResult:
     messages: int = 0
     redaction_mappings: int = 0
     usage_rows_unlinked: int = 0
+    orphan_mappings: int = 0  # their conversation was already gone
     failed: int = 0  # left for the next run (deadlock or serialization)
     dry_run: bool = False
 
@@ -63,7 +68,26 @@ def due_condition(idle: timedelta, grace: timedelta):
     )
 
 
-def _preview(db: Session, condition) -> CleanupResult:
+def orphan_condition(grace: timedelta):
+    """Conversation mappings older than the grace margin whose conversation does
+    not exist. The margin keeps a mapping stored just before its conversation
+    becomes visible.
+
+    ``created_at`` has no time zone and holds UTC (``app.db.session``), so it is
+    compared with the database's ``now()`` in UTC, whatever zone this
+    connection uses.
+    """
+    now_utc = func.timezone("UTC", func.now(), type_=DateTime())
+    return and_(
+        RedactionPlaceholder.scope_type == "conversation",
+        RedactionPlaceholder.created_at < now_utc - grace,
+        ~select(Conversation.id)
+        .where(Conversation.id == RedactionPlaceholder.scope_id)
+        .exists(),
+    )
+
+
+def _preview(db: Session, condition, orphans) -> CleanupResult:
     sessions = select(GuestSession.id).where(condition)
     conversations = select(Conversation.id).where(
         Conversation.guest_session_id.in_(sessions)
@@ -84,6 +108,7 @@ def _preview(db: Session, condition) -> CleanupResult:
                 RedactionPlaceholder.scope_id.in_(conversations),
             )
         ),
+        orphan_mappings=count(select(RedactionPlaceholder.id).where(orphans)),
         dry_run=True,
     )
 
@@ -104,6 +129,27 @@ def _delete_if_due(db: Session, session_id: uuid.UUID, condition) -> dict | None
     return counts
 
 
+def _sweep_orphans(db: Session, orphans, batch_size: int) -> int:
+    """Delete orphan mappings, ``batch_size`` per transaction."""
+    total = 0
+    while True:
+        ids = db.scalars(
+            select(RedactionPlaceholder.id)
+            .where(orphans)
+            .limit(batch_size)
+            .with_for_update(skip_locked=True)
+        ).all()
+        if not ids:
+            db.rollback()
+            return total
+        total += db.execute(
+            delete(RedactionPlaceholder)
+            .where(RedactionPlaceholder.id.in_(ids))
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        db.commit()
+
+
 def cleanup_guest_sessions(
     db: Session,
     *,
@@ -112,16 +158,19 @@ def cleanup_guest_sessions(
     batch_size: int,
     dry_run: bool = False,
 ) -> CleanupResult:
-    """Delete every due guest session, one transaction each.
+    """Delete every due guest session, one transaction each, then the redaction
+    mappings left without a conversation.
 
-    ``batch_size`` is how many due ids are looked up at a time. ``dry_run`` only
-    counts what would be deleted and changes nothing.
+    ``batch_size`` is how many due sessions are looked up at a time, and how many
+    orphan mappings are deleted per transaction. ``dry_run`` only counts what
+    would be deleted and changes nothing.
     """
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
     condition = due_condition(idle, grace)
+    orphans = orphan_condition(grace)
     if dry_run:
-        result = _preview(db, condition)
+        result = _preview(db, condition, orphans)
         db.rollback()
         return result
 
@@ -136,7 +185,7 @@ def cleanup_guest_sessions(
         ).all()
         db.rollback()  # end the read before the first delete
         if not session_ids:
-            return result
+            break
         for session_id in session_ids:
             try:
                 counts = _delete_if_due(db, session_id, condition)
@@ -158,6 +207,8 @@ def cleanup_guest_sessions(
             result.messages += counts["messages"]
             result.redaction_mappings += counts["redaction_placeholders"]
             result.usage_rows_unlinked += counts["llm_usage_unlinked"]
+    result.orphan_mappings = _sweep_orphans(db, orphans, batch_size)
+    return result
 
 
 def log_summary(result: CleanupResult, duration_seconds: float) -> None:

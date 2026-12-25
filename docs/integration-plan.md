@@ -104,6 +104,10 @@ if missed, breaks the demo without an obvious error:
 settings to the backend, and has **no frontend or Ollama service**. Deployment
 needs those added, or set some other way.
 
+On a VPS, keep the backend's port on loopback (`127.0.0.1:8000:8000`, as in
+`docker-compose.yml`) and expose only the proxy: ports published by Docker bypass
+`ufw` and iptables `INPUT` rules ([details](configuration.md#client-ip-behind-a-proxy)).
+
 **Data, with no manual database edits.** Run these once on the deployed database, in order:
 
 1. `uv run alembic upgrade head`: creates the tables.
@@ -133,6 +137,10 @@ the sessions the other has locked), but a lock that stops runs piling up is
 still recommended. Each session is deleted in its own transaction; one lost to
 a deadlock is logged, counted as `failed=` and left for the next run, and the
 exit code stays 0.
+
+Each run also deletes redaction mappings older than the grace margin whose
+conversation no longer exists (`orphan_mappings=` in the log line): an answer
+still in progress can store one after its chat was deleted.
 
 **Render Cron Job.** Create a Cron Job service from the same image as the
 backend (same repository, `backend/Dockerfile`, repository root as the build

@@ -54,7 +54,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
 | `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (5 to 120; less is rejected at startup) after it expires or reaches the idle limit, by the database's clock, so a session in use is never deleted mid-request |
-| `GUEST_CLEANUP_BATCH_SIZE` | `100` | Due guest sessions the cleanup job looks up at a time (1 to 5000); each is deleted in its own transaction |
+| `GUEST_CLEANUP_BATCH_SIZE` | `100` | Due guest sessions the cleanup job looks up at a time (1 to 5000); each is deleted in its own transaction. Also the redaction mappings without a conversation deleted per transaction |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
 | `POSTGRES_USER` | Required by Compose | PostgreSQL user |
@@ -86,9 +86,17 @@ does this for every route.
 | Render | `1` (check it, below) |
 | VPS behind one nginx | `1`, with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` |
 
-With `1` or more, the app must only be reachable through the proxy: on a VPS,
-keep port 8000 closed to the outside. A client that connects directly could
-otherwise write the header itself.
+With `1` or more, the app must only be reachable through the proxy. A client
+that connects directly could otherwise write the header itself.
+
+**Never publish the app's port on a public interface.** Ports published by
+Docker bypass `ufw` and iptables `INPUT` rules, so a firewall rule closing 8000
+does not protect `"8000:8000"`. `docker-compose.yml` therefore publishes
+`127.0.0.1:8000:8000`: nginx on the same host uses `http://127.0.0.1:8000`, and
+so does local development (`http://localhost:8000`). If the proxy runs in the
+same Compose project, it can use `http://app:8000` and no published port is
+needed. Check from another machine that `http://<server-ip>:8000/health` does
+not answer.
 
 **Check it after deploying.** Render does not document how many addresses it
 appends. Send a request with a forged header

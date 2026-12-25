@@ -73,6 +73,18 @@ Tests: `test_matching_rules`, `test_matching_explanation`,
 `test_matching_integration`. The screen still
 uses `GET /client/lawyers`; switching it is SCRUM-611.
 
+### Admin evaluation screens (SCRUM-438, SCRUM-439)
+
+An admin signs in and lands on `/admin`. Run history (`/admin/eval`) calls
+`GET /admin/eval/runs`; one run's results (`/admin/eval/{id}`) call
+`GET /admin/eval/runs/{id}` (404 if there is no such run). Both are admin only
+(403 for clients and lawyers) and read the JSON files the eval scripts save in
+`EVAL_RESULTS_DIR` (`rag_prompt_eval.py` and `eval_security.py` runs). They
+return metrics only: no system prompts, attack texts or per-case outputs. The
+backend image ships the files in `backend/data/eval/results`; a new run shows
+up after it is committed and the image is rebuilt. Tests:
+`test_admin_eval_results`.
+
 ## 2. What deployment must configure (SCRUM-441)
 
 The two halves only talk to each other when all of these are set. Each one,

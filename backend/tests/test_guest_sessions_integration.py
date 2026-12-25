@@ -507,29 +507,6 @@ def test_a_conversation_has_exactly_one_owner(db) -> None:
     db.rollback()
 
 
-def test_moving_a_guest_chat_to_an_account_is_an_ownership_change(client, db) -> None:
-    """SCRUM-544 will do this; the model only has to allow it."""
-    token = _start(client)
-    _accept(client, token)
-    conversation_id = _ask(client, token).json()["conversation_id"]
-    user = User(
-        email=f"u-{uuid.uuid4().hex[:8]}@example.com",
-        role="client",
-        password_hash=hash_password("Password123!"),
-    )
-    db.add(user)
-    db.flush()
-    conversation = db.get(Conversation, uuid.UUID(conversation_id))
-    conversation.user_id, conversation.guest_session_id = user.id, None
-    db.commit()
-
-    listed = client.get(
-        "/client/conversations", headers=_auth(create_access_token(str(user.id)))
-    ).json()
-    assert [c["id"] for c in listed] == [conversation_id]
-    assert client.get("/guest/conversations", headers=_auth(token)).json() == []
-
-
 # --- expiry and activity -----
 
 

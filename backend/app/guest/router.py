@@ -4,7 +4,8 @@
 token. With it a guest accepts the guest notice once per session and asks the
 legal assistant through the same code as clients (``services.rag.chat``,
 including redaction). Guests only ever see their own session's
-conversations; every user route rejects the guest token.
+conversations; every user route rejects the guest token. ``POST /guest/claim``
+moves them into the account the guest signed up for or logged into (SCRUM-544).
 """
 
 from __future__ import annotations
@@ -12,8 +13,17 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    status,
+)
 from pydantic import BaseModel, ConfigDict, Field
+from services.guest.claim import claim_guest_session
 from services.guest.sessions import accept_notice, create_session, notice_accepted
 from services.legal.registry import CURRENT, GUEST_NOTICE, StaleVersionError
 from services.llm.exceptions import BudgetExceededError
@@ -30,6 +40,7 @@ from services.security.captcha import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth.dependencies import require_client
 from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
 from app.client.router import (
     _rag_settings,
@@ -42,9 +53,9 @@ from app.client.router import (
 from app.client.schemas import ChatRequest, ChatResponse
 from app.core.config import Settings, get_settings
 from app.core.timestamps import UTCDateTime
-from app.db.models import Conversation, GuestSession
+from app.db.models import Conversation, GuestSession, User
 from app.db.session import get_db
-from app.guest.dependencies import get_guest_session
+from app.guest.dependencies import get_guest_session, guest_session_invalid
 from app.guest.quota import enforce_guest_question_quota
 
 router = APIRouter()
@@ -85,6 +96,10 @@ class AcceptGuestNoticeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: str = Field(min_length=1, max_length=64)
+
+
+class GuestClaimResponse(BaseModel):
+    conversations_moved: int
 
 
 class GuestConversationResponse(BaseModel):
@@ -215,6 +230,33 @@ def accept_guest_notice(
             detail={"code": "stale_version", "versions": exc.versions},
         ) from exc
     return _session_response(session, settings)
+
+
+@router.post("/claim", response_model=GuestClaimResponse)
+def claim_guest_chats(
+    x_guest_token: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
+) -> GuestClaimResponse:
+    """Move the guest's conversations into the signed-in client's account and
+    end the guest session (SCRUM-544). Needs both credentials: the user's JWT
+    in ``Authorization`` and the guest token in ``X-Guest-Token``.
+
+    Safe to repeat. One 401 ``guest_session_invalid`` for a guest token that is
+    missing, unknown, expired, idle or claimed by another user. Works before
+    the user accepts updated terms, so the guest session can't expire meanwhile.
+    """
+    moved = claim_guest_session(
+        db,
+        x_guest_token or "",
+        user_id=current_user.id,
+        idle=timedelta(minutes=settings.guest_session_idle_minutes),
+    )
+    if moved is None:
+        raise guest_session_invalid()
+    db.commit()
+    return GuestClaimResponse(conversations_moved=len(moved))
 
 
 def _own_conversation(

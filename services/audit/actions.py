@@ -75,6 +75,8 @@ class AuditAction(StrEnum):
     # Emailed links (SCRUM-562): no values, never the token, link or password
     ACCOUNT_EMAIL_VERIFIED = "account.email_verified"
     ACCOUNT_PASSWORD_RESET = "account.password_reset"
+    # A guest's chats moved into the user's account (SCRUM-544): ids and counts
+    GUEST_SESSION_CLAIMED = "guest.session_claimed"
 
 
 # Actions that may be logged by the system actor (UUID zero)

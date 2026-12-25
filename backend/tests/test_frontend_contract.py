@@ -45,6 +45,7 @@ from services.security.verification_storage import (
 
 from app.account.router import DeleteDataRequest
 from app.auth.schemas import MAX_PASSWORD_LENGTH, UserRegister
+from app.core.versioning import without_version
 from app.lawyer.router import UPLOAD_TYPES
 from app.main import app
 
@@ -60,7 +61,7 @@ class Call:
 
     source: str  # frontend file (under frontend/src/lib) that makes the call
     method: str
-    path: str  # OpenAPI path template
+    path: str  # path template, without the /v1 prefix
     status: int  # success status the frontend expects
     sends: tuple[str, ...] = ()  # JSON body fields
     query: tuple[str, ...] = ()  # query parameters
@@ -644,7 +645,11 @@ def _call_id(call: Call) -> str:
 
 @cache
 def _spec() -> dict[str, Any]:
-    return app.openapi()
+    """The schema, with each path as the frontend writes it: relative to its base
+    URL, with or without /v1 (test_api_versioning.py: both run the same code)."""
+    spec = app.openapi()
+    paths = {without_version(path): item for path, item in spec["paths"].items()}
+    return {**spec, "paths": paths}
 
 
 def _resolve(schema: dict[str, Any]) -> dict[str, Any]:

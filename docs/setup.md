@@ -60,7 +60,7 @@ The frontend talks to the backend only when `frontend/.env.local` sets the API U
 echo 'NEXT_PUBLIC_API_URL=http://localhost:8000' > frontend/.env.local
 ```
 
-Restart `npm run dev` after changing it. Visit [http://localhost:3000](http://localhost:3000) for the landing page and the application, and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
+Restart `npm run dev` after changing it. (The API is also served under `/v1`; the frontend moves there after the demo, see [api-versioning.md](api-versioning.md).) Visit [http://localhost:3000](http://localhost:3000) for the landing page and the application, and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
 
 To run the app in Compose instead of uvicorn, first apply migrations from `backend/` as above, stop the local uvicorn process, and start the app service from the repository root:
 

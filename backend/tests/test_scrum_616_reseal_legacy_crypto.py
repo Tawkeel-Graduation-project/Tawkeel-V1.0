@@ -332,6 +332,56 @@ def test_reseal_cli_prints_counts_only_without_pii(
     }
 
 
+def test_reseal_verification_files_warns_when_storage_dir_missing(
+    tmp_path: Path, capsys
+) -> None:
+    missing_dir = tmp_path / "does-not-exist"
+    counts = reseal_verification_files(missing_dir, dry_run=True)
+
+    assert counts == {
+        "files_already_current": 0,
+        "files_resealed": 0,
+    }
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "WARNING" in captured.err
+    assert "VERIFICATION_STORAGE_DIR" in captured.err
+    assert str(missing_dir) not in captured.err
+
+    class _EmptySessionCtx:
+        def __init__(self, _engine) -> None:
+            pass
+
+        def __enter__(self) -> _FakePlaceholderSession:
+            return _FakePlaceholderSession([])
+
+        def __exit__(self, *_args) -> bool:
+            return False
+
+    fake_settings = SimpleNamespace(verification_storage_dir=str(missing_dir))
+    with (
+        patch("scripts.reseal_legacy_crypto.get_settings", return_value=fake_settings),
+        patch("scripts.reseal_legacy_crypto.get_engine", return_value=object()),
+        patch("scripts.reseal_legacy_crypto.Session", _EmptySessionCtx),
+    ):
+        rc = reseal_main(["--dry-run"])
+
+    assert rc == 0
+    cli_captured = capsys.readouterr()
+    assert "WARNING" in cli_captured.err
+    assert "VERIFICATION_STORAGE_DIR" in cli_captured.err
+    assert str(missing_dir) not in cli_captured.err
+    assert json.loads(cli_captured.out) == {
+        "dry_run": True,
+        "duplicates_merged": 0,
+        "files_already_current": 0,
+        "files_resealed": 0,
+        "lookup_keys_updated": 0,
+        "placeholders_already_current": 0,
+        "placeholders_resealed": 0,
+    }
+
+
 @pytest.mark.skipif(
     not os.environ.get("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL not set; skipping PostgreSQL re-seal integration test.",

@@ -299,6 +299,11 @@ def reseal_verification_files(
         }
     )
     if not storage_dir.is_dir():
+        print(
+            "WARNING: verification storage directory does not exist; "
+            "0 verification files checked (check VERIFICATION_STORAGE_DIR).",
+            file=sys.stderr,
+        )
         return dict(sorted(counts.items()))
 
     secrets = _resolve_legacy_secrets(

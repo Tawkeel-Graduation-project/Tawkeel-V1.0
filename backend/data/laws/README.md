@@ -10,7 +10,7 @@ Three Egyptian laws, one JSON object per article. The text was read from Officia
 
 ## Status
 
-- **The chat uses `labor-14-2025.jsonl`.** `scripts/load_corpus.py` loads it by default and then deletes the repealed Law 12/2003 (SCRUM-508). `backend/data/labor_law.jsonl` (Law 12/2003) is kept only for the old evaluations. The other two laws are not loaded yet.
+- **The chat uses `labor-14-2025.jsonl`.** `scripts/load_corpus.py` loads it by default and then deletes the repealed Law 12/2003 (SCRUM-508). `backend/data/labor_law.jsonl` (Law 12/2003) is kept only for the old evaluations, which need it loaded with `--keep-repealed`; the retrieval eval for Law 14/2025 uses `retrieval_eval_set_law14_2025.jsonl`. The other two laws are not loaded yet.
 - **The labour file was checked in full** (11 Dec 2026): every word and number was compared with the text inside the Gazette PDF, and each difference was checked on the page image. About 547 OCR mistakes were fixed, in 207 of the 311 records.
 - **The other two files were checked only by sample,** because their PDFs have no usable text to compare with. They probably still have OCR mistakes.
 - **Not checked by a lawyer.** Check any quote against the Gazette page.

@@ -1,7 +1,8 @@
 """SCRUM-508: loading Labour Law 14/2025 removes the repealed Law 12/2003.
 
 The old law's articles (and its issuing articles) are deleted only once every
-article of the new law is stored, so the chat always has a labour law.
+article of the new law's full text is stored, so the chat always has a whole
+labour law.
 """
 
 from pathlib import Path
@@ -12,9 +13,11 @@ import pytest
 
 from scripts.load_corpus import (
     DEFAULT_CORPUS,
+    FULL_TEXT,
     ISSUING_SUFFIX,
     REPEALED_BY,
     Article,
+    full_text_of,
     read_corpus,
     repealed_sources,
     retire_repealed,
@@ -68,7 +71,7 @@ def test_repealed_sources_cover_body_and_issuing_articles() -> None:
 def test_old_law_is_deleted_once_the_new_one_is_stored() -> None:
     stored = [(a.source_name, a.article_number) for a in new_law()] + [(OLD, "1")]
     session = session_with(stored, deleted=216)
-    assert retire_repealed(session, new_law()) == 216
+    assert retire_repealed(session, new_law(), full_text=new_law()) == 216
     statement = session.execute.call_args_list[1].args[0]
     sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
     assert sql.startswith("DELETE FROM legal_chunks")
@@ -81,7 +84,7 @@ def test_nothing_is_deleted_if_a_new_article_is_missing() -> None:
     stored = [(NEW, "1"), (OLD, "1")]  # issuing 12 and body 2 are missing
     session = session_with(stored)
     with pytest.raises(RuntimeError, match="2 articles of the new law are not stored"):
-        retire_repealed(session, new_law())
+        retire_repealed(session, new_law(), full_text=new_law())
     assert session.execute.call_count == 1  # only the select, no delete
     session.commit.assert_not_called()
 
@@ -89,4 +92,49 @@ def test_nothing_is_deleted_if_a_new_article_is_missing() -> None:
 def test_a_law_that_repeals_nothing_touches_nothing() -> None:
     session = Mock()
     assert retire_repealed(session, [Article(OLD, "1", "نص")]) == 0
+    session.execute.assert_not_called()
+
+
+# --- after review (#567) ------------------------------------------------------
+
+
+def stored_pairs(articles: list[Article]) -> list[tuple[str, str | None]]:
+    return [(a.source_name, a.article_number) for a in articles]
+
+
+def test_full_text_of_labour_law_2025_is_all_311_articles() -> None:
+    assert FULL_TEXT[NEW] == DEFAULT_CORPUS
+    full = full_text_of([Article(NEW, "1", "نص")])
+    assert len(full) == 311
+    assert sum(a.source_name == NEW + ISSUING_SUFFIX for a in full) == 13
+
+
+def test_a_part_of_the_new_law_does_not_delete_the_old_one() -> None:
+    """Ten articles loaded and stored: the other 301 are missing, so 12/2003 stays."""
+    part = read_corpus(DEFAULT_CORPUS)[:10]
+    session = session_with(stored_pairs(part) + [(OLD, "1")])
+    with pytest.raises(
+        RuntimeError, match="301 articles of the new law are not stored"
+    ):
+        retire_repealed(session, part)
+    assert session.execute.call_count == 1  # only the select, no delete
+    session.commit.assert_not_called()
+
+
+def test_the_whole_law_stored_deletes_the_old_one_even_from_a_part() -> None:
+    """A later partial load is fine once the whole law is already stored."""
+    full = read_corpus(DEFAULT_CORPUS)
+    session = session_with(stored_pairs(full) + [(OLD, "1")], deleted=208)
+    assert retire_repealed(session, full[:10]) == 208
+
+
+def test_a_repealing_law_with_no_full_text_listed_keeps_the_old_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.load_corpus as load_corpus
+
+    monkeypatch.setattr(load_corpus, "FULL_TEXT", {})
+    session = session_with(stored_pairs(new_law()))
+    with pytest.raises(RuntimeError, match="No full text listed"):
+        retire_repealed(session, new_law())
     session.execute.assert_not_called()

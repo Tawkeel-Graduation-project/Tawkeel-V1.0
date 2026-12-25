@@ -18,9 +18,11 @@ is skipped, so only new articles are embedded. The original text is stored
 for display; only the embedding uses the normalized text.
 
 A law that repeals an older one (``REPEALED_BY``) replaces it: once every
-article of the new law is stored, the old law's articles, issuing articles
-included, are deleted, so the chat can no longer cite a repealed law. If any
-new article is missing, nothing is deleted. ``--keep-repealed`` skips this.
+article of the new law's full text (``FULL_TEXT``, not just the file loaded)
+is stored, the old law's articles, issuing articles included, are deleted, so
+the chat can no longer cite a repealed law. If any article is missing, or the
+new law has no full text listed, nothing is deleted. ``--keep-repealed``
+skips this.
 """
 
 from __future__ import annotations
@@ -72,6 +74,12 @@ ISSUING_SUFFIX = " (مواد الإصدار)"
 # «يُلغى القانون رقم ١٢ لسنة ٢٠٠٣ بإصدار قانون العمل».
 REPEALED_BY = {
     "قانون العمل رقم 14 لسنة 2025": ("قانون العمل رقم 12 لسنة 2003",),
+}
+
+# New law -> its full text. The repealed law is deleted only once all of it is
+# stored: a part of the law (a test file, a subset) never retires the old one.
+FULL_TEXT = {
+    "قانون العمل رقم 14 لسنة 2025": DEFAULT_CORPUS,
 }
 
 # The heading line a Gazette record starts with: «مادة (١) :» or «( المادة الأولى )».
@@ -164,22 +172,42 @@ def repealed_sources(articles: list[Article]) -> list[str]:
     return [source for name in old for source in (name, name + ISSUING_SUFFIX)]
 
 
-def retire_repealed(session: Session, articles: list[Article]) -> int:
+def full_text_of(articles: list[Article]) -> list[Article]:
+    """Every article of the repealing laws in ``articles``, from ``FULL_TEXT``."""
+    laws = {a.source_name.removesuffix(ISSUING_SUFFIX) for a in articles}
+    full: list[Article] = []
+    for law in sorted(laws & REPEALED_BY.keys()):
+        if law not in FULL_TEXT:
+            raise RuntimeError(
+                f"No full text listed for {law}; the repealed law was kept."
+            )
+        sources = (law, law + ISSUING_SUFFIX)
+        full += [a for a in read_corpus(FULL_TEXT[law]) if a.source_name in sources]
+    return full
+
+
+def retire_repealed(
+    session: Session,
+    articles: list[Article],
+    full_text: list[Article] | None = None,
+) -> int:
     """Delete the articles of the laws ``articles`` repeal; returns how many.
 
-    Nothing is deleted unless every one of ``articles`` is stored, so the chat
-    is never left without the law in force.
+    Nothing is deleted unless every article of the new law's full text
+    (``full_text``, by default from ``FULL_TEXT``) is stored, so the chat is
+    never left with only part of the law in force.
     """
     old = repealed_sources(articles)
     if not old:
         return 0
+    required = full_text_of(articles) if full_text is None else full_text
     stored = {
         (name, number)
         for name, number in session.execute(
             select(LegalChunk.source_name, LegalChunk.article_number)
         )
     }
-    missing = [a for a in articles if (a.source_name, a.article_number) not in stored]
+    missing = [a for a in required if (a.source_name, a.article_number) not in stored]
     if missing:
         raise RuntimeError(
             f"{len(missing)} articles of the new law are not stored; "

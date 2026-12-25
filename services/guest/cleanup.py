@@ -1,9 +1,10 @@
 """Delete idle and expired guest sessions (SCRUM-541).
 
 Run by ``scripts.cleanup_guests`` from a cron job (every 15 minutes; see
-docs/integration-plan.md). A session is due when it is past ``expires_at``, or
-when ``last_active_at`` is older than the idle limit plus a grace margin, so a
-session still in use is never deleted mid-request.
+docs/integration-plan.md). A session is due when a grace margin has
+passed since ``expires_at``, or since ``last_active_at`` reached the idle
+limit, so a request that started just before either limit can finish before its
+session is deleted.
 
 Each batch locks its sessions with ``FOR UPDATE SKIP LOCKED``, deletes them one
 by one through ``delete_guest_session_data`` (conversations, messages and
@@ -42,9 +43,9 @@ class CleanupResult:
 
 
 def due_condition(now: datetime, idle: timedelta, grace: timedelta):
-    """Sessions past their absolute expiry, or idle past idle + grace."""
+    """Sessions past their absolute expiry or their idle limit by the grace margin."""
     return or_(
-        GuestSession.expires_at <= now,
+        GuestSession.expires_at <= now - grace,
         GuestSession.last_active_at < now - idle - grace,
     )
 

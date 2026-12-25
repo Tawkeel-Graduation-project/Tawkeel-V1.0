@@ -7,7 +7,9 @@ response. See docs/api-versioning.md.
 
 from datetime import UTC, date, datetime, time
 from email.utils import format_datetime
+from urllib.parse import quote
 
+from starlette._utils import get_route_path  # what the router itself matches on
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -21,9 +23,15 @@ UNVERSIONED_ONLY = frozenset(
 
 
 def without_version(path: str) -> str:
-    """``/v1/auth/login`` -> ``/auth/login``; other paths are unchanged. Use it
-    before comparing a request path, so both mounts are treated the same."""
+    """``/v1/auth/login`` -> ``/auth/login``; other paths are unchanged."""
     return path[len(V1_PREFIX) :] if path.startswith(f"{V1_PREFIX}/") else path
+
+
+def api_path(scope: Scope) -> str:
+    """The request path without the ASGI ``root_path`` (set when the app is served
+    under a prefix, which servers put in front of ``path``) and without ``/v1``.
+    Use it before comparing a request path, so every mount is treated the same."""
+    return without_version(get_route_path(scope))
 
 
 def _midnight_utc(day: date) -> datetime:
@@ -46,24 +54,24 @@ class UnversionedDeprecationMiddleware:
         self.sunset = format_datetime(_midnight_utc(sunset), usegmt=True)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] != "http"
-            or scope["path"] in UNVERSIONED_ONLY
-            or without_version(scope["path"]) != scope["path"]
-        ):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        path = get_route_path(scope)
+        if path in UNVERSIONED_ONLY or without_version(path) != path:
+            await self.app(scope, receive, send)
+            return
+        # Encoded here, not copied from raw_path: a server may accept characters
+        # such as > ; , " unencoded, and they would break out of the <...>.
+        root_path = scope.get("root_path", "").rstrip("/")
+        successor = quote(f"{root_path}{V1_PREFIX}{path}", safe="/")
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start" and "endpoint" in scope:
                 headers = MutableHeaders(scope=message)
                 headers["Deprecation"] = self.deprecation
                 headers["Sunset"] = self.sunset
-                # The path as sent (still percent-encoded), without the query.
-                raw_path = scope["raw_path"].split(b"?")[0].decode("latin-1")
-                headers.append(
-                    "Link", f'<{V1_PREFIX}{raw_path}>; rel="successor-version"'
-                )
+                headers.append("Link", f'<{successor}>; rel="successor-version"')
             await send(message)
 
         await self.app(scope, receive, send_with_headers)

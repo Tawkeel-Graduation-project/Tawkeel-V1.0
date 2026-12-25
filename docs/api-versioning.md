@@ -32,7 +32,7 @@ Link: </v1/auth/login>; rel="successor-version"
 
 - `Deprecation` ([RFC 9745](https://www.rfc-editor.org/rfc/rfc9745)): since when the path is deprecated, as a Unix time (25 December 2026). Fixed in `backend/app/core/versioning.py`.
 - `Sunset` ([RFC 8594](https://www.rfc-editor.org/rfc/rfc8594)): the planned removal date, from `API_UNVERSIONED_SUNSET` (default `2027-02-15`).
-- `Link`: the same path under `/v1`, without the query string.
+- `Link`: the same path under `/v1`, percent-encoded, without the query string. If the app is served under a prefix (ASGI `root_path`), the prefix is included: `</api/v1/auth/login>`.
 
 Unknown URLs, CORS preflight responses, `/health` and the API docs don't carry them, nor does an unhandled `500`.
 
@@ -60,6 +60,6 @@ Emailed links (`/verify-email`, `/reset-password`) open the frontend (`FRONTEND_
 ## For backend developers
 
 - Add new routers to `api` in `backend/app/main.py`, not to `app`; they then appear on both paths.
-- Never compare `request.url.path` directly: use `without_version()` from `app.core.versioning`. The handler that hides submitted values in `422` errors depends on it.
+- Never compare `request.url.path` directly: use `api_path(request.scope)` from `app.core.versioning`, which removes the ASGI `root_path` and `/v1`. The handler that hides submitted values in `422` errors depends on it.
 - Never put the request path in a rate-limit key.
 - Tests that walk every route use `api_operations()` and `MOUNTS` from `backend/tests/api_routes.py`.

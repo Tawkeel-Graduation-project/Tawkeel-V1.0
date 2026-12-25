@@ -30,7 +30,7 @@ from app.core.logging import configure_logging
 from app.core.versioning import (
     V1_PREFIX,
     UnversionedDeprecationMiddleware,
-    without_version,
+    api_path,
 )
 from app.core.warmup import start_warmup
 from app.guest.router import router as guest_router
@@ -137,7 +137,7 @@ async def sensitive_validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
     """Redact submitted values from client, lawyer, auth, and retrieval errors."""
-    if not without_version(request.url.path).startswith(
+    if not api_path(request.scope).startswith(
         (
             "/audit",  # GET /audit itself has no trailing slash
             "/auth/",

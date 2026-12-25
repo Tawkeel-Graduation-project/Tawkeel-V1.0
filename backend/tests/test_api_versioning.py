@@ -299,9 +299,59 @@ def test_link_keeps_the_path_encoded_and_drops_the_query(client) -> None:
     resp = client.get("/legal/a%0D%0AX-Evil:%201?token=secret")
     assert resp.status_code == 404
     assert resp.headers["link"] == (
-        '</v1/legal/a%0D%0AX-Evil:%201>; rel="successor-version"'
+        '</v1/legal/a%0D%0AX-Evil%3A%201>; rel="successor-version"'
     )
     assert "x-evil" not in resp.headers
+
+
+@pytest.mark.parametrize("sent_encoded", [True, False])
+def test_link_encodes_characters_that_would_end_the_url(client, sent_encoded) -> None:
+    async def server(scope, receive, send):
+        if scope["type"] == "http" and not sent_encoded:
+            # A server passes on what the client sent, even unencoded.
+            scope["raw_path"] = scope["path"].encode()
+        await app(scope, receive, send)
+
+    resp = TestClient(server).get("/legal/a%3E%3B%2C%22%20مادة")
+
+    assert resp.status_code == 404
+    assert resp.headers["link"] == (
+        '</v1/legal/a%3E%3B%2C%22%20%D9%85%D8%A7%D8%AF%D8%A9>; rel="successor-version"'
+    )
+
+
+# --- served under a prefix (ASGI root_path) -------------------------------------------
+
+
+@pytest.fixture
+def prefixed(client):
+    return TestClient(app, root_path="/api", raise_server_exceptions=False)
+
+
+# Servers put root_path in front of the path; some proxies set it but send the
+# path without it. The router accepts both.
+@pytest.mark.parametrize("sent", ["/api", ""])
+def test_root_path_does_not_hide_the_version(prefixed, sent) -> None:
+    old = prefixed.get(f"{sent}/auth/me")
+    new = prefixed.get(f"{sent}/v1/auth/me")
+    assert old.status_code == new.status_code == 401
+    assert old.headers["link"] == '</api/v1/auth/me>; rel="successor-version"'
+    assert "deprecation" in old.headers
+    assert not {"deprecation", "sunset", "link"} & set(new.headers)
+    health = prefixed.get(f"{sent}/health")
+    assert health.status_code == 200 and "deprecation" not in health.headers
+
+
+@pytest.mark.parametrize("mount", MOUNTS)
+@pytest.mark.parametrize("sent", ["/api", ""])
+def test_root_path_does_not_turn_off_redaction(prefixed, sent, mount) -> None:
+    resp = prefixed.post(
+        f"{sent}{mount}/auth/login",
+        json={"email": "a@example.com", "password": SECRET * 20},
+    )
+    assert resp.status_code == 422
+    assert SECRET not in resp.text
+    assert set(resp.json()["detail"][0]) == {"loc", "msg", "type"}
 
 
 def test_unknown_urls_are_not_called_deprecated(client) -> None:

@@ -69,11 +69,20 @@ class UserLogin(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    """Response returned upon successful authentication."""
+    """Response of login, refresh and password change: a new token pair."""
 
-    access_token: str
+    access_token: str = Field(repr=False)
     token_type: str = "bearer"
     expires_in: int
+    # SCRUM-567: single use; exchange it at POST /auth/refresh.
+    refresh_token: str = Field(repr=False)
+    refresh_expires_in: int
+
+
+class RefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    refresh_token: str = Field(min_length=1, max_length=512, repr=False)
 
 
 class UserResponse(BaseModel):

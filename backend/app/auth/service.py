@@ -14,8 +14,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.email import normalize_email
-from app.auth.schemas import UserLogin, UserRegister
-from app.auth.security import hash_password, verify_dummy_password, verify_password
+from app.auth.refresh_tokens import IssuedRefreshToken
+from app.auth.schemas import TokenResponse, UserLogin, UserRegister
+from app.auth.security import (
+    create_access_token,
+    hash_password,
+    verify_dummy_password,
+    verify_password,
+)
+from app.core.config import Settings
 from app.db.models import LawyerProfile, User
 
 
@@ -98,3 +105,17 @@ def authenticate_user(db: Session, data: UserLogin) -> User:
         db.refresh(user)
 
     return user
+
+
+def token_response(issued: IssuedRefreshToken, settings: Settings) -> TokenResponse:
+    """The access and refresh tokens of one session, as returned to the client."""
+    return TokenResponse(
+        access_token=create_access_token(
+            subject=str(issued.user.id),
+            password_changed_at=issued.user.password_changed_at,
+            session_id=issued.family_id,
+        ),
+        expires_in=settings.access_token_expire_minutes * 60,
+        refresh_token=issued.raw_token,
+        refresh_expires_in=issued.expires_in,
+    )

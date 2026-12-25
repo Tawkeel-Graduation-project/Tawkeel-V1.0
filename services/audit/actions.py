@@ -72,6 +72,9 @@ class AuditAction(StrEnum):
     # Account settings (SCRUM-565): changed field names only, never values
     ACCOUNT_UPDATED = "account.updated"
     ACCOUNT_PASSWORD_CHANGED = "account.password_changed"
+    # Emailed links (SCRUM-562): no values, never the token, link or password
+    ACCOUNT_EMAIL_VERIFIED = "account.email_verified"
+    ACCOUNT_PASSWORD_RESET = "account.password_reset"
 
 
 # Actions that may be logged by the system actor (UUID zero)

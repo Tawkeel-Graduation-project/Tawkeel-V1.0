@@ -3,9 +3,18 @@
 import sys
 from decimal import Decimal
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -15,6 +24,25 @@ if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
 JWT_ALGORITHM = "HS256"
+EMAIL_PROVIDERS = ("console", "resend")
+
+
+def _is_public_https_url(url: str) -> bool:
+    """https with a host that is not this machine (localhost or loopback)."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if parts.scheme != "https" or not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return True  # a domain name
+    return not (address.is_loopback or address.is_unspecified)
 
 
 class ModelPrice(BaseModel):
@@ -36,6 +64,23 @@ class Settings(BaseSettings):
     login_rate_limit_email_max_failures: int = Field(default=5, ge=1, le=100)
     login_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_max_tracked_keys: int = Field(default=10_000, ge=1, le=10_000)
+
+    # Email (SCRUM-562). "console" logs each email instead of sending it (local
+    # development and tests only; refused when APP_ENV=production). "resend"
+    # sends through Resend and needs RESEND_API_KEY.
+    email_provider: str = Field(default="console")
+    resend_api_key: SecretStr | None = Field(default=None)
+    resend_api_base: str = Field(default="https://api.resend.com")
+    resend_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+    email_from: str = Field(default="Tawkeel <onboarding@resend.dev>")
+    # Where the emailed links point (the Next.js app), without a trailing slash.
+    frontend_url: str = Field(default="http://localhost:3000")
+    email_verification_token_ttl_hours: int = Field(default=24, ge=1, le=168)
+    password_reset_token_ttl_minutes: int = Field(default=30, ge=5, le=120)
+    # forgot-password and resend-verification, per process (in memory).
+    email_rate_limit_per_email: int = Field(default=3, ge=1, le=100)
+    email_rate_limit_per_ip: int = Field(default=10, ge=1, le=1000)
+    email_rate_limit_window_seconds: int = Field(default=3600, ge=60, le=86400)
 
     # Guest abuse protection & CAPTCHA (SCRUM-491, SCRUM-555)
     turnstile_enabled: bool = Field(default=False)
@@ -221,6 +266,64 @@ class Settings(BaseSettings):
         if not model:
             raise ValueError("llm_model must not be empty")
         return model
+
+    @field_validator("email_provider")
+    @classmethod
+    def validate_email_provider(cls, v: str) -> str:
+        provider = v.strip().lower()
+        if provider not in EMAIL_PROVIDERS:
+            raise ValueError(
+                f"EMAIL_PROVIDER must be one of: {', '.join(EMAIL_PROVIDERS)}"
+            )
+        return provider
+
+    @field_validator("resend_api_key")
+    @classmethod
+    def validate_resend_api_key(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is None or not v.get_secret_value().strip():
+            return None
+        if v.get_secret_value().startswith("replace_with"):
+            raise ValueError("RESEND_API_KEY must not be a placeholder value")
+        return v
+
+    @field_validator("frontend_url")
+    @classmethod
+    def validate_frontend_url(cls, v: str) -> str:
+        url = v.strip().rstrip("/")
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("FRONTEND_URL must start with http:// or https://")
+        return url
+
+    @field_validator("email_from")
+    @classmethod
+    def validate_email_from(cls, v: str) -> str:
+        sender = v.strip()
+        if not sender or "@" not in sender:
+            raise ValueError("EMAIL_FROM must contain an email address")
+        return sender
+
+    @model_validator(mode="after")
+    def validate_email_delivery(self) -> "Settings":
+        # SCRUM-562: the console sender writes live reset links to the logs and
+        # delivers nothing, so production must use a real provider.
+        if self.is_production and self.email_provider == "console":
+            raise ValueError(
+                "EMAIL_PROVIDER=console is not allowed when APP_ENV=production; "
+                "set EMAIL_PROVIDER=resend and RESEND_API_KEY"
+            )
+        if self.email_provider == "resend" and self.resend_api_key is None:
+            raise ValueError("RESEND_API_KEY is required when EMAIL_PROVIDER=resend")
+        # The emailed links carry live tokens and must open on the user's device.
+        if self.is_production and not _is_public_https_url(self.frontend_url):
+            raise ValueError(
+                "FRONTEND_URL must be an https URL and not localhost when "
+                "APP_ENV=production"
+            )
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
 
     @property
     def sqlalchemy_database_url(self) -> str:

@@ -123,7 +123,7 @@ From `backend/`, with the database up, migrated, and the shell set up as above:
 uv run python -m scripts.load_corpus
 ```
 
-It embeds and stores the 208 articles of Labour Law No. 12 of 2003 (`backend/data/labor_law.jsonl`) and skips articles already loaded. Note: that law was replaced by Labour Law No. 14 of 2025 (in force since 1 September 2025); loading the new law is open work.
+It embeds and stores the 311 articles of Labour Law No. 14 of 2025 (`backend/data/laws/labor-14-2025.jsonl`: 298 articles and 13 issuing articles) and skips articles already loaded. Law 14/2025 repealed Labour Law No. 12 of 2003 (issuing article 12), so once all 311 articles are stored, the old law's articles are deleted from the database; if any new article is missing, nothing is deleted. Pass `--keep-repealed` to keep them (SCRUM-508).
 
 ### 4. Optional: prepare the suggested questions
 

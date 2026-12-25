@@ -48,7 +48,7 @@ set -a; . ../.env; set +a
 export PYTHONPATH=..
 uv run alembic upgrade head
 uv run python -m scripts.seed          # demo accounts
-uv run python -m scripts.load_corpus   # labour-law articles, once
+uv run python -m scripts.load_corpus   # Labour Law 14/2025, once
 uv run uvicorn app.main:app --reload --reload-dir . --reload-dir ../services
 ```
 

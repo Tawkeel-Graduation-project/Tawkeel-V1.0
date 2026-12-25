@@ -695,3 +695,63 @@ async def test_a_cancelled_probe_lets_the_next_call_probe(meter, breaker, clock,
     with pytest.raises(asyncio.CancelledError):
         await task
     assert breaker.allow_primary()  # the next call probes again
+
+
+# --- admin diagnostics (review fix) ---------------------------------------------------
+
+
+@pytest.fixture
+def admin_llm():
+    from app.llm.router import get_provider
+
+    app.dependency_overrides[get_current_user] = lambda: _user("admin")
+    yield lambda provider: app.dependency_overrides.__setitem__(
+        get_provider, lambda: provider
+    )
+    app.dependency_overrides.clear()
+
+
+def test_llm_health_shows_an_openai_outage_behind_an_up_fallback(
+    meter, breaker, admin_llm
+):
+    class Down(Scripted):
+        async def health_check(self):
+            return False
+
+    context = UsageContext(user_id=USER, purpose=CHAT)
+    admin_llm(
+        FallbackProvider(
+            MeteredProvider(Down(name="openai", model="gpt-x"), context),
+            MeteredProvider(Scripted(name="local", model="qwen2.5:7b"), context),
+            breaker,
+        )
+    )
+    data = TestClient(app).get("/llm/health").json()
+    assert (data["provider"], data["healthy"], data["status"]) == (
+        "openai",
+        False,
+        "unreachable",
+    )
+    assert data["fallback"] == {
+        "provider": "local",
+        "model": "qwen2.5:7b",
+        "healthy": True,
+    }
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_llm_trial_never_answers_from_the_fallback(
+    meter, breaker, admin_llm, streaming
+):
+    provider, primary, local = _pair(
+        breaker,
+        [ProviderAuthError("HTTP 401")],
+        primary_chunks=[ProviderAuthError("HTTP 401")],
+        local_chunks=_chunks(),
+    )
+    admin_llm(provider)
+    resp = TestClient(app).post(
+        "/llm/trial", json={"prompt": "سؤال", "streaming": streaming}
+    )
+    assert resp.status_code == 503
+    assert local.calls == 0

@@ -584,6 +584,7 @@ def test_llm_health_never_returns_the_key(net) -> None:
         "model": "gpt-test",
         "status": "healthy",
         "healthy": True,
+        "fallback": None,
     }
     assert KEY not in resp.text
     assert net.requests[0].get_header("Authorization") == f"Bearer {KEY}"

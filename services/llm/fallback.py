@@ -406,7 +406,15 @@ class FallbackProvider(BaseLLMProvider):
                 yield chunk
 
     async def health_check(self) -> bool:
-        return await self.primary.health_check() or await self.fallback.health_check()
+        """The primary's health only: ``name`` and ``model_name`` are the
+        primary's, so an up fallback must not hide its outage."""
+        return await self.primary.health_check()
+
+
+def primary_of(provider: BaseLLMProvider) -> BaseLLMProvider:
+    """The configured provider without its fallback: what the admin
+    diagnostics (``/llm/health``, ``/llm/trial``) check and trial."""
+    return provider.primary if isinstance(provider, FallbackProvider) else provider
 
 
 def warn_if_unreachable(provider: BaseLLMProvider) -> None:

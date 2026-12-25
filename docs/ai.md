@@ -65,6 +65,8 @@ The local model gets the client's original text: redaction happens inside the Op
 
 Answers from the fallback are never saved in the answer cache (it is keyed by the primary model, so a saved local answer would come back after OpenAI recovers, without `degraded`).
 
+The admin diagnostics never hide an OpenAI outage behind the fallback: `GET /llm/health` reports OpenAI's own health in `healthy`, with the local model's in `fallback`, and `/llm/trial*` always call OpenAI, so a failure there is shown as one.
+
 `degraded` is `false` and `notice_ar` `null` for a normal answer (other intake endpoints always return `false`). The notice reads «المساعد يعمل حالياً بنموذج محلي، وقد تكون الإجابات أبطأ من المعتاد.»
 
 ## Evaluating the intake agent

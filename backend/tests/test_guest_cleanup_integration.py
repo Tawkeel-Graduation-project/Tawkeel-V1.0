@@ -189,15 +189,23 @@ def test_session_inside_the_grace_margin_is_untouched(db) -> None:
     assert not _exists(db, past_grace.id)
 
 
-def test_expired_session_is_deleted_even_if_recently_active(db) -> None:
-    expired = _guest(
-        db, idle_for=timedelta(seconds=10), expires_in=-timedelta(seconds=1)
+def test_expired_session_is_deleted_only_after_the_grace_margin(db) -> None:
+    # Both were active seconds ago, so only the absolute expiry can apply.
+    in_grace = _guest(
+        db, idle_for=timedelta(seconds=10), expires_in=-timedelta(minutes=1)
+    )
+    past_grace = _guest(
+        db,
+        idle_for=timedelta(seconds=10),
+        expires_in=-(GRACE + timedelta(minutes=1)),
     )
 
     result = _run(db)
 
     assert result.sessions == 1
-    assert not _exists(db, expired.id)
+    assert _exists(db, in_grace.id)
+    assert _data(db, in_grace) == (1, 2, 1)
+    assert not _exists(db, past_grace.id)
 
 
 def test_user_conversations_are_never_touched(db) -> None:

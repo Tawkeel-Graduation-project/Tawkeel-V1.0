@@ -99,9 +99,9 @@ class Settings(BaseSettings):
     # SCRUM-541 deletes sessions past either limit.
     guest_session_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
     guest_session_idle_minutes: int = Field(default=30, ge=5, le=1440)
-    # Cleanup job (SCRUM-541, scripts.cleanup_guests): an idle session is
-    # deleted only after idle minutes + this grace margin, so a session still
-    # in use is never caught mid-request. Expired sessions go at once.
+    # Cleanup job (SCRUM-541, scripts.cleanup_guests): a session is
+    # deleted only this grace margin after it expires or reaches the idle
+    # limit, so a session still in use is never caught mid-request.
     guest_cleanup_grace_minutes: int = Field(default=5, ge=0, le=120)
     # Sessions deleted per transaction (one commit per batch).
     guest_cleanup_batch_size: int = Field(default=100, ge=1, le=5000)

@@ -80,7 +80,7 @@ Errors (`detail`):
 | Call | Response |
 |---|---|
 | `GET /admin/verification/queue?limit=50&offset=0` | `[QueueItem]`, pending only, oldest submission first. `limit` 1–100. |
-| `GET /admin/lawyers/{profile_id}/verification-docs/{kind}` | the decrypted image, with its real `Content-Type` and `Cache-Control: no-store`. 404 if the profile or the image doesn't exist. Every view is audited. |
+| `GET /admin/lawyers/{profile_id}/verification-docs/{kind}` | the decrypted image, with its real `Content-Type`, `Cache-Control: no-store` and `Content-Disposition: attachment`. 404 if the profile or the image doesn't exist. Every view is audited. |
 | `POST /admin/lawyers/{profile_id}/verification/approve` | `AdminLawyer` |
 | `POST /admin/lawyers/{profile_id}/verification/reject` with `{"reason_code": "…", "note": "…"}` | `AdminLawyer` |
 

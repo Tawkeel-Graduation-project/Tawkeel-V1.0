@@ -60,6 +60,16 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret_key: SecretStr
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
+    # Refresh tokens (SCRUM-567). A token expires after this many days without a
+    # refresh; a session ends this many days after its login at the latest.
+    refresh_token_expire_days: int = Field(default=14, ge=1, le=90)
+    refresh_token_max_family_days: int = Field(default=30, ge=1, le=365)
+    # Presenting a used token again within this time, while its replacement is
+    # unused, is refused but does not revoke the session. 0 = always revoke.
+    refresh_reuse_grace_seconds: int = Field(default=30, ge=0, le=300)
+    # /auth/refresh requests per client IP, per process (in memory).
+    refresh_rate_limit_per_ip: int = Field(default=60, ge=1, le=10_000)
+    refresh_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_ip_max_failures: int = Field(default=20, ge=1, le=100)
     login_rate_limit_email_max_failures: int = Field(default=5, ge=1, le=100)
     login_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)

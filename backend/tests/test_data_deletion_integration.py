@@ -150,6 +150,7 @@ def _lawyer(db: Session) -> LawyerProfile:
         years_experience=7,
         bio="محامٍ عمالي",
         bar_card_number="BAR-1",
+        rating=4.5,
         verified=True,
         verified_at=datetime(2026, 1, 1),
     )
@@ -464,7 +465,7 @@ def test_lawyer_without_open_cases_is_anonymized(db, api, store) -> None:
         ]
     )
     db.commit()
-    store.save(profile.id, "id_card", b"\xff\xd8\xff\xe0id")
+    store.save(profile.id, "id_front", b"\xff\xd8\xff\xe0id")
     store.save(profile.id, "selfie", b"\x89PNG\r\n\x1a\nme")
 
     resp = _delete(api, lawyer)
@@ -478,7 +479,7 @@ def test_lawyer_without_open_cases_is_anonymized(db, api, store) -> None:
     assert [p.niches, p.city, p.fee_min, p.fee_max, p.bio, p.bar_card_number] == [
         None
     ] * 6
-    assert (p.years_experience, p.verified_at) == (None, None)
+    assert (p.years_experience, p.verified_at, p.rating) == (None, None, None)
     declined = db.get(Request, pending.id)
     assert (declined.status, declined.decline_reason) == ("declined", None)
     # the client's history with this lawyer stays
@@ -487,7 +488,7 @@ def test_lawyer_without_open_cases_is_anonymized(db, api, store) -> None:
     assert _count(db, AvailabilitySlot, AvailabilitySlot.lawyer_id == profile.id) == 0
     assert _count(db, AvailabilityBlock, AvailabilityBlock.lawyer_id == profile.id) == 0
     assert _count(db, Document, Document.owner_id == lawyer.id) == 0
-    assert not store.exists(profile.id, "id_card")
+    assert not store.exists(profile.id, "id_front")
     assert not store.exists(profile.id, "selfie")
     assert db.get(User, lawyer.id).deleted_at is not None
 

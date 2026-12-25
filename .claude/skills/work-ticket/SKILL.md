@@ -29,7 +29,10 @@ The team is moving from Jira to GitHub. Until the developer says the move is fin
 
 Each Jira ticket `SCRUM-<n>` has one GitHub issue titled `SCRUM-<n>: <summary>` (with the same key in the Project's **Jira key** field). Issues made after the move may have no Jira ticket: then work on GitHub only, and say so in the report.
 
-**If Jira and GitHub disagree** (status, assignee, description, acceptance criteria), Jira is the source of truth for now. Tell the developer what differs; don't fix the other side quietly.
+**If Jira and GitHub disagree**, follow the same sync rules as `/review-main` (step 7 of `.claude/skills/review-main/SKILL.md`), and tell the developer what you changed:
+- **Status:** the side that is behind moves forward to match the other, never backward. On the developer's own tickets, at any status. On teammates' tickets, only when one side is Done and the work is merged to main; otherwise tell the developer and change nothing. Before moving anything to Done, check its acceptance criteria on main: if they are not met, move it only as far as In Review (own ticket) or leave it (teammate's ticket).
+- **Closed on GitHub as not planned:** don't move the Jira status; add the `wont-do` label to the Jira ticket.
+- **Every other field** (assignee, title, labels, sprint, description, acceptance criteria): Jira wins, so update GitHub to match Jira.
 
 ### Jira
 
@@ -252,7 +255,7 @@ Five lines at most:
 - what changed;
 - how it was checked;
 - the PR link;
-- anything left or found (with the Jira and GitHub comment links), and any place where Jira and GitHub disagreed;
+- anything left or found (with the Jira and GitHub comment links), and any place where Jira and GitHub disagreed and what was synced;
 - the developer's next ready ticket (same queries as step 2b, Jira and GitHub).
 
 ## 9. After merge
@@ -263,4 +266,4 @@ Five lines at most:
 
 ## When the move is finished
 
-When the developer says the team has stopped using Jira: delete the "Tracking" rules about Jira and "Jira is the source of truth", make GitHub issues (`#<issue>`) the main input, and drop the JQL queries and Jira steps. Keep the `SCRUM-<n>` titles for history.
+When the developer says the team has stopped using Jira: delete the "Tracking" rules about Jira and the Jira/GitHub sync rules (here and in `/review-main` step 7), make GitHub issues (`#<issue>`) the main input, and drop the JQL queries and Jira steps. Keep the `SCRUM-<n>` titles for history.

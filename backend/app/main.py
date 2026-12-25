@@ -20,6 +20,7 @@ from services.llm.usage import configure_meter, get_meter
 from services.security.verification_storage import require_verification_key
 
 from app.account.router import router as account_router
+from app.account.settings import router as account_settings_router
 from app.admin.router import router as admin_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
@@ -149,8 +150,9 @@ async def sensitive_validation_exception_handler(
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-# Everything except /auth, /guest, /legal, /me/consents, /me/delete-data and
-# /health needs the current terms and privacy consents (SCRUM-558).
+# Everything except /auth, /guest, /legal, /me/consents, /me/delete-data,
+# GET /me/account, POST /me/password and /health needs the current terms and
+# privacy consents (SCRUM-558).
 CONSENTED = [Depends(require_consent)]
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
 app.include_router(guest_router, prefix="/guest", tags=["guest"])
@@ -158,6 +160,8 @@ app.include_router(legal_router, prefix="/legal", tags=["legal"])
 app.include_router(consents_router, prefix="/me", tags=["legal"])
 # No consent needed to delete your data (SCRUM-560).
 app.include_router(account_router, prefix="/me", tags=["account"])
+# Account settings (SCRUM-565): PATCH /me/account checks consent itself.
+app.include_router(account_settings_router, prefix="/me", tags=["account"])
 for router, prefix in (
     (audit_router, "audit"),
     (retrieval_router, "retrieval"),

@@ -69,6 +69,34 @@ The hashing and token-expiry review findings were addressed and independently re
 
 JWT decoding pins `HS256` and requires `sub`, `iat`, and `exp`. Injected-time expiry, algorithm allow-list, and missing-exp tests are in `backend/tests/test_auth_security.py`. `/auth/` validation errors redact submitted values and retain field details; `test_auth_validation_errors_redact_passwords_and_keep_field_details` in `backend/tests/test_auth_integration.py` covers that behavior. Limiter unit and PostgreSQL integration tests are in `backend/tests/test_rate_limit.py` and `backend/tests/test_auth_integration.py`. These checks do not amount to an external security audit.
 
+## Guest access (SCRUM-538)
+
+Guests use the legal assistant without an account. The code is in `backend/app/guest/` (routes and dependencies) and `services/guest/` (sessions and deletion).
+
+**Credential.** `POST /guest/session` returns an opaque bearer token, `gst_` followed by 32 random bytes from `secrets`. The frontend sends it as `Authorization: Bearer gst_…`, like a user token. It is not a cookie: the frontend calls the API from another origin, and the API is bearer-only (`allow_credentials=False`, no CSRF protection). The database stores only the token's SHA-256, the SHA-256 of the browser's `device_id` (for the per-device AI limit) and no IP address. It replaces the SCRUM-491 guest JWT, which was signed with `JWT_SECRET_KEY` like user tokens. A guest token is not a JWT, so `get_current_user` cannot decode it, and a user JWT never matches a stored guest hash.
+
+**Lifetime.** A session ends after `GUEST_SESSION_TTL_SECONDS` (24 h) or `GUEST_SESSION_IDLE_MINUTES` (30) without a request, whichever comes first. Any guest route then answers `401` with `{"detail": {"code": "guest_session_invalid", "message_ar"}}`, the same for a missing, unknown, tampered, expired or idle token. `last_active_at` is written at most once a minute per session. **Frontend on a guest 401:** forget the token and the local chat, start a new session (`POST /guest/session`, then the notice again), and tell the user that the previous chat expired.
+
+**Notice.** Before the first question the guest accepts the guest notice (`GET /legal/guest_notice`) with `POST /guest/notice {"version"}`. The session stores the version, the text's SHA-256 and the time. Without the current version the chat answers `403 notice_required`. The current text `guest-notice-2026-12-v1` is a **DRAFT — PENDING LEGAL REVIEW** (`DRAFT_PENDING_LEGAL_REVIEW` in `services/legal/registry.py`); the approved text will be `v2`, and every guest accepts it again.
+
+**Chat.** `POST /guest/chat` and `/guest/chat/stream` take the same body and return the same answer as `/client/chat`: `services.rag.chat.ask`/`ask_stream`, the same redaction scope per conversation, and usage metered under `guest_session_id`. A guest conversation has `guest_session_id` set and `user_id` NULL (a check constraint allows exactly one owner); moving it into an account later (SCRUM-544) is one UPDATE of those two columns. Checks before a question, in order: session (401), SCRUM-491 per-IP and per-device AI limit (429), notice (403), then the quota hook `app/guest/quota.py::enforce_guest_question_quota` for SCRUM-490, all before the question is saved.
+
+**Isolation.** Guests read only their own session's conversations; any other id is `404`, like one that does not exist. Every user route rejects a guest token with `401`/`403`: `test_every_user_route_rejects_a_guest_token` calls each documented non-public route (49 today) with one. Guest routes reject user tokens. Admins can still open any conversation through the existing admin rule in `verify_conversation_ownership`.
+
+**Deletion.** `services/guest/deletion.py::delete_guest_session_data(session_id, db)` deletes the session; its conversations and messages go by `ON DELETE CASCADE`, its redaction mappings are deleted explicitly (they have no foreign key), and its `llm_usage` rows are kept with `guest_session_id` set to NULL, because the monthly team budget is summed from them and they hold no text. SCRUM-541's job calls it for sessions past either limit.
+
+| Endpoint | Credential | Body | Response |
+|---|---|---|---|
+| `POST /guest/session` | none (Turnstile when enabled) | `{"device_id", "captcha_token"?}` | `201 {"guest_token", "token_type": "bearer", "expires_in", "idle_timeout_seconds", "notice": {"version", "accepted"}}`; `403 captcha_failed`; `429 rate_limited` |
+| `GET /guest/session` | guest | | `{"expires_at", "last_active_at", "idle_timeout_seconds", "notice"}` |
+| `POST /guest/notice` | guest | `{"version"}` | as `GET /guest/session`; `409 stale_version` |
+| `POST /guest/chat` | guest + notice | `{"question", "conversation_id"?}` | as `POST /client/chat` |
+| `POST /guest/chat/stream` | guest + notice | as above | as `POST /client/chat/stream` (NDJSON) |
+| `GET /guest/conversations` | guest | | `[{"id", "type", "created_at"}]` |
+| `GET /guest/conversations/{id}` | guest | | one conversation; `404` if not this session's |
+
+Known limitations: the guest rate limits are in memory per process (as for login); the session's absolute lifetime is not extended by activity.
+
 ## Limitations and excluded work
 
 The current authentication scope does not include refresh tokens or revocation, email verification or password reset, or lawyer onboarding/profile management.

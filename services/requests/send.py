@@ -41,11 +41,13 @@ class LawyerUnavailableError(SendError):
 
 
 def list_verified_lawyers(db: Session) -> list[tuple[LawyerProfile, User]]:
-    """Verified lawyers with their user rows, by name. Unverified are never listed."""
+    """Verified lawyers with their user rows, by name. Unverified and deleted
+    accounts are never listed (deletion also clears ``verified``; the
+    ``deleted_at`` check does not rely on that)."""
     stmt = (
         select(LawyerProfile, User)
         .join(User, LawyerProfile.user_id == User.id)
-        .where(LawyerProfile.verified.is_(True))
+        .where(LawyerProfile.verified.is_(True), User.deleted_at.is_(None))
         .order_by(User.full_name, LawyerProfile.id)
     )
     return [(profile, user) for profile, user in db.execute(stmt).all()]

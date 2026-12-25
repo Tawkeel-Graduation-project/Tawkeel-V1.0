@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  BarChart3,
   Briefcase,
   CalendarDays,
   FileText,
@@ -12,7 +13,7 @@ import {
   Send,
   UserRound,
 } from "lucide-react";
-import type { Role } from "./auth/types";
+import { roleHome, type Role } from "./auth/types";
 
 export interface NavItem {
   label: string;
@@ -97,6 +98,18 @@ export const navigation: Record<Role, NavSection[]> = {
       items: [{ label: "الملف المهني", href: "/lawyer/profile", icon: Scale }],
     },
   ],
+  admin: [
+    {
+      items: [
+        {
+          label: "التقييم",
+          href: "/admin/eval",
+          icon: BarChart3,
+          description: "نتائج تشغيلات التقييم ومقاييسها",
+        },
+      ],
+    },
+  ],
 };
 
 export function flatNav(role: Role): NavItem[] {
@@ -105,7 +118,7 @@ export function flatNav(role: Role): NavItem[] {
 
 /** Active if exact match, or a nested route (but the role home only matches exactly). */
 export function isActive(pathname: string, href: string, role: Role) {
-  const home = role === "client" ? "/client" : "/lawyer";
+  const home = roleHome[role];
   if (href === home) return pathname === home;
   return pathname === href || pathname.startsWith(href + "/");
 }

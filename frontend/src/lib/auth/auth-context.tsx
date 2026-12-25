@@ -22,6 +22,7 @@ const EXPIRED_FLAG_KEY = "tawkeel.sessionExpired";
 const mockUsers: Record<Role, SessionUser> = {
   client: { id: "u-client-1", name: "أحمد محمود", email: "client@example.com", role: "client" },
   lawyer: { id: "u-lawyer-1", name: "أ. سارة عبد الرحمن", email: "lawyer@example.com", role: "lawyer" },
+  admin: { id: "u-admin-1", name: "فريق توكيل", email: "admin@example.com", role: "admin" },
 };
 
 // --- tiny external store over localStorage --------------------------------

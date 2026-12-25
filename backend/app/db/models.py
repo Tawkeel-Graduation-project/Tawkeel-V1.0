@@ -2,6 +2,15 @@ import uuid
 from datetime import date, datetime, time
 
 from pgvector.sqlalchemy import Vector
+from services.accounts.phone import PHONE_CHECK
+from services.lawyers.verification_states import (
+    REJECTED_HAS_REASON_CHECK,
+    REJECTION_NOTE_CHECK,
+    REJECTION_REASON_CHECK,
+    VERIFICATION_STATUS_CHECK,
+    VERIFIED_MATCHES_STATUS_CHECK,
+    VerificationStatus,
+)
 from services.requests.states import RequestStatus
 from sqlalchemy import (
     ARRAY,
@@ -10,6 +19,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -26,8 +36,16 @@ REQUEST_STATUS_CHECK = "status IN ({})".format(
 )
 
 
+def _initial_verification_status(context) -> str:
+    verified = context.get_current_parameters().get("verified")
+    return (
+        VerificationStatus.APPROVED if verified else VerificationStatus.NOT_SUBMITTED
+    ).value
+
+
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (CheckConstraint(PHONE_CHECK, name="ck_users_phone"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     full_name: Mapped[str | None]
@@ -38,10 +56,40 @@ class User(Base):
     # Set when the user deleted their data (SCRUM-560): the row is a tombstone
     # (anonymized, cannot sign in) kept so consents and audit events stay valid.
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
+    # +201XXXXXXXXX (services.accounts.phone); only the user and admins see it.
+    phone: Mapped[str | None] = mapped_column(String(16), default=None)
+    # Tokens issued before the last password change are refused (SCRUM-565).
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
 
 
 class LawyerProfile(Base):
     __tablename__ = "lawyer_profiles"
+    __table_args__ = (
+        CheckConstraint(
+            "rating IS NULL OR rating BETWEEN 1 AND 5", name="ck_lawyer_profiles_rating"
+        ),
+        CheckConstraint(
+            VERIFICATION_STATUS_CHECK, name="ck_lawyer_profiles_verification_status"
+        ),
+        CheckConstraint(
+            REJECTION_REASON_CHECK, name="ck_lawyer_profiles_rejection_reason_code"
+        ),
+        CheckConstraint(
+            VERIFIED_MATCHES_STATUS_CHECK, name="ck_lawyer_profiles_verified_status"
+        ),
+        CheckConstraint(
+            REJECTED_HAS_REASON_CHECK, name="ck_lawyer_profiles_rejected_reason"
+        ),
+        CheckConstraint(REJECTION_NOTE_CHECK, name="ck_lawyer_profiles_rejection_note"),
+        # The admin queue: pending, oldest submitted first.
+        Index(
+            "ix_lawyer_profiles_pending_submitted_at",
+            "submitted_at",
+            postgresql_where=text("verification_status = 'pending'"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), unique=True)
@@ -55,6 +103,25 @@ class LawyerProfile(Base):
     verified_at: Mapped[datetime | None] = mapped_column(default=None)
     verified_by: Mapped[uuid.UUID | None] = mapped_column(default=None)
     bar_card_number: Mapped[str | None] = mapped_column(String(64), default=None)
+    # 1.0-5.0, one decimal. Used to rank matches (SCRUM-352). Stays NULL outside
+    # the seed until reviews exist: SCRUM-579 computes it (with a minimum number
+    # of reviews). Matching treats NULL as "no rating" and sorts by the next key.
+    rating: Mapped[float | None] = mapped_column(
+        Numeric(2, 1, asdecimal=False), default=None
+    )
+    # SCRUM-548: the review workflow. ``verified`` stays what matching reads; a
+    # CHECK keeps them in step (approved <=> verified). A new row's status
+    # follows ``verified``, so seeds and tests that set it stay valid.
+    verification_status: Mapped[str] = mapped_column(
+        String(16),
+        default=_initial_verification_status,
+        server_default=VerificationStatus.NOT_SUBMITTED.value,
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rejection_reason_code: Mapped[str | None] = mapped_column(String(32))
+    # Shown to the lawyer; free text from the admin, cleared on delete-my-data.
+    rejection_note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -134,11 +201,55 @@ class Case(Base):
     )
 
 
-class Conversation(Base):
-    __tablename__ = "conversations"
+class GuestSession(Base):
+    """An anonymous guest using the legal assistant (SCRUM-538).
+
+    Only the SHA-256 of the bearer token is stored, and no IP address.
+    ``device_hash`` is the SHA-256 of the browser's device id, kept for the
+    per-device AI rate limit. SCRUM-541 deletes idle and expired sessions with
+    ``services.guest.deletion.delete_guest_session_data``.
+    """
+
+    __tablename__ = "guest_sessions"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    device_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_active_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # The guest notice accepted in this session (services.legal.registry).
+    notice_version: Mapped[str | None] = mapped_column(String(64))
+    notice_sha256: Mapped[str | None] = mapped_column(String(64))
+    notice_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        # Exactly one owner: a user, or a guest session (SCRUM-538). Moving a
+        # guest's chat to a new account (SCRUM-544) sets user_id and clears
+        # guest_session_id in one UPDATE.
+        CheckConstraint(
+            "(user_id IS NULL) <> (guest_session_id IS NULL)",
+            name="ck_conversations_one_owner",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    guest_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(
+            "guest_sessions.id",
+            ondelete="CASCADE",
+            name="fk_conversations_guest_session_id",
+        ),
+        index=True,
+    )
     type: Mapped[str]  # qa | intake | case_research
     # use_alter: requests -> conversations -> cases -> requests is a circle
     case_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -151,7 +262,11 @@ class Message(Base):
     __tablename__ = "messages"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"))
+    # CASCADE: deleting a guest session removes its conversations, and with
+    # them their messages (SCRUM-538). User deletion deletes messages first.
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE")
+    )
     sender: Mapped[str]  # user | assistant
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list | None] = mapped_column(JSONB)

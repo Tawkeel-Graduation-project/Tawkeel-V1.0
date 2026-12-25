@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validato
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+# backend/ locally, /app in the image: both hold data/eval/results.
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
@@ -47,7 +49,11 @@ class Settings(BaseSettings):
     guest_ai_ip_limit: int = Field(default=30, ge=1, le=1000)
     guest_ai_device_limit: int = Field(default=20, ge=1, le=1000)
     guest_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
-    guest_session_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    # Guest sessions (SCRUM-538). A session ends at whichever comes first: the
+    # absolute lifetime, or this many idle minutes since the last request.
+    # SCRUM-541 deletes sessions past either limit.
+    guest_session_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
+    guest_session_idle_minutes: int = Field(default=30, ge=5, le=1440)
 
     # AI endpoint rate limiting (SCRUM-520)
     ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)
@@ -81,6 +87,11 @@ class Settings(BaseSettings):
     redaction_hmac_key: SecretStr | None = Field(default=None)
     verification_encryption_key: SecretStr | None = Field(default=None)
     verification_storage_dir: str = Field(default=".verification_docs")
+    # A rejected lawyer's images are kept this long so they can replace just
+    # the bad one; then the purge job deletes them (SCRUM-556).
+    verification_rejected_retention_days: int = Field(default=14, ge=1, le=90)
+    # Saved evaluation runs shown on the admin screens (SCRUM-438, SCRUM-439).
+    eval_results_dir: Path = Field(default=BACKEND_ROOT / "data" / "eval" / "results")
 
     # Spending guard (SCRUM-484). Prices per model in USD per 1M tokens, as
     # JSON: LLM_PRICES='{"gpt-4o-mini": {"input_per_1m_usd": 0.15,

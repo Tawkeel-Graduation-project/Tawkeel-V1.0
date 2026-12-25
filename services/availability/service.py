@@ -76,6 +76,32 @@ def weekly_slots_by_lawyer(
     return found
 
 
+def upcoming_blocks_by_lawyer(
+    db: Session, lawyer_ids: Iterable[uuid.UUID], now: datetime
+) -> dict[uuid.UUID, list[tuple[datetime, datetime]]]:
+    """Time off that has not ended yet, as aware UTC (start, end), for many
+    lawyers in one query. No reasons: only the instants (SCRUM-352)."""
+    ids = list(lawyer_ids)
+    found: dict[uuid.UUID, list[tuple[datetime, datetime]]] = defaultdict(list)
+    if not ids:
+        return found
+    cutoff = now.astimezone(UTC).replace(tzinfo=None)
+    rows = db.execute(
+        select(
+            AvailabilityBlock.lawyer_id,
+            AvailabilityBlock.starts_at,
+            AvailabilityBlock.ends_at,
+        )
+        .where(AvailabilityBlock.lawyer_id.in_(ids), AvailabilityBlock.ends_at > cutoff)
+        .order_by(AvailabilityBlock.starts_at)
+    )
+    for lawyer_id, starts_at, ends_at in rows:
+        found[lawyer_id].append(
+            (starts_at.replace(tzinfo=UTC), ends_at.replace(tzinfo=UTC))
+        )
+    return found
+
+
 def replace_slots(
     db: Session,
     profile: LawyerProfile,

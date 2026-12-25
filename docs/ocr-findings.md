@@ -35,14 +35,15 @@ Chandra's overall score is worse because of one image, `tabled_data_02`, where i
 
 - **Length:** no page was longer than 2.5 times the median (1,404 characters), so there was no sign of runaway text.
 - **Reading by hand:** 131 of the 448 records were compared with the page images: 81 were correct, 22 had cosmetic errors and 28 had errors that matter. The 28 were fixed, each one checked on its page image.
-- **Word comparison for Law 14/2025:** 308 of 20,046 words, in 153 of 311 records, appear in neither text layer we compared with. These are suspects that still need checking on the page images.
+- **Full comparison for Law 14/2025:** the Gazette PDF of this law has its own text, so every word and number was compared with it. Each difference was then checked on the page image. This found about 547 OCR mistakes in 207 of the 311 records, out of about 20,000 words. All are fixed. Some changed the meaning: a minimum fine of «ألف» instead of «ألفى» (articles 283 and 287), «ويحظر» instead of «ويجوز» (article 141), and article numbers missing from two lists (articles 288 and 296).
 
 ## Known limits
 
 - **OCR can swap one real word for another,** and the sentence still looks normal. Automatic checks miss many of these, so legal text needs a check against the page.
-- **Only the 131 sampled records were read by hand.** The other 317 were not.
+- **The other two laws were only checked by sample.** Their PDFs have no usable text to compare with: 69 of their 137 records were read by hand, and the rest probably still have mistakes.
+- **If a PDF has usable text, read that text instead of using OCR.** It would have avoided most of these mistakes.
 - **The benchmark is small:** nine images, three per type.
-- **Error rate on the Gazette pages is not measured,** because there is no full correct text to compare with.
+- **Error rate on the Gazette pages is measured only for Law 14/2025,** because the other two laws have no correct text to compare with.
 - **Handwriting is weak:** even the best engine had a CER of 0.42. Nothing was tested on handwritten legal documents.
 - **Tables are scored unfairly:** Chandra keeps table structure, which the scores ignore.
 

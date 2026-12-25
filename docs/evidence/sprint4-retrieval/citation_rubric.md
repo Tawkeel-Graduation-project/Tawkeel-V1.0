@@ -45,7 +45,7 @@ Pick exactly one label per claim.
 
 - Use answers to the 20 questions in `eval/questions.csv` (one answer per question), or another set agreed with the team.
 - Review every claim in each answer. Don't review only the first claim.
-- A sample of 20 answers gives a 95% upper bound of about 14% for zero errors (see CLAUDE.md). Report that bound with the rates.
+- A sample of 20 answers gives a 95% upper bound of about 14% for zero errors (1 − 0.05^(1/20) ≈ 0.139). Report that bound with the rates.
 
 ## Record
 

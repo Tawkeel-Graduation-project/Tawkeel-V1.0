@@ -48,7 +48,10 @@ def test_scrum_574_case_fields(case: dict) -> None:
     assert case["category"] in CATEGORIES
     assert isinstance(case["expected_followup"], bool)
     assert case["followup"].strip() and case["standalone"].strip()
-    assert case["lawyer_verified"] is False
+    assert isinstance(case["lawyer_verified"], bool)
+    assert case["expected_followup"] == (case["category"] != "standalone")
+    if case["category"] == "chained":
+        assert len(case["turns"]) >= 4, "a chained case needs an earlier follow-up"
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])

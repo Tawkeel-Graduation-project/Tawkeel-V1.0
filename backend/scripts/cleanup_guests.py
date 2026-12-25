@@ -6,8 +6,9 @@ Run from backend/, with the backend's environment (same env file or env group):
     uv run python -m scripts.cleanup_guests --dry-run  # only report counts
 
 Schedule it every 15 minutes (docs/integration-plan.md). Exit code 0 on
-success, 1 on any failure, so the scheduler shows a failed run. Logs only
-counts and the duration.
+success, 1 on any failure, so the scheduler shows a failed run. A session lost
+to a deadlock is not a failure: it is counted (``failed=``) and left for the
+next run. Logs only counts, error types and the duration.
 """
 
 from __future__ import annotations
@@ -17,14 +18,25 @@ import logging
 import sys
 import time
 from datetime import timedelta
+from pathlib import Path
 from typing import Callable, Sequence
 
-from services.guest.cleanup import cleanup_guest_sessions, log_summary
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import Settings, get_settings
-from app.core.logging import configure_logging
+# Cron runs this without PYTHONPATH; services/ is next to backend/.
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+for _path in (BACKEND_DIR.parent, BACKEND_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+from services.guest.cleanup import (  # noqa: E402
+    cleanup_guest_sessions,
+    log_summary,
+)
+
+from app.core.config import Settings, get_settings  # noqa: E402
+from app.core.logging import configure_logging  # noqa: E402
 
 logger = logging.getLogger("services.guest.cleanup")
 
@@ -43,7 +55,7 @@ def _parser() -> argparse.ArgumentParser:
         "--batch-size",
         type=int,
         default=None,
-        help="sessions per transaction (default: GUEST_CLEANUP_BATCH_SIZE)",
+        help="due sessions looked up at a time (default: GUEST_CLEANUP_BATCH_SIZE)",
     )
     return parser
 

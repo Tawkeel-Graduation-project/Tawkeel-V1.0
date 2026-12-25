@@ -21,7 +21,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `PASSWORD_RESET_TOKEN_TTL_MINUTES` | `30` | Reset link lifetime, 5 to 120 minutes |
 | `EMAIL_RATE_LIMIT_PER_EMAIL` / `EMAIL_RATE_LIMIT_PER_IP` / `EMAIL_RATE_LIMIT_WINDOW_SECONDS` | `3` / `10` / `3600` | Requests to `forgot-password` and `resend-verification` per email and per client IP in the window (in memory, per process). `verify-email` and `reset-password` together get the same per-IP limit in their own window |
 | `APP_ENV` | `development` | Runtime environment name. `production` adds HSTS and refuses `EMAIL_PROVIDER=console` and a localhost or non-`https` `FRONTEND_URL` |
-| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxies whose `X-Forwarded-For` is believed (comma-separated IPs or CIDR ranges, or `*`). **Must be set behind a proxy**, see [Client IP behind a proxy](#client-ip-behind-a-proxy) |
+| `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the app that append to `X-Forwarded-For` (0 to 10). The client IP is the Nth entry from the right; `0` ignores the header. **Must be set behind a proxy**, see [Client IP behind a proxy](#client-ip-behind-a-proxy) |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
 | `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
@@ -53,8 +53,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
 | `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
-| `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (1 to 120; 0 is rejected at startup) after it expires or reaches the idle limit, by the database's clock, so a session in use is never deleted mid-request |
-| `GUEST_CLEANUP_BATCH_SIZE` | `100` | Guest sessions the cleanup job deletes per transaction (1 to 5000) |
+| `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (5 to 120; less is rejected at startup) after it expires or reaches the idle limit, by the database's clock, so a session in use is never deleted mid-request |
+| `GUEST_CLEANUP_BATCH_SIZE` | `100` | Due guest sessions the cleanup job looks up at a time (1 to 5000); each is deleted in its own transaction |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
 | `POSTGRES_USER` | Required by Compose | PostgreSQL user |
@@ -71,27 +71,34 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 The login, account settings, email and guest limits count requests per client
 IP. Behind a proxy every connection comes from the proxy, so without this
-setting all users share one bucket. The image starts Uvicorn with
-`--proxy-headers`, and `FORWARDED_ALLOW_IPS` says which proxies may set the
-client IP through `X-Forwarded-For`. From any other address the header is
-ignored. Uvicorn reads it at startup, from the environment of the container
-(not from the backend's settings).
+setting all users share one bucket.
 
-| Deployment | `FORWARDED_ALLOW_IPS` |
-|------------|-----------------------|
-| Local, no proxy | leave unset (`127.0.0.1`) |
-| Render | `*`: its proxy has no fixed address, and only that proxy can reach the container |
-| VPS behind nginx | the nginx address **as the container sees it**: with nginx on the host and the app in Docker, the Docker network's gateway (for example `172.18.0.1`), not `127.0.0.1` |
+Each proxy appends the address it saw to the right of `X-Forwarded-For`.
+Anything further left can be made up by the client. `TRUSTED_PROXY_HOPS` is the
+number of proxies in front of the app: with `N`, the client is the `N`th entry
+from the **right**, never the leftmost. If there is no such entry, or it is not
+an IP address, the connection's own address is used. `app/core/client_ip.py`
+does this for every route.
 
-On a VPS, nginx must send the header
-(`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) and port 8000
-must not be reachable from outside. Never use `*` there.
+| Deployment | `TRUSTED_PROXY_HOPS` |
+|------------|----------------------|
+| Local, no proxy | leave unset (`0`: the header is ignored) |
+| Render | `1` (check it, below) |
+| VPS behind one nginx | `1`, with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` |
 
-**Limit of `*`.** With `*`, Uvicorn takes the *first* address in the header.
-If the proxy appends to a header the client sent, instead of replacing it, a
-client can put a made-up address first and avoid the per-IP limits; the
-per-email and per-device limits still apply. Users report that Render appends,
-so check this on the deployed service: send a request with a forged
-`X-Forwarded-For` and see which address the access log shows. With a named
-proxy address this doesn't happen, because Uvicorn then takes the last address
-that isn't a trusted proxy.
+With `1` or more, the app must only be reachable through the proxy: on a VPS,
+keep port 8000 closed to the outside. A client that connects directly could
+otherwise write the header itself.
+
+**Check it after deploying.** Render does not document how many addresses it
+appends. Send a request with a forged header
+(`curl -H "X-Forwarded-For: 1.1.1.1" https://<backend>/health`) and read the
+address in the backend's access log. Your public IP: correct. An internal or
+Cloudflare address: the number is too low, and users share limits. `1.1.1.1`:
+the number is too high, and the limits can be avoided; lower it at once.
+
+The image starts Uvicorn with `--no-proxy-headers`, so only this setting
+decides. Uvicorn's own handling is on by default and believes the header on
+connections from `127.0.0.1`, so pass `--no-proxy-headers` as well when running
+it behind a proxy without Docker. Don't use `FORWARDED_ALLOW_IPS="*"`: Uvicorn
+then takes the leftmost entry, the one a client can forge.

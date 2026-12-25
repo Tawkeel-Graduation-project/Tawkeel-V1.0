@@ -6,7 +6,9 @@ session past ``GUEST_SESSION_IDLE_MINUTES`` or ``expires_at``.
 - ``conversations`` and ``messages`` go with the session through the
   ``ON DELETE CASCADE`` foreign keys.
 - ``redaction_placeholders`` point at conversations without a foreign key,
-  so they are deleted here first.
+  so they are deleted here: once before the session, and once after it for a
+  mapping an answer still in progress stored in between (the redaction store
+  commits on its own connection).
 - ``llm_usage`` rows are kept but unlinked (``guest_session_id`` set to
   NULL), like a deleted user's rows (SCRUM-560 policy: anonymize). They hold
   no text, only token counts and cost, and the monthly team budget is summed
@@ -33,28 +35,30 @@ def delete_guest_session_data(session_id: uuid.UUID, db: Session) -> dict[str, i
     """Delete the session, its chats and their redaction mappings, and unlink
     its usage rows. Runs in the caller's transaction (the caller commits).
     Returns how many rows each step touched."""
-    conversations = select(Conversation.id).where(
-        Conversation.guest_session_id == session_id
+    # Locked, so a chat being moved to an account (SCRUM-544) is either moved
+    # first and left alone here, or waits for this transaction.
+    conversations = db.scalars(
+        select(Conversation.id)
+        .where(Conversation.guest_session_id == session_id)
+        .order_by(Conversation.id)
+        .with_for_update()
+    ).all()
+    delete_mappings = delete(RedactionPlaceholder).where(
+        RedactionPlaceholder.scope_type == "conversation",
+        RedactionPlaceholder.scope_id.in_(conversations),
     )
-    counts: dict[str, int] = {}
+    counts: dict[str, int] = {"conversations": len(conversations)}
 
     def run(key: str, statement) -> None:
         counts[key] = db.execute(statement).rowcount or 0
 
-    run(
-        "redaction_placeholders",
-        delete(RedactionPlaceholder).where(
-            RedactionPlaceholder.scope_type == "conversation",
-            RedactionPlaceholder.scope_id.in_(conversations),
-        ),
-    )
+    run("redaction_placeholders", delete_mappings)
     run(
         "llm_usage_unlinked",
         update(LlmUsage)
         .where(LlmUsage.guest_session_id == str(session_id))
         .values(guest_session_id=None),
     )
-    counts["conversations"] = len(db.scalars(conversations).all())
     # Counted here because the CASCADE below deletes them (SCRUM-541 logs it).
     counts["messages"] = db.scalar(
         select(func.count())
@@ -63,5 +67,6 @@ def delete_guest_session_data(session_id: uuid.UUID, db: Session) -> dict[str, i
     )
     # CASCADE removes the conversations and their messages.
     run("guest_sessions", delete(GuestSession).where(GuestSession.id == session_id))
+    counts["redaction_placeholders"] += db.execute(delete_mappings).rowcount or 0
     db.expire_all()
     return counts

@@ -209,6 +209,55 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
         assert detector.detect(legal_phrase) == [], legal_phrase
 
 
+def test_rule_based_detector_matches_sentence_final_and_punctuated_emails() -> None:
+    """Regression test for RT-002 (SCRUM-481 / PR #539): trailing '.' after emails."""
+    detector = RuleBasedDetector()
+    cases = [
+        ("تواصل معنا على hala.mansour@example.com.", "hala.mansour@example.com"),
+        ("راسلني على hala.mansour@example.com. شكراً لك", "hala.mansour@example.com"),
+        ("البريد hala.mansour@example.com...", "hala.mansour@example.com"),
+        (
+            "العنوان الإلكتروني user@mail.tawkeel.edu.eg.",
+            "user@mail.tawkeel.edu.eg",
+        ),
+        ("بريد: (hala.mansour@example.com)،", "hala.mansour@example.com"),
+        ('البريد "a@b.eg"؛', "a@b.eg"),
+        ("client@tawkeel.eg!", "client@tawkeel.eg"),
+        ("client@tawkeel.eg?", "client@tawkeel.eg"),
+    ]
+    for text, expected in cases:
+        spans = [s for s in detector.detect(text) if s.entity_type is EntityType.EMAIL]
+        assert [s.text for s in spans] == [expected], text
+        assert text[spans[0].start : spans[0].end] == expected
+
+    # Full outbound filter prepare + restore roundtrip preserves trailing period.
+    store = InMemoryPlaceholderStore()
+    flt = build_default_outbound_filter(store=store)
+    raw = "تواصل معنا على hala.mansour@example.com."
+    with redaction_scope("conversation", uuid.uuid4()):
+        call = flt.prepare([LLMMessage(role=MessageRole.USER, content=raw)])
+        outbound_text = call.messages[0].content
+        assert "hala.mansour@example.com" not in outbound_text
+        assert outbound_text == "تواصل معنا على [بريد_1]."
+        assert call.restore(outbound_text) == raw
+
+
+def test_rule_based_detector_rejects_malformed_email_domains() -> None:
+    """Malformed domain labels and trailing alphanumeric labels must not match."""
+    detector = RuleBasedDetector()
+    for bad in (
+        "foo@..com",
+        "foo@bar..com",
+        "foo@-bar.com",
+        "foo@bar-.com",
+        "user@example.com.1",
+    ):
+        email_spans = [
+            s for s in detector.detect(bad) if s.entity_type is EntityType.EMAIL
+        ]
+        assert email_spans == [], bad
+
+
 def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:
     audited: list[list[str]] = []
     store = InMemoryPlaceholderStore()

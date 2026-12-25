@@ -13,6 +13,8 @@ COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
 
 RUN uv sync --locked --no-dev --no-install-project
 
+# Only the verification image purge (SCRUM-556), not the dev and eval scripts.
+COPY backend/scripts/__init__.py backend/scripts/purge_verification_documents.py ./scripts/
 COPY backend/app ./app
 COPY services ./services
 
@@ -27,11 +29,13 @@ WORKDIR /app
 
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --create-home app \
+    && install -d -o app -g app -m 0700 /app/.verification_docs \
     && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.12
 
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --from=builder --chown=app:app /app/app /app/app
 COPY --from=builder --chown=app:app /app/services /app/services
+COPY --from=builder --chown=app:app /app/scripts /app/scripts
 
 USER app
 

@@ -169,7 +169,10 @@ def get_verification_document(
     return Response(
         content=content,
         media_type=_media_type(content),
-        headers={"Cache-Control": "no-store"},
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": 'attachment; filename="verification-doc"',
+        },
     )
 
 

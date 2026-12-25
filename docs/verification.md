@@ -80,7 +80,7 @@ Errors (`detail`):
 | Call | Response |
 |---|---|
 | `GET /admin/verification/queue?limit=50&offset=0` | `[QueueItem]`, pending only, oldest submission first. `limit` 1–100. |
-| `GET /admin/lawyers/{profile_id}/verification-docs/{kind}` | the decrypted image, with its real `Content-Type` and `Cache-Control: no-store`. 404 if the profile or the image doesn't exist. Every view is audited. |
+| `GET /admin/lawyers/{profile_id}/verification-docs/{kind}` | the decrypted image, with its real `Content-Type`, `Cache-Control: no-store` and `Content-Disposition: attachment`. 404 if the profile or the image doesn't exist. Every view is audited. |
 | `POST /admin/lawyers/{profile_id}/verification/approve` | `AdminLawyer` |
 | `POST /admin/lawyers/{profile_id}/verification/reject` with `{"reason_code": "…", "note": "…"}` | `AdminLawyer` |
 
@@ -163,7 +163,19 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-Docker Compose: run it in the backend container from the host's cron, `docker compose exec -T backend uv run python -m scripts.purge_verification_documents`, or as a one-off `docker compose run --rm backend …` with the same volume for the verification store.
+Docker Compose: the image holds this script, but no `uv` (its virtualenv is on `PATH`), and the service is called `app`. From the repository root, try it once with `--dry-run`:
+
+```bash
+docker compose run --rm --no-deps app python -m scripts.purge_verification_documents --dry-run
+```
+
+Then schedule it from the host's cron. It mounts the same `verification_docs` volume as the running backend:
+
+```cron
+17 * * * * cd /srv/tawkeel && docker compose run --rm --no-deps -T app python -m scripts.purge_verification_documents >> /var/log/tawkeel/verification-purge.log 2>&1
+```
+
+The images live in that volume, so `docker compose down --volumes` deletes them with the database.
 
 ## Backups
 

@@ -37,7 +37,9 @@ def claim_guest_session(
     Runs in the caller's transaction (the caller commits). Returns the ids of
     the conversations moved, or None if the token is unknown, expired, idle or
     already claimed by someone else. The same user may repeat it: it then moves
-    only what a request in progress during the first claim added, if anything.
+    only what is still in the session, normally nothing, because a new chat
+    takes the same session lock and is refused once ``claimed_at`` is set
+    (``services.guest.sessions.lock_open_session``).
     """
     if not is_token(raw_token):
         return None

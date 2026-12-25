@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import uuid
 from datetime import timedelta
 
 from sqlalchemy import and_, func, select, update
@@ -32,6 +33,10 @@ MAX_TOKEN_LENGTH = 128
 # last_active_at is written at most this often per session, so a burst of
 # requests is not a burst of writes. SCRUM-541's idle limit is in minutes.
 ACTIVITY_WRITE_INTERVAL = timedelta(seconds=60)
+
+
+class GuestSessionEndedError(Exception):
+    """The guest session was claimed or deleted after the request's check."""
 
 
 def generate_token() -> str:
@@ -92,6 +97,23 @@ def find_active_session(
             GuestSession.claimed_at.is_(None),
         )
     )
+
+
+def lock_open_session(db: Session, session_id: uuid.UUID) -> None:
+    """Lock the session until the caller commits, before it adds a conversation.
+
+    Waits for a claim (SCRUM-544) or a deletion in progress; raises
+    GuestSessionEndedError if one of them finished first. Without this, a chat
+    created right after the claim would belong to a session nobody can use.
+    Same lock order as both: guest session, then conversations.
+    """
+    found = db.scalar(
+        select(GuestSession.id)
+        .where(GuestSession.id == session_id, GuestSession.claimed_at.is_(None))
+        .with_for_update()
+    )
+    if found is None:
+        raise GuestSessionEndedError
 
 
 def touch(db: Session, session: GuestSession) -> bool:

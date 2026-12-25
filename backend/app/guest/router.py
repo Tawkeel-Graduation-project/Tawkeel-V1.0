@@ -10,7 +10,9 @@ moves them into the account the guest signed up for or logged into (SCRUM-544).
 
 from __future__ import annotations
 
+import logging
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
 
 from fastapi import (
@@ -24,7 +26,12 @@ from fastapi import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 from services.guest.claim import claim_guest_session
-from services.guest.sessions import accept_notice, create_session, notice_accepted
+from services.guest.sessions import (
+    GuestSessionEndedError,
+    accept_notice,
+    create_session,
+    notice_accepted,
+)
 from services.legal.registry import CURRENT, GUEST_NOTICE, StaleVersionError
 from services.llm.exceptions import BudgetExceededError
 from services.llm.provider import BaseLLMProvider
@@ -57,6 +64,8 @@ from app.db.models import Conversation, GuestSession, User
 from app.db.session import get_db
 from app.guest.dependencies import get_guest_session, guest_session_invalid
 from app.guest.quota import enforce_guest_question_quota
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -305,17 +314,26 @@ async def ask_legal_assistant_as_guest(
     conversation = _chat_conversation(db, session, payload)
     usage_id = str(session.id)
     check_budget(guest_session_id=usage_id, purpose=CHAT)
-    conversation_id, reply = await ask(
-        db,
-        guest_session_id=session.id,
-        conversation=conversation,
-        question=payload.question.strip(),
-        embedder=embedder,
-        provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
-        rag=_rag_settings(settings),
-        cache=cache,
-    )
+    try:
+        conversation_id, reply = await ask(
+            db,
+            guest_session_id=session.id,
+            conversation=conversation,
+            question=payload.question.strip(),
+            embedder=embedder,
+            provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+            rag=_rag_settings(settings),
+            cache=cache,
+        )
+    except GuestSessionEndedError as exc:  # claimed since get_guest_session
+        raise guest_session_invalid() from exc
     return ChatResponse(conversation_id=conversation_id, reply=reply)
+
+
+async def _with_first(first: dict, rest: AsyncIterator[dict]) -> AsyncIterator[dict]:
+    yield first
+    async for event in rest:
+        yield event
 
 
 @router.post("/chat/stream")
@@ -345,7 +363,16 @@ async def ask_legal_assistant_stream_as_guest(
         rag=_rag_settings(settings),
         cache=cache,
     )
-    return chat_stream_response(events)
+    # The question is saved before the first event. Wait for that here, while the
+    # response can still be a 401: once streaming starts the status is 200.
+    try:
+        first = await anext(events)
+    except GuestSessionEndedError as exc:  # claimed since get_guest_session
+        raise guest_session_invalid() from exc
+    except Exception as exc:
+        logger.exception("Guest chat stream failed (%s)", type(exc).__name__)
+        return chat_stream_error(exc)
+    return chat_stream_response(_with_first(first, events))
 
 
 @router.get("/conversations", response_model=list[GuestConversationResponse])

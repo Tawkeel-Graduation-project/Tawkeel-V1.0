@@ -7,7 +7,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +15,11 @@ from services.audit.actions import AuditAction
 from services.guest.claim import claim_guest_session
 from services.guest.cleanup import cleanup_guest_sessions
 from services.guest.deletion import delete_guest_session_data
-from services.guest.sessions import create_session, hash_value
+from services.guest.sessions import (
+    GuestSessionEndedError,
+    create_session,
+    hash_value,
+)
 from services.legal.registry import CURRENT, GUEST_NOTICE
 from services.rag import chat as chat_svc
 from services.rag.presenter import AssistantReply, ReplyClaim, ReplyKind
@@ -391,6 +395,38 @@ def test_an_answer_that_finishes_after_the_claim_lands_in_the_moved_chat(
 # --- repeating it, and refusals -----
 
 
+@pytest.mark.parametrize("path", ["/guest/chat", "/guest/chat/stream"])
+def test_a_chat_created_right_after_the_claim_is_refused(client, db, path) -> None:
+    """The claim lands after the request's session check, before its chat is saved."""
+    session_id, token, [conversation_id] = _guest(db)
+    db.get(GuestSession, session_id).notice_version = CURRENT[GUEST_NOTICE]
+    db.commit()
+    user = _user(db)
+
+    def claimed_meanwhile(*_args) -> None:
+        assert claim_guest_session(db, token, user_id=user.id, idle=IDLE)
+        db.commit()
+
+    answer = AsyncMock()
+    with (
+        patch("app.guest.router._chat_conversation", claimed_meanwhile),
+        patch.object(chat_svc, "answer_question", answer),
+    ):
+        resp = client.post(
+            path,
+            json={"question": "ما هي مدة الإجازة السنوية؟"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert _is_invalid(resp)
+    assert resp.headers["WWW-Authenticate"] == "Bearer"
+    answer.assert_not_called()
+    orphans = select(Conversation.id).where(Conversation.guest_session_id == session_id)
+    assert db.scalars(orphans).all() == []
+    assert _owner(db, conversation_id) == (user.id, None)
+    assert _content(db, conversation_id) == (2, 1)  # nothing added
+
+
 def test_claiming_twice_is_harmless(client, db) -> None:
     session_id, token, [conversation_id] = _guest(db)
     user = _user(db)
@@ -631,24 +667,31 @@ def _overlap(world: World, first, second):
     with ThreadPoolExecutor(1) as pool, world.factory() as watcher:
         futures = []
 
+        def run_second() -> None:
+            futures.append(pool.submit(_transaction, world, second, remember_pid))
+            assert started.wait(10)
+            deadline = time.monotonic() + 10
+            while not watcher.scalar(
+                text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"),
+                {"pid": pid[0]},
+            ):
+                watcher.rollback()
+                assert not futures[0].done(), "second did not wait for first"
+                assert time.monotonic() < deadline, "second never blocked"
+                time.sleep(0.01)
+            watcher.rollback()
+
         def pause(db: Session) -> None:
             @event.listens_for(db, "do_orm_execute")
             def at_conversations(state) -> None:
                 mapper = state.bind_mapper
-                if futures or mapper is None or mapper.class_ is not Conversation:
-                    return
-                futures.append(pool.submit(_transaction, world, second, remember_pid))
-                assert started.wait(10)
-                deadline = time.monotonic() + 10
-                while not watcher.scalar(
-                    text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"),
-                    {"pid": pid[0]},
-                ):
-                    watcher.rollback()
-                    assert not futures[0].done(), "second did not wait for first"
-                    assert time.monotonic() < deadline, "second never blocked"
-                    time.sleep(0.01)
-                watcher.rollback()
+                if not futures and mapper and mapper.class_ is Conversation:
+                    run_second()
+
+            @event.listens_for(db, "before_flush")
+            def at_new_conversation(db, *_args) -> None:
+                if not futures and any(isinstance(o, Conversation) for o in db.new):
+                    run_second()
 
         result = _transaction(world, first, pause)
         assert futures, "first never touched the conversations"
@@ -722,6 +765,37 @@ def test_two_users_claiming_at_once_only_one_gets_it(world) -> None:
     assert refused is None
     with world.factory() as db:
         assert {_owner(db, c) for c in chats} == {(winner.id, None)}
+
+
+def _asking(session_id: uuid.UUID):
+    """What ``ask`` does before the model call, for a new guest chat."""
+    return lambda db: chat_svc._start(db, None, None, "س", session_id)
+
+
+def test_a_new_chat_during_the_claim_waits_and_is_refused(world) -> None:
+    session_id, token, chats = world.guest()
+    user = world.user()
+
+    with pytest.raises(GuestSessionEndedError):
+        _overlap(world, _claiming(token, user), _asking(session_id))
+
+    with world.factory() as db:
+        assert {_owner(db, c) for c in chats} == {(user.id, None)}
+        left = select(Conversation).where(Conversation.guest_session_id == session_id)
+        assert db.scalars(left).all() == []
+
+
+def test_a_claim_during_a_new_chat_waits_and_moves_it(world) -> None:
+    session_id, token, chats = world.guest()
+    user = world.user()
+
+    (new_id, _), moved = _overlap(world, _asking(session_id), _claiming(token, user))
+    world.chats.append(new_id)
+
+    assert set(moved) == {*chats, new_id}
+    with world.factory() as db:
+        assert _owner(db, new_id) == (user.id, None)
+        assert _content(db, new_id) == (1, 0)
 
 
 def test_claim_and_account_deletion_at_the_same_time(world) -> None:

@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM ghcr.io/astral-sh/uv:0.13.0 AS uv
 
 FROM python:3.12-slim AS builder
@@ -13,10 +14,21 @@ COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
 
 RUN uv sync --locked --no-dev --no-install-project
 
-# Only the verification image purge (SCRUM-556), not the dev and eval scripts.
-COPY backend/scripts/__init__.py backend/scripts/purge_verification_documents.py ./scripts/
+# Only the verification image purge (SCRUM-556) and the legacy crypto re-seal
+# (SCRUM-616), not the dev and eval scripts.
+COPY backend/scripts/__init__.py backend/scripts/purge_verification_documents.py backend/scripts/reseal_legacy_crypto.py ./scripts/
 COPY backend/app ./app
 COPY services ./services
+COPY backend/data/eval/results ./data/eval/results
+RUN python - <<'PY'
+import json, pathlib
+for path in pathlib.Path("data/eval/results").glob("*.json"):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        for key in ("system_prompt", "results"):
+            data.pop(key, None)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+PY
 
 FROM python:3.12-slim AS runtime
 
@@ -36,6 +48,9 @@ COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --from=builder --chown=app:app /app/app /app/app
 COPY --from=builder --chown=app:app /app/services /app/services
 COPY --from=builder --chown=app:app /app/scripts /app/scripts
+# Saved evaluation runs for the admin screens (EVAL_RESULTS_DIR), metrics only:
+# the system prompts and per-case texts (attack payloads) stay out of the image.
+COPY --from=builder --chown=app:app /app/data/eval/results /app/data/eval/results
 
 USER app
 

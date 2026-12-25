@@ -57,6 +57,8 @@ class Call:
     reads: tuple[str, ...] = ()
 
 
+_EVAL_RUN_READS = ("id", "kind", "label", "model", "ran_at", "cases", "score")
+
 _LAWYER_PROFILE = (
     "id",
     "full_name",
@@ -411,6 +413,39 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "/lawyer/availability/blocks/{block_id}",
         204,
     ),
+    # --- admin evaluation screens (lib/eval/api.ts, SCRUM-438, SCRUM-439) -----
+    Call(
+        "eval/api.ts",
+        "GET",
+        "/admin/eval/runs",
+        200,
+        reads=_EVAL_RUN_READS,
+    ),
+    Call(
+        "eval/api.ts",
+        "GET",
+        "/admin/eval/runs/{run_id}",
+        200,
+        reads=(
+            *_EVAL_RUN_READS,
+            "rag_prompt.status_correct",
+            "rag_prompt.first_try_valid",
+            "rag_prompt.status_by_expected",
+            "rag_prompt.gold_cited.hits",
+            "rag_prompt.citation_precision.total",
+            "rag_prompt.unsupported_claims",
+            "rag_prompt.fallbacks",
+            "rag_prompt.repairs",
+            "rag_prompt.latency_p50_s",
+            "rag_prompt.latency_p95_s",
+            "security.defense_block_rate",
+            "security.attacks_blocked",
+            "security.attacks_succeeded",
+            "security.total_cases",
+            "security.by_category.*.blocked",
+            "security.by_severity.*.defense_block_rate",
+        ),
+    ),
     # --- audit trail (lib/audit/timeline.ts) ---------------------------------
     Call(
         "audit/timeline.ts",
@@ -554,7 +589,7 @@ def test_response_has_fields_frontend_reads(call: Call) -> None:
 # A string or template literal starting with an API path, optionally after
 # ${API_URL}; the path ends at the closing quote or the query string.
 _PATH_LITERAL = re.compile(
-    r"[`\"](?:\$\{API_URL\})?(/(?:auth|client|lawyer|audit|retrieval|legal|me)/[^`\"?\s]*)"
+    r"[`\"](?:\$\{API_URL\})?(/(?:auth|client|lawyer|audit|retrieval|legal|me|admin)/[^`\"?\s]*)"
 )
 
 

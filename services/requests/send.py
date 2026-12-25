@@ -136,6 +136,9 @@ def send_request(
             LawyerProfile.verified.is_(True),
             User.deleted_at.is_(None),
         )
+        # FOR SHARE, as accept does: waits for an unverify in progress, so it
+        # can't miss the request this send is about to add.
+        .with_for_update(read=True, of=LawyerProfile)
     )
     if lawyer is None:
         raise LawyerUnavailableError("Lawyer not found")

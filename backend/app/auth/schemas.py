@@ -110,6 +110,8 @@ MAX_EMAILED_TOKEN_LENGTH = 512
 class EmailOnlyRequest(BaseModel):
     """``/auth/forgot-password`` and ``/auth/resend-verification``."""
 
+    model_config = ConfigDict(extra="forbid")
+
     email: str = Field(min_length=1, max_length=320)
 
     @field_validator("email", mode="before")
@@ -124,10 +126,14 @@ class EmailOnlyRequest(BaseModel):
 
 
 class VerifyEmailRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     token: str = Field(min_length=1, max_length=MAX_EMAILED_TOKEN_LENGTH, repr=False)
 
 
 class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     token: str = Field(min_length=1, max_length=MAX_EMAILED_TOKEN_LENGTH, repr=False)
     new_password: str = Field(min_length=8, max_length=MAX_PASSWORD_LENGTH, repr=False)
 

@@ -56,6 +56,7 @@ def test_production_with_resend_starts(monkeypatch) -> None:
         APP_ENV="production",
         EMAIL_PROVIDER="resend",
         RESEND_API_KEY=API_KEY,
+        FRONTEND_URL="https://tawkeel.example",
     )
     sender = build_email_sender(settings)
     assert isinstance(sender, ResendEmailSender)
@@ -98,6 +99,35 @@ def test_frontend_url_loses_its_trailing_slash(monkeypatch) -> None:
 def test_frontend_url_must_be_http(monkeypatch) -> None:
     with pytest.raises(ValidationError, match="FRONTEND_URL"):
         _settings(monkeypatch, FRONTEND_URL="javascript:alert(1)")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        None,  # the default, http://localhost:3000
+        "http://tawkeel.example",
+        "https://localhost:3000",
+        "https://LOCALHOST",
+        "https://app.localhost",
+        "https://127.0.0.1:3000",
+        "https://[::1]:3000",
+        "https://0.0.0.0",
+        "https://:3000",
+    ],
+)
+def test_production_refuses_a_local_or_plain_http_frontend_url(
+    monkeypatch, url
+) -> None:
+    env = {"APP_ENV": "production", "EMAIL_PROVIDER": "resend"}
+    if url is not None:
+        env["FRONTEND_URL"] = url
+    with pytest.raises(ValidationError, match="FRONTEND_URL must be an https URL"):
+        _settings(monkeypatch, RESEND_API_KEY=API_KEY, **env)
+
+
+def test_localhost_frontend_url_is_fine_in_development(monkeypatch) -> None:
+    settings = _settings(monkeypatch, FRONTEND_URL="http://localhost:3000")
+    assert settings.frontend_url == "http://localhost:3000"
 
 
 # --- tokens -----
@@ -252,3 +282,24 @@ def test_email_rate_limiter_counts_per_email_and_per_ip() -> None:
     # A new email from the first IP: allowed once more, then the IP is full.
     assert limiter.check(email="b@x.example", ip="1.1.1.1") is None
     assert limiter.check(email="c@x.example", ip="1.1.1.1") is not None
+
+
+def test_a_request_blocked_by_ip_does_not_count_against_the_email() -> None:
+    limiter = EmailRateLimiter(
+        per_email=AIRateLimiter(max_requests=1, window_seconds=60),
+        per_ip=AIRateLimiter(max_requests=1, window_seconds=60),
+    )
+    assert limiter.check(email="a@x.example", ip="1.1.1.1") is None
+    assert limiter.check(email="victim@x.example", ip="1.1.1.1") is not None
+    assert limiter.check(email="victim@x.example", ip="2.2.2.2") is None
+
+
+def test_token_attempts_have_their_own_ip_window() -> None:
+    limiter = EmailRateLimiter(
+        per_email=AIRateLimiter(max_requests=5, window_seconds=60),
+        per_ip=AIRateLimiter(max_requests=1, window_seconds=60),
+    )
+    assert limiter.check(email="a@x.example", ip="1.1.1.1") is None
+    assert limiter.check_token_attempt(ip="1.1.1.1") is None
+    assert limiter.check_token_attempt(ip="1.1.1.1") is not None
+    assert limiter.check_token_attempt(ip="2.2.2.2") is None

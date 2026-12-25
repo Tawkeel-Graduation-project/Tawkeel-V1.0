@@ -65,23 +65,43 @@ INVALID_EMAIL_TOKEN = {
 EMAIL_RATE_LIMIT_MESSAGE_AR = (
     "طلبت عدداً كبيراً من الرسائل خلال وقت قصير. حاول مرة أخرى لاحقاً."
 )
+TOKEN_RATE_LIMIT_MESSAGE_AR = "محاولات كثيرة خلال وقت قصير. حاول مرة أخرى لاحقاً."
 
 
-def _enforce_email_rate_limit(
-    limiter: EmailRateLimiter, request: Request, email: str
-) -> None:
-    ip = request.client.host if request.client else "unknown"
-    retry_after = limiter.check(email=email, ip=ip)
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _raise_if_limited(retry_after: int | None, message_ar: str) -> None:
     if retry_after is not None:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail={
                 "code": "rate_limited",
-                "message_ar": EMAIL_RATE_LIMIT_MESSAGE_AR,
+                "message_ar": message_ar,
                 "retryable": True,
             },
             headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
         )
+
+
+def _enforce_email_rate_limit(
+    limiter: EmailRateLimiter, request: Request, email: str
+) -> None:
+    _raise_if_limited(
+        limiter.check(email=email, ip=_client_ip(request)),
+        EMAIL_RATE_LIMIT_MESSAGE_AR,
+    )
+
+
+def _enforce_token_rate_limit(
+    request: Request, limiter: EmailRateLimiter = Depends(get_email_rate_limiter)
+) -> None:
+    """Per-IP limit on the endpoints that take an emailed token."""
+    _raise_if_limited(
+        limiter.check_token_attempt(ip=_client_ip(request)),
+        TOKEN_RATE_LIMIT_MESSAGE_AR,
+    )
 
 
 @router.post(
@@ -193,7 +213,11 @@ def logout(
 # --- email verification and password reset (SCRUM-562) ----------------------
 
 
-@router.post("/verify-email", response_model=MessageResponse)
+@router.post(
+    "/verify-email",
+    response_model=MessageResponse,
+    dependencies=[Depends(_enforce_token_rate_limit)],
+)
 def verify_email(
     payload: VerifyEmailRequest,
     response: Response,
@@ -255,7 +279,11 @@ def forgot_password(
     return EMAIL_ACCEPTED
 
 
-@router.post("/reset-password", response_model=MessageResponse)
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+    dependencies=[Depends(_enforce_token_rate_limit)],
+)
 def reset_password(
     payload: ResetPasswordRequest,
     response: Response,

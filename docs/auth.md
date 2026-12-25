@@ -99,7 +99,7 @@ Known limitations: the guest rate limits are in memory per process (as for login
 
 ## Email verification and password reset (SCRUM-562)
 
-Emails go through a small sender interface in `services/email/`: `ResendEmailSender` (Resend HTTP API, standard library only), `ConsoleEmailSender` (logs the email; local development) and `FakeEmailSender` (tests). `EMAIL_PROVIDER` picks one; see [configuration](configuration.md). The app refuses to start with `EMAIL_PROVIDER=console` when `APP_ENV=production`, and with `resend` but no `RESEND_API_KEY`. Emails are Arabic first with a short English line, and are sent as background tasks after the response, so provider delays and failures never change the response. A failed send is logged with the provider's status code only.
+Emails go through a small sender interface in `services/email/`: `ResendEmailSender` (Resend HTTP API, standard library only), `ConsoleEmailSender` (logs the email; local development) and `FakeEmailSender` (tests). `EMAIL_PROVIDER` picks one; see [configuration](configuration.md). The app refuses to start with `EMAIL_PROVIDER=console` when `APP_ENV=production`, with `resend` but no `RESEND_API_KEY`, and in production with a `FRONTEND_URL` that is not `https` or points to localhost. Emails are Arabic first with a short English line, and are sent as background tasks after the response, so provider delays and failures never change the response. A failed send is logged with the provider's status code only.
 
 | Endpoint | Body | Response |
 |---|---|---|
@@ -120,10 +120,12 @@ Token rules:
 - A password reset sets `users.password_changed_at`, exactly as `POST /me/password` does, so the `pwc` check ends every existing session (see [account.md](account.md#how-older-tokens-are-revoked)). There are no refresh tokens. A reset also marks the email verified.
 - Raw tokens and links are only written by `ConsoleEmailSender`. They are not logged elsewhere, not put in exception messages, and `/auth/` validation errors never echo submitted values.
 - Deleting an account (SCRUM-560) deletes its `email_tokens`.
+- The audit log gets `account.email_verified` and `account.password_reset`, with the user as actor and no values.
+- These request bodies refuse unknown fields (`422`).
 
 Account enumeration: `forgot-password` and `resend-verification` return the same `202` body for known, unknown, deleted and already verified addresses, and the email is sent after the response. A known address still does one more small database write than an unknown one; there is no artificial delay.
 
-Rate limiting: `forgot-password` and `resend-verification` reuse the sliding-window limiter from the AI endpoints, keyed by normalized email (default 3) and by direct client IP (default 10) per hour. A blocked request gets `429 rate_limited` with an Arabic message and `Retry-After`, the same for known and unknown addresses. `verify-email` and `reset-password` are not limited: their tokens have 256 random bits.
+Rate limiting: `forgot-password` and `resend-verification` reuse the sliding-window limiter from the AI endpoints, keyed by normalized email (default 3) and by direct client IP (default 10) per hour. A blocked request gets `429 rate_limited` with an Arabic message and `Retry-After`, the same for known and unknown addresses. The IP is checked first, and a request it blocks does not count against the email, so a blocked client cannot use up another person's allowance. `verify-email` and `reset-password` share a separate window with the same per-IP limit; asking for links does not use it up.
 
 Known limitations:
 

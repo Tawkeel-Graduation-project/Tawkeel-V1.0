@@ -14,6 +14,8 @@ from urllib.parse import quote
 
 from fastapi import BackgroundTasks
 from services.accounts.service import set_password
+from services.audit.actions import AuditAction
+from services.audit.service import log_event
 from services.email import EmailDeliveryError, EmailSender, build_email_sender
 from services.email.templates import password_reset_email, verification_email
 from sqlalchemy import select
@@ -45,7 +47,7 @@ def get_email_sender() -> EmailSender:
 
 @dataclass
 class EmailRateLimiter:
-    """Per-email and per-IP sliding windows for the email-sending endpoints.
+    """Per-email and per-IP sliding windows for the emailed-link endpoints.
 
     In memory and per process, like the login limiter: limits reset on restart
     and are not shared between workers.
@@ -55,13 +57,22 @@ class EmailRateLimiter:
     per_ip: AIRateLimiter
 
     def check(self, *, email: str, ip: str) -> int | None:
-        """Count one request; return Retry-After seconds when over a limit."""
-        waits = [
-            self.per_ip.check(f"email-ip:{ip}"),
-            self.per_email.check(f"email:{email}"),
-        ]
-        active = [wait for wait in waits if wait is not None]
-        return max(active) if active else None
+        """Count one request that sends an email; return Retry-After seconds
+        when over a limit.
+
+        The IP comes first, and a request it blocks never counts against the
+        email: otherwise one blocked client could use up someone else's
+        allowance and stop them from getting their reset link.
+        """
+        ip_wait = self.per_ip.check(f"email-ip:{ip}")
+        if ip_wait is not None:
+            return ip_wait
+        return self.per_email.check(f"email:{email}")
+
+    def check_token_attempt(self, *, ip: str) -> int | None:
+        """Count one verify-email or reset-password request. Same per-IP limit
+        in its own window, so asking for links never blocks using one."""
+        return self.per_ip.check(f"email-token-ip:{ip}")
 
 
 @lru_cache(maxsize=1)
@@ -169,6 +180,7 @@ def verify_email(db: Session, raw_token: str) -> User | None:
     if user.email_verified_at is None:
         user.email_verified_at = utc_now()
     invalidate_tokens(db, user, VERIFY_EMAIL)
+    log_event(db, actor_id=user.id, action=AuditAction.ACCOUNT_EMAIL_VERIFIED)
     db.commit()
     return user
 
@@ -180,7 +192,7 @@ def reset_password(db: Session, raw_token: str, new_password: str) -> User | Non
         db.rollback()
         return None
     # Ends every token issued before now, as POST /me/password does.
-    set_password(db, user, new_password)
+    set_password(db, user, new_password, action=AuditAction.ACCOUNT_PASSWORD_RESET)
     # Opening a link sent to the address proves the user owns it.
     if user.email_verified_at is None:
         user.email_verified_at = utc_now()

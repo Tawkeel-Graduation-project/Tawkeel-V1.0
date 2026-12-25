@@ -25,8 +25,12 @@ from app.auth.email_tokens import (
     utc_now,
 )
 from app.auth.rate_limit import InMemoryRateLimiter, get_login_rate_limiter
-from app.auth.security import hash_password
-from app.db.models import EmailToken, User
+from app.auth.security import (
+    create_access_token,
+    decode_access_token,
+    hash_password,
+)
+from app.db.models import AuditEvent, EmailToken, User
 from app.db.session import get_db
 from app.main import app
 
@@ -319,6 +323,47 @@ def test_reset_signs_out_existing_sessions(client, db, email_outbox) -> None:
     assert me.json()["email_verified"] is True
 
 
+def test_reset_rejects_a_token_issued_in_the_same_second(client, db) -> None:
+    user = _user(db)
+    raw = issue_token(db, user, RESET_PASSWORD, timedelta(minutes=30))
+    db.commit()
+
+    resp = client.post(
+        "/auth/reset-password", json={"token": raw, "new_password": NEW_PASSWORD}
+    )
+    assert resp.status_code == 200
+    changed = user.password_changed_at
+    assert changed is not None
+
+    # Pinned to the very second of the reset, so iat cannot tell them apart.
+    before = create_access_token(str(user.id), now=changed)
+    after = create_access_token(str(user.id), now=changed, password_changed_at=changed)
+    assert decode_access_token(before)["iat"] == int(changed.timestamp())
+    assert decode_access_token(before)["iat"] == decode_access_token(after)["iat"]
+
+    def me(token: str) -> int:
+        headers = {"Authorization": f"Bearer {token}"}
+        return client.get("/auth/me", headers=headers).status_code
+
+    assert me(before) == 401
+    assert me(after) == 200
+
+
+def test_a_second_reset_also_ends_tokens_from_after_the_first(client, db) -> None:
+    user = _user(db)
+    raw = issue_token(db, user, RESET_PASSWORD, timedelta(minutes=30))
+    db.commit()
+    client.post(
+        "/auth/reset-password", json={"token": raw, "new_password": NEW_PASSWORD}
+    )
+    access = _login(client, user.email, NEW_PASSWORD).json()["access_token"]
+    raw = issue_token(db, user, RESET_PASSWORD, timedelta(minutes=30))
+    db.commit()
+    client.post("/auth/reset-password", json={"token": raw, "new_password": PASSWORD})
+    me = client.get("/auth/me", headers={"Authorization": f"Bearer {access}"})
+    assert me.status_code == 401
+
+
 def test_expired_reset_token_is_rejected(client, db) -> None:
     user = _user(db)
     raw = issue_token(
@@ -442,7 +487,119 @@ def test_tokens_never_reach_the_logs(client, db, email_outbox, caplog) -> None:
     assert raw not in caplog.text
 
 
+# --- audit -----
+
+
+def _events(db: Session, user: User) -> list[AuditEvent]:
+    return list(db.scalars(select(AuditEvent).where(AuditEvent.actor_id == user.id)))
+
+
+def test_verify_and_reset_are_audited_without_secrets(client, db) -> None:
+    verifier, resetter = _user(db), _user(db)
+    verify_raw = issue_token(db, verifier, VERIFY_EMAIL, timedelta(hours=24))
+    reset_raw = issue_token(db, resetter, RESET_PASSWORD, timedelta(minutes=30))
+    db.commit()
+
+    # Each is used twice: the refused second attempt must add no event.
+    for _ in range(2):
+        client.post("/auth/verify-email", json={"token": verify_raw})
+        client.post(
+            "/auth/reset-password",
+            json={"token": reset_raw, "new_password": NEW_PASSWORD},
+        )
+
+    [verified] = _events(db, verifier)
+    [reset] = _events(db, resetter)
+    assert verified.action == "account.email_verified"
+    assert reset.action == "account.password_reset"
+    for event in (verified, reset):
+        row = db.execute(
+            text("SELECT CAST(e AS text) FROM audit_events e WHERE id = :id"),
+            {"id": event.id},
+        ).scalar_one()
+        for secret in (verify_raw, reset_raw, NEW_PASSWORD, "token="):
+            assert secret not in row
+            assert hash_token(secret) not in row
+
+
+# --- request bodies -----
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/auth/forgot-password", {"email": "a@example.com"}),
+        ("/auth/resend-verification", {"email": "a@example.com"}),
+        ("/auth/verify-email", {"token": "t"}),
+        ("/auth/reset-password", {"token": "t", "new_password": NEW_PASSWORD}),
+    ],
+)
+def test_unknown_fields_are_refused(client, path, body) -> None:
+    resp = client.post(path, json={**body, "role": "admin"})
+    assert resp.status_code == 422
+    [error] = resp.json()["detail"]
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ["body", "role"])
+
+
 # --- rate limiting -----
+
+
+@pytest.fixture
+def client_from(client):
+    """Make a client whose requests come from the given IP (shares ``client``'s
+    database)."""
+
+    def make(ip: str) -> TestClient:
+        return TestClient(app, raise_server_exceptions=False, client=(ip, 50000))
+
+    return make
+
+
+def test_a_blocked_ip_cannot_use_up_the_victims_allowance(
+    client_from, db, email_outbox
+) -> None:
+    victim = _user(db)
+    attacker, home = client_from("203.0.113.10"), client_from("198.51.100.20")
+
+    for _ in range(10):
+        resp = attacker.post("/auth/forgot-password", json={"email": _email()})
+        assert resp.status_code == 202
+    for _ in range(3):
+        resp = attacker.post("/auth/forgot-password", json={"email": victim.email})
+        assert resp.status_code == 429
+    assert email_outbox.to(victim.email) == []
+
+    resp = home.post("/auth/forgot-password", json={"email": victim.email})
+
+    assert resp.status_code == 202
+    assert len(email_outbox.to(victim.email)) == 1
+
+
+def test_token_endpoints_share_a_per_ip_limit(client_from, db) -> None:
+    user = _user(db)
+    raw = issue_token(db, user, RESET_PASSWORD, timedelta(minutes=30))
+    db.commit()
+    attacker, home = client_from("203.0.113.10"), client_from("198.51.100.20")
+    guess = {"token": "wrong", "new_password": NEW_PASSWORD}
+
+    for _ in range(5):
+        bad = attacker.post("/auth/verify-email", json={"token": "wrong"})
+        assert bad.status_code == 400
+        assert attacker.post("/auth/reset-password", json=guess).status_code == 400
+    for path, body in (
+        ("/auth/verify-email", {"token": "wrong"}),
+        ("/auth/reset-password", {"token": raw, "new_password": NEW_PASSWORD}),
+    ):
+        blocked = attacker.post(path, json=body)
+        assert blocked.status_code == 429
+        assert blocked.json()["detail"]["code"] == "rate_limited"
+        assert int(blocked.headers["Retry-After"]) > 0
+
+    # The blocked request did not use the link up, and other IPs are fine.
+    resp = home.post(
+        "/auth/reset-password", json={"token": raw, "new_password": NEW_PASSWORD}
+    )
+    assert resp.status_code == 200
 
 
 def test_email_endpoints_are_rate_limited_the_same_for_unknown_emails(

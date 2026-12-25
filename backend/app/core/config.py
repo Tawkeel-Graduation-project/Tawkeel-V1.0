@@ -3,7 +3,9 @@
 import sys
 from decimal import Decimal
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -23,6 +25,24 @@ if str(REPOSITORY_ROOT) not in sys.path:
 
 JWT_ALGORITHM = "HS256"
 EMAIL_PROVIDERS = ("console", "resend")
+
+
+def _is_public_https_url(url: str) -> bool:
+    """https with a host that is not this machine (localhost or loopback)."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if parts.scheme != "https" or not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return True  # a domain name
+    return not (address.is_loopback or address.is_unspecified)
 
 
 class ModelPrice(BaseModel):
@@ -293,6 +313,12 @@ class Settings(BaseSettings):
             )
         if self.email_provider == "resend" and self.resend_api_key is None:
             raise ValueError("RESEND_API_KEY is required when EMAIL_PROVIDER=resend")
+        # The emailed links carry live tokens and must open on the user's device.
+        if self.is_production and not _is_public_https_url(self.frontend_url):
+            raise ValueError(
+                "FRONTEND_URL must be an https URL and not localhost when "
+                "APP_ENV=production"
+            )
         return self
 
     @property

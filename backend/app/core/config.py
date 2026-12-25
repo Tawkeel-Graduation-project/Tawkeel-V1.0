@@ -101,8 +101,9 @@ class Settings(BaseSettings):
     guest_session_idle_minutes: int = Field(default=30, ge=5, le=1440)
     # Cleanup job (SCRUM-541, scripts.cleanup_guests): a session is
     # deleted only this grace margin after it expires or reaches the idle
-    # limit, so a session still in use is never caught mid-request.
-    guest_cleanup_grace_minutes: int = Field(default=5, ge=0, le=120)
+    # limit, so a session still in use is never caught mid-request. At least 1:
+    # last_active_at can be 60 s old, and an answer can stream for about 30 s.
+    guest_cleanup_grace_minutes: int = Field(default=5, ge=1, le=120)
     # Sessions deleted per transaction (one commit per batch).
     guest_cleanup_batch_size: int = Field(default=100, ge=1, le=5000)
 

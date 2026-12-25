@@ -94,6 +94,7 @@ if missed, breaks the demo without an obvious error:
 |---------|-------|----------------|
 | `NEXT_PUBLIC_API_URL` | frontend build | **If missing, the frontend silently runs in browser-only practice (mock) mode.** Logins, intakes and requests then live in one browser's storage and never reach the backend. Set it at **build** time (it is baked into the Next.js bundle). |
 | `CORS_ORIGINS` | backend | JSON list that must include the deployed frontend origin, e.g. `'["https://tawkeel.example"]'`. The default only allows `localhost:3000`, so the browser blocks every call from the deployed site. |
+| `FORWARDED_ALLOW_IPS` | backend | `*` on Render, the proxy's address on a VPS behind nginx. If missed, every visitor counts as the proxy's IP and shares one login and guest limit ([details](configuration.md#client-ip-behind-a-proxy)). |
 | `LLM_PROVIDER=ollama`, `LLM_MODEL`, `LLM_API_BASE` | backend | The default provider is `mock`: the assistant and intake agent give canned answers. |
 | `EMBEDDING_MODEL`, `EMBEDDING_API_BASE` | backend | Needed for search; without it every question ends in "no reliable source". |
 | `RETRIEVAL_MIN_SCORE` | backend | Calibrated value (`.env.example` suggests `0.40`; use `scripts.measure_retrieval`). |
@@ -113,7 +114,9 @@ needs those added, or set some other way.
 ### Guest data cleanup (SCRUM-541)
 
 Guest sessions end after 30 idle minutes or 24 hours (SCRUM-538), but their
-data is only deleted when the cleanup command runs. **Schedule it every 15
+data is only deleted when the cleanup command runs, at least
+`GUEST_CLEANUP_GRACE_MINUTES` (default 5, minimum 1) after that by the
+database's clock. **Schedule it every 15
 minutes**; without it, guest chats are never deleted.
 
 - In the backend image: `python -m scripts.cleanup_guests` (the image has no

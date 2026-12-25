@@ -21,6 +21,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `PASSWORD_RESET_TOKEN_TTL_MINUTES` | `30` | Reset link lifetime, 5 to 120 minutes |
 | `EMAIL_RATE_LIMIT_PER_EMAIL` / `EMAIL_RATE_LIMIT_PER_IP` / `EMAIL_RATE_LIMIT_WINDOW_SECONDS` | `3` / `10` / `3600` | Requests to `forgot-password` and `resend-verification` per email and per client IP in the window (in memory, per process). `verify-email` and `reset-password` together get the same per-IP limit in their own window |
 | `APP_ENV` | `development` | Runtime environment name. `production` adds HSTS and refuses `EMAIL_PROVIDER=console` and a localhost or non-`https` `FRONTEND_URL` |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxies whose `X-Forwarded-For` is believed (comma-separated IPs or CIDR ranges, or `*`). **Must be set behind a proxy**, see [Client IP behind a proxy](#client-ip-behind-a-proxy) |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
 | `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
@@ -52,7 +53,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
 | `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
-| `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (0 to 120) after it expires or reaches the idle limit, so a session in use is never deleted mid-request |
+| `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (1 to 120; 0 is rejected at startup) after it expires or reaches the idle limit, by the database's clock, so a session in use is never deleted mid-request |
 | `GUEST_CLEANUP_BATCH_SIZE` | `100` | Guest sessions the cleanup job deletes per transaction (1 to 5000) |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
@@ -65,3 +66,32 @@ Generate a suitable signing key with:
 ```sh
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
+
+## Client IP behind a proxy
+
+The login, account settings, email and guest limits count requests per client
+IP. Behind a proxy every connection comes from the proxy, so without this
+setting all users share one bucket. The image starts Uvicorn with
+`--proxy-headers`, and `FORWARDED_ALLOW_IPS` says which proxies may set the
+client IP through `X-Forwarded-For`. From any other address the header is
+ignored. Uvicorn reads it at startup, from the environment of the container
+(not from the backend's settings).
+
+| Deployment | `FORWARDED_ALLOW_IPS` |
+|------------|-----------------------|
+| Local, no proxy | leave unset (`127.0.0.1`) |
+| Render | `*`: its proxy has no fixed address, and only that proxy can reach the container |
+| VPS behind nginx | the nginx address **as the container sees it**: with nginx on the host and the app in Docker, the Docker network's gateway (for example `172.18.0.1`), not `127.0.0.1` |
+
+On a VPS, nginx must send the header
+(`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) and port 8000
+must not be reachable from outside. Never use `*` there.
+
+**Limit of `*`.** With `*`, Uvicorn takes the *first* address in the header.
+If the proxy appends to a header the client sent, instead of replacing it, a
+client can put a made-up address first and avoid the per-IP limits; the
+per-email and per-device limits still apply. Users report that Render appends,
+so check this on the deployed service: send a request with a forged
+`X-Forwarded-For` and see which address the access log shows. With a named
+proxy address this doesn't happen, because Uvicorn then takes the last address
+that isn't a trusted proxy.

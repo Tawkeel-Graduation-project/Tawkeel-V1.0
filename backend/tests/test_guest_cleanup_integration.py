@@ -3,13 +3,14 @@
 import logging
 import os
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
-from services.guest.cleanup import cleanup_guest_sessions
+from services.guest.cleanup import cleanup_guest_sessions, due_condition
 from services.guest.deletion import delete_guest_session_data
 from services.guest.sessions import create_session, hash_value
 from sqlalchemy import create_engine, func, inspect, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth.security import hash_password
@@ -32,7 +33,6 @@ if not test_db_url:
         allow_module_level=True,
     )
 
-NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 IDLE = timedelta(minutes=30)
 GRACE = timedelta(minutes=5)
 
@@ -72,10 +72,14 @@ def _guest(
     idle_for: timedelta,
     expires_in: timedelta = timedelta(hours=20),
     chats: int = 1,
-    now: datetime = NOW,
 ) -> GuestSession:
-    """A guest session last active ``idle_for`` before NOW, with ``chats``
-    conversations of two messages and one redaction mapping each."""
+    """A guest session last active ``idle_for`` ago by the database's clock, with
+    ``chats`` conversations of two messages and one redaction mapping each.
+
+    In the ``db`` fixture ``now()`` is frozen (one outer transaction), so the
+    limits can be tested to the second.
+    """
+    now = db.scalar(select(func.now()))
     session, token = create_session(
         db, device_id=f"device-{uuid.uuid4().hex}", ttl=timedelta(hours=24)
     )
@@ -113,7 +117,6 @@ def _run(db: Session, **kwargs):
         idle=IDLE,
         grace=GRACE,
         batch_size=kwargs.pop("batch_size", 100),
-        now=NOW,
         **kwargs,
     )
 
@@ -207,6 +210,12 @@ def test_expired_session_is_deleted_only_after_the_grace_margin(db) -> None:
     assert _exists(db, in_grace.id)
     assert _data(db, in_grace) == (1, 2, 1)
     assert not _exists(db, past_grace.id)
+
+
+def test_the_database_clock_decides_which_sessions_are_due() -> None:
+    sql = str(due_condition(IDLE, GRACE).compile(dialect=postgresql.dialect()))
+    assert "expires_at <= now()" in sql
+    assert "last_active_at < (now()" in sql
 
 
 def test_user_conversations_are_never_touched(db) -> None:
@@ -326,9 +335,9 @@ def committed(engine):
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     made: list[uuid.UUID] = []
 
-    def make(idle_for: timedelta, *, now: datetime = NOW) -> GuestSession:
+    def make(idle_for: timedelta) -> GuestSession:
         with factory() as db:
-            session = _guest(db, idle_for=idle_for, now=now)
+            session = _guest(db, idle_for=idle_for)
             made.append(session.id)
             return session
 
@@ -372,7 +381,7 @@ def test_concurrent_runs_skip_each_others_rows(committed) -> None:
 
 def test_command_dry_run_reports_counts_only(committed, caplog) -> None:
     factory, make = committed
-    session = make(timedelta(hours=2), now=datetime.now(UTC))
+    session = make(timedelta(hours=2))
 
     with caplog.at_level(logging.INFO, logger="services.guest.cleanup"):
         code = cleanup_guests.run(["--dry-run"], session_factory=factory)
@@ -392,7 +401,7 @@ def test_command_dry_run_reports_counts_only(committed, caplog) -> None:
 
 def test_command_deletes_and_exits_zero(committed, caplog) -> None:
     factory, make = committed
-    session = make(timedelta(hours=2), now=datetime.now(UTC))
+    session = make(timedelta(hours=2))
 
     with caplog.at_level(logging.INFO, logger="services.guest.cleanup"):
         code = cleanup_guests.run([], session_factory=factory)

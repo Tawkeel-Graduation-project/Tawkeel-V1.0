@@ -4,7 +4,10 @@ Run by ``scripts.cleanup_guests`` from a cron job (every 15 minutes; see
 docs/integration-plan.md). A session is due when a grace margin has
 passed since ``expires_at``, or since ``last_active_at`` reached the idle
 limit, so a request that started just before either limit can finish before its
-session is deleted.
+session is deleted. The database's ``now()`` decides, not the clock of the
+container the job runs in. No lock is held while a request runs: that would
+keep a transaction open for a whole streamed answer (about 30 s), so the grace
+margin (at least one minute) covers it instead.
 
 Each batch locks its sessions with ``FOR UPDATE SKIP LOCKED``, deletes them one
 by one through ``delete_guest_session_data`` (conversations, messages and
@@ -18,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -42,8 +45,10 @@ class CleanupResult:
     dry_run: bool = False
 
 
-def due_condition(now: datetime, idle: timedelta, grace: timedelta):
-    """Sessions past their absolute expiry or their idle limit by the grace margin."""
+def due_condition(idle: timedelta, grace: timedelta):
+    """Sessions past their absolute expiry or their idle limit by the grace
+    margin, by the database's clock."""
+    now = func.now()
     return or_(
         GuestSession.expires_at <= now - grace,
         GuestSession.last_active_at < now - idle - grace,
@@ -82,7 +87,6 @@ def cleanup_guest_sessions(
     grace: timedelta,
     batch_size: int,
     dry_run: bool = False,
-    now: datetime | None = None,
 ) -> CleanupResult:
     """Delete every due guest session, ``batch_size`` per transaction.
 
@@ -90,8 +94,7 @@ def cleanup_guest_sessions(
     """
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
-    current = now or datetime.now(UTC)
-    condition = due_condition(current, idle, grace)
+    condition = due_condition(idle, grace)
     if dry_run:
         result = _preview(db, condition)
         db.rollback()

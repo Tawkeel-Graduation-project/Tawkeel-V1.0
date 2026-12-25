@@ -14,6 +14,8 @@ COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
 
 RUN uv sync --locked --no-dev --no-install-project
 
+# Only the legacy crypto re-seal job (SCRUM-616), not dev/eval scripts.
+COPY backend/scripts/__init__.py backend/scripts/reseal_legacy_crypto.py ./scripts/
 COPY backend/app ./app
 COPY services ./services
 COPY backend/data/eval/results ./data/eval/results
@@ -43,6 +45,7 @@ RUN groupadd --system --gid 10001 app \
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --from=builder --chown=app:app /app/app /app/app
 COPY --from=builder --chown=app:app /app/services /app/services
+COPY --from=builder --chown=app:app /app/scripts /app/scripts
 # Saved evaluation runs for the admin screens (EVAL_RESULTS_DIR), metrics only:
 # the system prompts and per-case texts (attack payloads) stay out of the image.
 COPY --from=builder --chown=app:app /app/data/eval/results /app/data/eval/results

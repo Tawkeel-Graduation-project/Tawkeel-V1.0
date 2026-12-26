@@ -35,7 +35,7 @@ from services.rag.chat import (
     ask_stream,
     stream_error_event,
 )
-from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.rag.embedder import build_embedder
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
     LawyerUnavailableError,
@@ -331,13 +331,7 @@ def get_chat_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProv
 
 def get_chat_embedder(settings: Settings = Depends(get_settings)) -> QueryEmbedder:
     """Embedding model for the legal assistant chat (overridable in tests)."""
-    return OllamaEmbedder(
-        model=settings.embedding_model,
-        api_base=settings.embedding_api_base
-        or settings.llm_api_base
-        or DEFAULT_API_BASE,
-        timeout=settings.llm_timeout_seconds,
-    )
+    return build_embedder(settings)
 
 
 def _chat_conversation(

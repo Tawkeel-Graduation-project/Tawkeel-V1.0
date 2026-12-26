@@ -32,7 +32,15 @@ The model only reads the client's messages and extracts fields; the code chooses
 
 ## Online model (OpenAI)
 
-`LLM_PROVIDER=openai` with `OPENAI_API_KEY` and `OPENAI_MODEL` switches the assistant, the intake agent and case preparation to OpenAI; nothing else changes, and embeddings stay local. Client text must never leave unredacted: every OpenAI call passes through one outbound filter (`services/llm/outbound.py`, filled in by SCRUM-483). Until a filter is registered the app refuses to start with `openai`, unless `LLM_ALLOW_UNREDACTED=true` (development only). Failures (timeout, rate limit, server error) are retried within `OPENAI_TOTAL_DEADLINE_SECONDS` (60 s), then shown as a short Arabic message; the raw error never reaches the client. `/llm/health` and `/llm/trial*` are for admins only.
+`LLM_PROVIDER=openai` with `OPENAI_API_KEY`, `LLM_PRICES` and `LLM_MONTHLY_BUDGET_USD` switches the assistant, the intake agent and case preparation to OpenAI. The model is a setting (`OPENAI_MODEL`, default `gpt-6-luna`): OpenAI retires models, and `gpt-4o-mini` stops on [14 January 2027](https://developers.openai.com/api/docs/deprecations). JSON schemas are sent non-strict, because OpenAI's strict mode refuses optional fields; every reply is validated by our own code either way. Client text must never leave unredacted: every OpenAI call passes through one outbound filter (`services/llm/outbound.py`, filled in by SCRUM-483). Until a filter is registered the app refuses to start with `openai`, unless `LLM_ALLOW_UNREDACTED=true` (development only). Failures (timeout, rate limit, server error) are retried within `OPENAI_TOTAL_DEADLINE_SECONDS` (60 s), then shown as a short Arabic message; the raw error never reaches the client. `/llm/health` and `/llm/trial*` are for admins only.
+
+Embeddings stay on Ollama unless `EMBEDDING_PROVIDER=openai`. The question then goes through the same outbound filter before it is embedded; the articles are published law and are sent as they are. Vectors of different models can't be compared, so re-embed the law right after switching (or switching back), from `backend/`, with `DATABASE_URL`, `EMBEDDING_PROVIDER` and `OPENAI_API_KEY` set in that shell:
+
+```sh
+uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl --replace
+```
+
+It embeds everything first, then swaps the articles in one transaction: all law articles that are not in the given files are removed, and a failure keeps the old ones. Law 14/2025 is 311 articles, about 100,000 tokens. Then restart the backend, run `scripts.measure_retrieval` and set `RETRIEVAL_MIN_SCORE` from its result: 0.40 was measured with the Ollama model. Embedding calls are not counted by the spending guard; a question costs a tiny fraction of its answer.
 
 ## Evaluating the intake agent
 

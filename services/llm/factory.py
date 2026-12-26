@@ -128,28 +128,34 @@ def get_llm_provider(settings: Any | None = None) -> BaseLLMProvider:
     provider = MeteredProvider(factory(settings))
     if fallback_configured(settings):
         # SCRUM-487: each attempt is metered on its own (local costs 0).
-        fallback = _build_fallback(settings)
         return FallbackProvider(
-            provider,
-            MeteredProvider(fallback),
-            get_breaker(settings),
-            fallback_is_private=is_private_base(fallback.api_base),
+            provider, MeteredProvider(_build_fallback(settings)), get_breaker(settings)
         )
     return provider
 
 
 def fallback_configured(settings: Any) -> bool:
-    """LLM_FALLBACK_PROVIDER=local, only meaningful with LLM_PROVIDER=openai."""
+    """LLM_FALLBACK_PROVIDER=local, only meaningful with LLM_PROVIDER=openai,
+    and only to a local model on our network: it gets unredacted client text
+    (Settings refuses any other LLM_API_BASE at startup)."""
     primary = (getattr(settings, "llm_provider", "") or "").strip().lower()
     fallback = (getattr(settings, "llm_fallback_provider", None) or "").strip()
-    return primary == "openai" and fallback.lower() in ("local", "ollama")
+    return (
+        primary == "openai"
+        and fallback.lower() in ("local", "ollama")
+        and is_private_base(_fallback_base(settings))
+    )
+
+
+def _fallback_base(settings: Any) -> str:
+    return getattr(settings, "llm_api_base", None) or "http://localhost:11434"
 
 
 def _build_fallback(settings: Any) -> BaseLLMProvider:
     """The local model, from the existing local settings (LLM_MODEL, ...)."""
     return LocalLLMProvider(
         model_name=getattr(settings, "llm_model", "qwen2.5:7b"),
-        api_base=getattr(settings, "llm_api_base", None) or "http://localhost:11434",
+        api_base=_fallback_base(settings),
         api_key=_secret(settings, "llm_api_key"),
         timeout=getattr(settings, "llm_timeout_seconds", 120.0),
         provider_name="local",

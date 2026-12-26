@@ -220,17 +220,15 @@ def delete_user_personal_data(
         DeletionRefusedError: an admin, or a lawyer with an open case.
     """
     now = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None)
+    # The profile first: the lock order in services.requests.service.
+    profile = db.scalar(
+        select(LawyerProfile).where(LawyerProfile.user_id == user_id).with_for_update()
+    )
     user = db.get(User, user_id, with_for_update=True)
     if user is None:
         raise LookupError("No such user")
     if user.role == "admin":
         raise DeletionRefusedError(ADMIN_NOT_DELETABLE)
-    # Locked before any request, as set_verified does: send and accept hold it
-    # FOR SHARE, so they finish first (a new request is then declined below,
-    # an accepted one's case refuses the deletion) and never deadlock with us.
-    profile = db.scalar(
-        select(LawyerProfile).where(LawyerProfile.user_id == user_id).with_for_update()
-    )
     if profile is not None and open_case_exists(db, profile.id):
         raise DeletionRefusedError(OPEN_CASES)
 

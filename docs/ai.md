@@ -36,7 +36,7 @@ The model only reads the client's messages and extracts fields; the code chooses
 
 ## Falling back to the local model (SCRUM-487)
 
-With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`LLM_MODEL` at `LLM_API_BASE`, the usual local settings) answers when OpenAI can't, for the chat (both endpoints), the intake agent and the case summary. If the local model is unreachable at startup the backend only logs a warning. Code: `services/llm/fallback.py`.
+With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`LLM_MODEL` at `LLM_API_BASE`, the usual local settings) answers when OpenAI can't, for the chat (both endpoints), the intake agent and the case summary. If the local model is unreachable at startup the backend only logs a warning. Because the local model gets the client's unredacted text, `LLM_API_BASE` must be `localhost` or a loopback or private IP address (a hostname is not trusted, since it could resolve anywhere): otherwise the backend refuses to start. Code: `services/llm/fallback.py`.
 
 | OpenAI failure | Falls back? |
 |---|---|
@@ -44,7 +44,7 @@ With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`
 | Timeout, or the total deadline (`OPENAI_TOTAL_DEADLINE_SECONDS`) | yes |
 | Rate limited (HTTP 429) | yes |
 | The team's monthly budget is used up (`budget_exceeded`) | yes |
-| The outbound filter blocked the call (redaction failed) | only when `LLM_API_BASE` is localhost or a loopback/private IP address (a hostname is not trusted, use the IP), so unredacted text never leaves our network; otherwise the error is returned. Not counted by the breaker |
+| The outbound filter blocked the call (redaction failed) | yes, not counted by the breaker |
 | Rejected key (401/403), unknown model (404), no price: configuration (logged as an error) | yes |
 | The user's daily limit (`user_limit_reached`) | no, 429 as before |
 | No credits left (`credits_exhausted`) | no, 402 before any model call |

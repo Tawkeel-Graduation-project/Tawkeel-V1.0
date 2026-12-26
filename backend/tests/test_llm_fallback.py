@@ -85,17 +85,14 @@ def breaker(clock):
     return CircuitBreaker(threshold=3, window=60, cooldown=60, clock=clock)
 
 
-def _pair(breaker, primary_answers=(), local_answers=("محلي",), private=True, **kw):
+def _pair(breaker, primary_answers=(), local_answers=("محلي",), **kw):
     primary = Scripted(name="openai", model="gpt-x", answers=list(primary_answers))
     local = Scripted(name="local", model="qwen2.5:7b", answers=list(local_answers))
     for key, value in kw.items():
         setattr(primary if key == "primary_chunks" else local, "chunks", value)
     context = UsageContext(user_id=USER, purpose=CHAT)
     provider = FallbackProvider(
-        MeteredProvider(primary, context),
-        MeteredProvider(local, context),
-        breaker,
-        fallback_is_private=private,
+        MeteredProvider(primary, context), MeteredProvider(local, context), breaker
     )
     return provider, primary, local
 
@@ -164,22 +161,6 @@ def test_these_failures_never_fall_back(meter, breaker, exc) -> None:
     assert breaker.state == CLOSED
 
 
-def test_blocked_text_never_goes_to_a_fallback_off_our_network(meter, breaker) -> None:
-    provider, primary, local = _pair(
-        breaker, [OutboundBlockedError("redaction failed")], private=False
-    )
-    with track_degraded() as degraded, pytest.raises(OutboundBlockedError):
-        provider.generate(MSGS)
-    assert local.calls == 0 and not degraded.used
-    assert breaker.state == CLOSED
-    # Its other failures still fall back (they send nothing unredacted).
-    provider, _, local = _pair(
-        breaker, [ProviderUnavailableError("HTTP 503")], private=False
-    )
-    assert provider.bind(user_id=USER).fallback_is_private is False
-    assert provider.generate(MSGS).content == "محلي"
-
-
 @pytest.mark.parametrize(
     ("url", "private"),
     [
@@ -193,6 +174,9 @@ def test_blocked_text_never_goes_to_a_fallback_off_our_network(meter, breaker) -
         ("https://gpu.example.com", False),
         ("http://8.8.8.8:11434", False),
         ("http://localhost.example.com", False),
+        ("http://169.254.169.254", False),  # link-local
+        ("http://0.0.0.0:11434", False),
+        ("http://[::]:11434", False),
         (None, False),
         ("", False),
     ],
@@ -304,7 +288,6 @@ def test_the_fallback_gets_the_original_messages(
         MeteredProvider(openai, context),
         MeteredProvider(local, context),
         breaker,
-        fallback_is_private=True,  # on our network: blocked text may go there
     )
     response = provider.generate(TEXT)
     if not fail:  # OpenAI was given the placeholder, never the name
@@ -475,7 +458,7 @@ def _settings(**kw):
         openai_api_key="k",
         llm_allow_unredacted=True,
         llm_model="qwen2.5:7b",
-        llm_api_base="http://ollama:11434",
+        llm_api_base="http://10.0.0.7:11434",
         llm_fallback_provider=None,
     )
     return SimpleNamespace(**{**base, **kw})
@@ -501,7 +484,7 @@ def test_the_factory_builds_the_fallback_with_one_shared_breaker() -> None:
             "local",
             "qwen2.5:7b",
         )
-        assert first.fallback.api_base == "http://ollama:11434"
+        assert first.fallback.api_base == "http://10.0.0.7:11434"
         assert first.breaker is second.breaker
         bound = bind_usage(first, user_id=USER, purpose=CHAT)
         assert (
@@ -510,10 +493,46 @@ def test_the_factory_builds_the_fallback_with_one_shared_breaker() -> None:
             == UsageContext(user_id=USER, purpose=CHAT)
         )
         assert bound.breaker is first.breaker
-        # A hostname is not trusted with text the outbound filter blocked.
-        assert first.fallback_is_private is False
-        local = _settings(llm_fallback_provider="local", llm_api_base=None)
-        assert get_llm_provider(local).fallback_is_private is True  # localhost
+        unset = get_llm_provider(
+            _settings(llm_fallback_provider="local", llm_api_base=None)
+        )
+        assert unset.fallback.api_base == "http://localhost:11434"
+    finally:
+        reset_breaker()
+
+
+@pytest.mark.parametrize(
+    "base", ["https://gpu.example.com", "http://ollama:11434", "http://8.8.8.8"]
+)
+@pytest.mark.parametrize("breaker_open", [False, True], ids=["closed", "open"])
+def test_client_text_never_goes_to_a_fallback_off_our_network(
+    meter, base, breaker_open
+) -> None:
+    """SCRUM-487 review: the fallback gets unredacted text, so to anything but
+    a local or private address there is no fallback at all: OpenAI's 503 is
+    the caller's error, open breaker or not, and nothing reaches the local
+    model."""
+    from services.llm.providers.local import LocalLLMProvider
+
+    settings = _settings(llm_fallback_provider="local", llm_api_base=base)
+    reset_breaker()
+    try:
+        if breaker_open:  # as if the private fallback had been answering
+            private = get_llm_provider(_settings(llm_fallback_provider="local"))
+            private.breaker.failure(
+                BudgetExceededError(BudgetExceededError.BUDGET_EXCEEDED, 60)
+            )
+            assert private.breaker.state == OPEN
+        provider = get_llm_provider(settings)
+        assert type(provider) is MeteredProvider
+        down = ProviderUnavailableError("HTTP 503")
+        with (
+            patch.object(OpenAIProvider, "generate", side_effect=down) as online,
+            patch.object(LocalLLMProvider, "generate") as local,
+            pytest.raises(ProviderUnavailableError),
+        ):
+            provider.generate(MSGS)
+        assert online.call_count == 1 and local.call_count == 0
     finally:
         reset_breaker()
 
@@ -525,6 +544,17 @@ def test_the_setting_accepts_only_local() -> None:
     assert Settings(llm_fallback_provider="").llm_fallback_provider is None
     with pytest.raises(ValueError):
         Settings(llm_fallback_provider="openai")
+
+
+def test_the_settings_refuse_a_fallback_off_our_network() -> None:
+    from app.core.config import Settings
+
+    with pytest.raises(ValueError, match="unredacted client text"):
+        Settings(
+            llm_provider="openai",
+            llm_fallback_provider="local",
+            llm_api_base="https://gpu.example.com",
+        )
 
 
 # --- what the user sees -------------------------------------------------------------

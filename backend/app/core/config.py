@@ -358,6 +358,25 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def validate_llm_fallback_base(self) -> "Settings":
+        # SCRUM-487 review: the fallback gets the client's unredacted text, so
+        # it must be a local model on this machine or a private network.
+        from services.llm.fallback import is_private_base
+
+        base = self.llm_api_base or "http://localhost:11434"
+        if (
+            self.llm_provider == "openai"
+            and self.llm_fallback_provider is not None
+            and not is_private_base(base)
+        ):
+            raise ValueError(
+                "LLM_FALLBACK_PROVIDER=local sends unredacted client text to "
+                "LLM_API_BASE, which must be localhost or a loopback/private IP "
+                "address (not a hostname)"
+            )
+        return self
+
     @property
     def is_production(self) -> bool:
         return self.app_env.strip().lower() == "production"

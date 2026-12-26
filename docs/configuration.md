@@ -41,7 +41,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `OPENAI_TIMEOUT_SECONDS` | `30` | Per attempt |
 | `OPENAI_TOTAL_DEADLINE_SECONDS` | `60` | Whole call, all attempts and waits. An attempt that can't finish in time is not started (timeout), and a `Retry-After` that doesn't fit fails at once (rate limited) |
 | `LLM_ALLOW_UNREDACTED` | `false` | **Development only.** With `openai`, client text must pass a redaction filter; with none registered the app refuses to start. `true` sends text unredacted and logs a warning |
-| `LLM_FALLBACK_PROVIDER` | unset | `local` (or `ollama`): with `LLM_PROVIDER=openai`, answer with the local model (`LLM_MODEL` at `LLM_API_BASE`) when OpenAI is down, rate limited, over the monthly budget or misconfigured (SCRUM-487, see `docs/ai.md`). Unreachable at startup: a warning only |
+| `LLM_FALLBACK_PROVIDER` | unset | `local` (or `ollama`): with `LLM_PROVIDER=openai`, answer with the local model (`LLM_MODEL` at `LLM_API_BASE`) when OpenAI is down, rate limited, over the monthly budget or misconfigured (SCRUM-487, see `docs/ai.md`). It gets unredacted client text, so `LLM_API_BASE` must then be `localhost` or a loopback/private IP (not a hostname), or the app refuses to start. Unreachable at startup: a warning only |
 | `LLM_FALLBACK_FAILURE_THRESHOLD` | `3` | Consecutive OpenAI failures that open the circuit breaker |
 | `LLM_FALLBACK_FAILURE_WINDOW_SECONDS` | `60` | ... counted within this many seconds |
 | `LLM_FALLBACK_COOLDOWN_SECONDS` | `60` | How long OpenAI is skipped once the breaker opens; then one call probes it |

@@ -18,7 +18,12 @@ import pytest
 from fastapi.testclient import TestClient
 from services.lawyers.profile import set_verified
 from services.requests.send import LawyerUnavailableError, send_request
-from services.security.deletion import delete_user_personal_data
+from services.requests.service import accept_request
+from services.security.deletion import (
+    OPEN_CASES,
+    DeletionRefusedError,
+    delete_user_personal_data,
+)
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -478,3 +483,47 @@ def test_the_migration_declines_requests_left_with_unavailable_lawyers(
             {owner.id, *(lw.user_id for lw in lawyers)},
             {wf.id for wf in flows},
         )
+
+
+def test_an_accept_racing_a_lawyers_deletion_never_deadlocks(test_engine) -> None:
+    """SCRUM-550 review: deletion locks the profile before the user, the order
+    accept uses (profile FOR SHARE, then its audit row's key share on the
+    user). The accept finishes, and its case then refuses the deletion."""
+    with Session(test_engine, expire_on_commit=False) as setup:
+        owner = _user(setup)
+        wf, profile = _intake(setup, owner), _lawyer(setup)
+        request = send_request(setup, wf.id, profile.id, actor_id=owner.id)
+        setup.commit()
+    result: dict[str, str] = {}
+
+    def delete() -> None:
+        with Session(test_engine) as session:
+            try:
+                delete_user_personal_data(session, user_id=profile.user_id)
+                session.commit()
+                result["delete"] = "deleted"
+            except DeletionRefusedError as exc:
+                session.rollback()
+                result["delete"] = exc.code
+            except Exception as exc:  # a deadlock shows up here
+                result["delete"] = type(exc).__name__
+
+    try:
+        with Session(test_engine) as accept:
+            # The start of accept_request: the lawyer row FOR SHARE.
+            accept.execute(
+                select(LawyerProfile)
+                .where(LawyerProfile.id == profile.id)
+                .with_for_update(read=True)
+            )
+            worker = threading.Thread(target=delete)
+            worker.start()
+            time.sleep(0.3)  # the deletion now waits for the lawyer row
+            accept_request(
+                accept, accept.get(Request, request.id), actor_id=profile.user_id
+            )
+            accept.commit()
+        worker.join(timeout=30)
+        assert result == {"delete": OPEN_CASES}
+    finally:
+        _cleanup(test_engine, {owner.id, profile.user_id}, {wf.id})

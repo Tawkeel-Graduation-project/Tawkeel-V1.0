@@ -8,15 +8,16 @@ records its own usage row (the local one costs 0).
 Falls back on (``should_fall_back``): the provider unavailable / 5xx, a
 timeout or the total deadline, OpenAI rate limiting (429), the team's monthly
 budget (``budget_exceeded``), the outbound filter blocking the call
-(redaction failed) but only when the local model is on this machine or a
-private network (``is_private_base``), so unredacted text never leaves it,
-and auth/configuration errors at call time (logged as errors). Never on: the
-user's daily limit (``user_limit_reached``), an invalid request, or our own
-validation errors; those reach the caller unchanged.
+(redaction failed), and auth/configuration errors at call time (logged as
+errors). Never on: the user's daily limit (``user_limit_reached``), an
+invalid request, or our own validation errors; those reach the caller
+unchanged.
 
 The local model gets the caller's original messages: redaction happens inside
 ``OpenAIProvider`` (``services.llm.outbound``), so nothing redacted or
-restored ever reaches the fallback.
+restored ever reaches the fallback. That is why it must be on this machine or
+a private network: the factory builds no fallback, and the settings refuse to
+start, unless ``LLM_API_BASE`` passes ``is_private_base``.
 
 A stream falls back only if the primary fails before its first chunk; after
 that the error is raised as before, so one answer never mixes two models.
@@ -87,13 +88,16 @@ def should_fall_back(exc: BaseException) -> bool:
 
 def is_private_base(url: str | None) -> bool:
     """True when ``url``'s host is localhost or a loopback/private IP address.
-    A hostname is not resolved: it could point anywhere."""
+    A hostname is not resolved: it could point anywhere. Link-local and
+    unspecified addresses (0.0.0.0, ::) are not a known machine either."""
     host = (urlsplit(url or "").hostname or "").lower()
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
+        return False
+    if address.is_link_local or address.is_unspecified:
         return False
     return address.is_loopback or address.is_private
 
@@ -235,14 +239,10 @@ class FallbackProvider(BaseLLMProvider):
         primary: BaseLLMProvider,
         fallback: BaseLLMProvider,
         breaker: CircuitBreaker,
-        *,
-        fallback_is_private: bool = False,
     ) -> None:
         self.primary = primary
-        self.fallback = fallback
+        self.fallback = fallback  # on our network: it gets unredacted text
         self.breaker = breaker
-        # May the fallback get text the outbound filter blocked? (see module)
-        self.fallback_is_private = fallback_is_private
 
     def __getattr__(self, name: str) -> Any:  # api_base, timeout, ... of primary
         return getattr(self.primary, name)
@@ -266,20 +266,11 @@ class FallbackProvider(BaseLLMProvider):
             bind_usage(self.primary, **context),
             bind_usage(self.fallback, **context),
             self.breaker,
-            fallback_is_private=self.fallback_is_private,
         )
 
     def _failed(self, exc: Exception) -> bool:
         """Note the primary's failure; True if the fallback should answer."""
-        blocked_elsewhere = (
-            isinstance(exc, OutboundBlockedError) and not self.fallback_is_private
-        )
-        if blocked_elsewhere:
-            logger.warning(
-                "LLM fallback refused: the outbound filter blocked the call and "
-                "LLM_API_BASE is not a local or private address"
-            )
-        if blocked_elsewhere or not should_fall_back(exc):
+        if not should_fall_back(exc):
             self.breaker.released()
             return False
         if isinstance(

@@ -66,8 +66,8 @@ router = APIRouter(dependencies=[Depends(require_admin)])
 async def readiness_details(
     result: ReadinessDetails = Depends(readiness_result),
 ) -> ReadinessDetails:
-    """``GET /health/ready`` with the result of each part (SCRUM-444). The same
-    cached result, up to 30 seconds old."""
+    """Run the readiness checks and show each part (SCRUM-444); a result up to 30
+    seconds old is reused. ``GET /health/ready`` then repeats the outcome."""
     return result
 
 

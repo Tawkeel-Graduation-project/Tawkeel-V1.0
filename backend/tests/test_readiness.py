@@ -5,6 +5,7 @@ import asyncio
 import logging
 import threading
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
@@ -76,22 +77,55 @@ def get(monkeypatch):
     app.dependency_overrides.clear()
 
 
+def _ran_at(body: dict) -> datetime:
+    """Take the time out of the answer; it must be recent and in UTC."""
+    checked_at = datetime.fromisoformat(body.pop("checked_at"))
+    assert timedelta(0) <= datetime.now(UTC) - checked_at < timedelta(minutes=1)
+    return checked_at
+
+
 def test_ready(get) -> None:
     response = get()
     assert response.status_code == 200
-    assert response.json() == {
+    body = response.json()
+    _ran_at(body)
+    assert body == {
         "status": "ready",
         "checks": DATABASE_OK | {"embeddings": "ok", "llm": "ok"},
     }
 
 
-def test_the_public_answer_has_no_parts(get) -> None:
-    ready_response = get(path="/health/ready")
-    assert ready_response.status_code == 200
-    assert ready_response.json() == {"status": "ready"}
-    down = get(provider=DownModel(), path="/health/ready")
-    assert down.status_code == 503
-    assert down.json() == {"status": "not_ready"}
+def test_the_public_answer_repeats_the_last_result_without_parts(get) -> None:
+    for provider, code, status in (
+        (MockLLMProvider(), 200, "ready"),
+        (DownModel(), 503, "not_ready"),
+    ):
+        checked_at = _ran_at(get(provider=provider).json())
+        response = TestClient(app).get("/health/ready")
+        assert response.status_code == code
+        body = response.json()
+        assert _ran_at(body) == checked_at
+        assert body == {"status": status}
+
+
+def test_an_anonymous_request_never_runs_a_check(get, monkeypatch) -> None:
+    """Not before the first check, and not when the last result is old."""
+    monkeypatch.setattr(ready, "CACHE_SECONDS", 0)
+    database = Mock(return_value=dict(DATABASE_OK))
+    embedder, provider = Embedder(), Mock(wraps=MockLLMProvider())
+
+    before = get(embedder=embedder, provider=provider, times=3, path="/health/ready")
+    assert before.status_code == 503
+    assert before.json() == {"status": "not_ready", "checked_at": None}
+    assert embedder.calls == 0 and not provider.mock_calls
+
+    get(embedder=embedder, provider=provider)
+    monkeypatch.setattr(ready, "check_database", database)
+    provider.reset_mock()
+    for _ in range(3):
+        assert TestClient(app).get("/health/ready").status_code == 200
+    assert embedder.calls == 1
+    assert not provider.mock_calls and not database.mock_calls
 
 
 @pytest.mark.parametrize("mount", ["", "/v1"])
@@ -117,7 +151,7 @@ def test_both_endpoints_share_one_cached_result(get) -> None:
     get(embedder=embedder)
     with TestClient(app) as client:
         for _ in range(5):
-            assert client.get("/health/ready").json() == {"status": "ready"}
+            assert client.get("/health/ready").json()["status"] == "ready"
     assert embedder.calls == 1
 
 
@@ -206,9 +240,12 @@ def test_unreachable_database_fails_all_its_checks() -> None:
     assert set(checks.values()) == {"failed"}
 
 
-def test_probes_are_quick() -> None:
+def test_embeddings_get_time_for_a_cold_start(monkeypatch) -> None:
+    """Ollama may have to load the model; OpenAI does not."""
     build_embedder, _build_provider = get_readiness_probes()
-    assert build_embedder().timeout == 5.0
+    assert build_embedder().timeout == 60.0 < ready.CHECK_TIMEOUT_SECONDS
+    online = ready.embeddings_settings(Settings(openai_timeout_seconds=30))
+    assert online.openai_timeout_seconds == online.openai_total_deadline_seconds == 5
 
 
 @pytest.mark.parametrize(

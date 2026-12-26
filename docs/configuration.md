@@ -34,7 +34,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |
 | `LLM_TIMEOUT_SECONDS` | `120` | Per call to a local model |
 | `LLM_MAX_ATTEMPTS` / `LLM_RETRY_BACKOFF_SECONDS` | `3` / `0.5` | `openai` only: tries on 429, 5xx, network errors and timeouts (never on 400/401), waiting 0.5 s, 1 s, … or the server's `Retry-After` |
-| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` or `EMBEDDING_PROVIDER=openai` (the app refuses to start without it). Never logged or returned |
+| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` or `EMBEDDING_PROVIDER=openai` (the app refuses to start without it). Never logged or returned. For a restricted key also allow **Models: Read**, so the readiness check can verify the model ([setup.md](setup.md#configure-and-run-locally)) |
 | `OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name; `LLM_PRICES` needs a price for it. Empty: the app refuses to start with `openai`. OpenAI retires models (`gpt-4o-mini` stops on 14 January 2027), so check its [deprecations page](https://developers.openai.com/api/docs/deprecations) before a release |
 | `OPENAI_REASONING_EFFORT` | `none` | Sent as `reasoning_effort`; `temperature` is then left out, because reasoning models can refuse it. Set it empty for a model without reasoning (temperature is sent again) |
 | `OPENAI_API_BASE` | `https://api.openai.com` | OpenAI URL |

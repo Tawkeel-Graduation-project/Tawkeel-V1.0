@@ -2,10 +2,11 @@
 
 ``/health`` only says that the process runs, and stays the host's liveness
 check: restarting the app does not repair a model that is down. This one tries
-each thing a legal answer needs. It is public, so it only says ready or not. An
-admin sees ``ok``, ``failed`` or ``skipped`` per part at
-``GET /admin/health/ready``; the reason for a failure is in the server log.
-Results are reused for ``CACHE_SECONDS``, so calling it often costs nothing.
+each thing a legal answer needs. Only an admin starts the checks, with
+``GET /admin/health/ready``, and sees ``ok``, ``failed`` or ``skipped`` per part;
+the reason for a failure is in the server log. Results are reused for
+``CACHE_SECONDS``. The public endpoint only repeats the last result, as ready or
+not, so an anonymous request never reaches the database or a model.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import logging
 import time
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Generic, Literal, TypeVar
 
@@ -34,8 +36,13 @@ from app.db.vector_store import validate_embedding
 logger = logging.getLogger(__name__)
 
 CACHE_SECONDS = 30.0
-CHECK_TIMEOUT_SECONDS = 10.0
 PROVIDER_TIMEOUT_SECONDS = 5.0
+# Ollama unloads an idle embedding model, and loading it again on a CPU can take
+# much longer than 5 seconds.
+EMBEDDINGS_TIMEOUT_SECONDS = 60.0
+# A little longer, so that a probe's own error comes first. The database and the
+# model stop much earlier by themselves.
+CHECK_TIMEOUT_SECONDS = EMBEDDINGS_TIMEOUT_SECONDS + 5
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "alembic"
 
 CheckStatus = Literal["ok", "failed", "skipped"]
@@ -60,10 +67,19 @@ def quick_settings(settings: Settings) -> Settings:
     )
 
 
+def embeddings_settings(settings: Settings) -> Settings:
+    """Like ``quick_settings``, with time for a local model to load."""
+    return quick_settings(settings).model_copy(
+        update={"llm_timeout_seconds": EMBEDDINGS_TIMEOUT_SECONDS}
+    )
+
+
 class ReadinessResponse(BaseModel):
     """``ready`` when no check failed. Public: no parts, no reasons."""
 
     status: Literal["ready", "not_ready"]
+    # When the checks ran (UTC); null if they haven't since the app started.
+    checked_at: datetime | None = None
 
 
 class ReadinessDetails(ReadinessResponse):
@@ -181,6 +197,11 @@ class Readiness:
         self._embeddings_probe = _Probe[None]("embeddings")
         self._llm_probe = _Probe[None]("llm")
 
+    @property
+    def last(self) -> ReadinessDetails | None:
+        """The last result, however old; None before the first run."""
+        return self._last[1] if self._last else None
+
     async def _database(
         self, session_factory: SessionFactory
     ) -> dict[str, CheckStatus]:
@@ -225,6 +246,7 @@ class Readiness:
             checks = {**database, "embeddings": embeddings, "llm": llm}
             result = ReadinessDetails(
                 status="not_ready" if "failed" in checks.values() else "ready",
+                checked_at=datetime.now(UTC),
                 checks=checks,
             )
             self._last = (time.monotonic(), result)

@@ -633,6 +633,16 @@ async def test_health_check_fails_without_trying_the_bare_url(net, code) -> None
 
 
 @pytest.mark.anyio
+async def test_a_key_that_cannot_read_models_is_not_a_failure(net, caplog) -> None:
+    """It may still be allowed to chat: ok, but the log says it is unverified."""
+    net.outcomes = [_http_error(403)]
+    with caplog.at_level(logging.WARNING):
+        assert await _provider().health_check() is True
+    assert "not verified" in caplog.text
+    assert KEY not in caplog.text
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("base", ["https://proxy.test", "https://proxy.test/v1/"])
 async def test_health_check_accepts_a_base_with_or_without_v1(net, base) -> None:
     net.outcomes = [b"{}"]

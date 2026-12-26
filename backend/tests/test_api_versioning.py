@@ -33,7 +33,7 @@ from app.db.models import User
 from app.db.session import get_db
 from app.guest.dependencies import get_guest_session
 from app.guest.router import get_captcha_verifier
-from app.health import readiness_result
+from app.health import readiness
 from app.main import app
 
 AREAS = {
@@ -134,9 +134,9 @@ def test_both_paths_run_the_same_handler() -> None:
     assert different == []
 
 
-def test_health_and_docs_stay_unversioned(client) -> None:
+def test_health_and_docs_stay_unversioned(client, monkeypatch) -> None:
     ready = ReadinessDetails(status="ready", checks={})
-    app.dependency_overrides[readiness_result] = lambda: ready
+    monkeypatch.setattr(readiness, "_last", (0.0, ready))
     for path in sorted(UNVERSIONED_ONLY):
         resp = client.get(path)
         assert resp.status_code == 200, path

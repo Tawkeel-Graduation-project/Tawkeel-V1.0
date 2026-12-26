@@ -1,8 +1,8 @@
 """The readiness endpoint and what it shares with the admin one (SCRUM-444).
 
-``GET /health/ready`` is public and says only ready or not. Which part failed is
-in ``GET /admin/health/ready``. Both read one cached result per process
-(``app.core.readiness``), so calling them often makes no outside calls.
+``GET /admin/health/ready`` runs the checks and says which part failed.
+``GET /health/ready`` is public: it never runs one, it only repeats whether the
+last result in this process was ready (``app.core.readiness``).
 """
 
 from typing import Annotated
@@ -16,6 +16,7 @@ from app.core.readiness import (
     Readiness,
     ReadinessDetails,
     ReadinessResponse,
+    embeddings_settings,
     quick_settings,
 )
 from app.db.session import probe_session
@@ -27,14 +28,18 @@ readiness = Readiness()
 def get_readiness_probes() -> Probes:
     """The chat's own embedder and model, with short timeouts. Built inside the
     check, which reports an error as failed (overridable in tests)."""
-    quick = quick_settings(get_settings())
-    return lambda: get_chat_embedder(quick), lambda: get_chat_provider(quick)
+    settings = get_settings()
+    return (
+        lambda: get_chat_embedder(embeddings_settings(settings)),
+        lambda: get_chat_provider(quick_settings(settings)),
+    )
 
 
 async def readiness_result(
     response: Response, probes: Annotated[Probes, Depends(get_readiness_probes)]
 ) -> ReadinessDetails:
-    """Dependency of both endpoints; also sets the 503."""
+    """Run the checks, or reuse a recent result, and set the 503. For the admin
+    endpoint only: this calls the models."""
     result = await readiness.check(probe_session, *probes)
     if result.status != "ready":
         response.status_code = 503
@@ -46,8 +51,12 @@ async def readiness_result(
     response_model=ReadinessResponse,
     responses={503: {"model": ReadinessResponse}},
 )
-async def readiness_check(
-    result: Annotated[ReadinessDetails, Depends(readiness_result)],
-) -> ReadinessResponse:
-    """200 when the assistant can answer, 503 when it can't."""
-    return ReadinessResponse(status=result.status)
+async def readiness_check(response: Response) -> ReadinessResponse:
+    """The last result of ``GET /admin/health/ready``: 200 if the assistant could
+    answer then, 503 if not or if no check has run yet. Never starts a check."""
+    last = readiness.last
+    if last is None or last.status != "ready":
+        response.status_code = 503
+    if last is None:
+        return ReadinessResponse(status="not_ready")
+    return ReadinessResponse(status=last.status, checked_at=last.checked_at)

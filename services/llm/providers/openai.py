@@ -10,6 +10,8 @@ redacted before it leaves.
 """
 
 import asyncio
+import logging
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
@@ -26,6 +28,8 @@ from services.llm.outbound import check_outbound_ready, prepare_outbound
 from services.llm.providers.local import LocalLLMProvider
 
 DEFAULT_OPENAI_API_BASE = "https://api.openai.com"
+
+logger = logging.getLogger(__name__)
 
 
 class OpenAIProvider(LocalLLMProvider):
@@ -101,8 +105,9 @@ class OpenAIProvider(LocalLLMProvider):
         return super()._build_request(payload, stream=stream)
 
     async def health_check(self) -> bool:
-        """The key works and this model exists: a retired one fails here. Unlike
-        the local check, no fallback to the bare URL, which needs no key."""
+        """The key works and this model exists: a retired one fails here. A 403
+        is not a failure: a restricted key can be allowed to chat but not to read
+        models, so the model is then assumed to work and the log says so."""
 
         def _check() -> bool:
             model = urllib.parse.quote(self._model_name, safe="")
@@ -112,6 +117,15 @@ class OpenAIProvider(LocalLLMProvider):
                 )
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     return resp.status == 200
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if exc.code != 403:
+                    return False
+                logger.warning(
+                    "OpenAI health check: the key may not read models (403), so "
+                    "the model was not verified. Give it the Models: Read permission."
+                )
+                return True
             except Exception:  # like the local check: any error is a "no"
                 return False
 

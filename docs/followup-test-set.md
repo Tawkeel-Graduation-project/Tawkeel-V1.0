@@ -34,7 +34,7 @@ For each case, retrieve the top 3 and top 5 articles for:
 
 Report how often a gold article is found for each, overall and by category. The rewrite is working if 2 beats 1 clearly and isn't worse than 3, and the two `standalone` cases come back unchanged.
 
-Run it with `backend/scripts/eval_followup.py` (local database with Law 14/2025 loaded, Ollama running).
+Run it with `backend/scripts/eval_followup.py` (local database with Law 14/2025 loaded, Ollama running). **It needs SCRUM-573** (`services/rag/followup.py` and `RAG_FOLLOWUP_TIMEOUT_SECONDS`), which is not on `main` yet: on `main` alone it stops with an import error. Until 573 is merged, run it on a local branch with both (main and the 573 commit). It uses the chat's embedder (`EMBEDDING_PROVIDER`) and warms the model up once before the first rewrite. It exits with an error, and keeps the old results file, if no case could be scored.
 
 ## Results (2026-12-26)
 
@@ -56,8 +56,8 @@ Full output: `backend/data/eval/results/followup_retrieval.json`.
 | Joined fallback | 21/22 | 19/22 | 2/22 |
 
 - **Every model rewrite timed out** on this CPU (20 of 20 follow-ups), so the chat used the joined fallback each time. The run records why each rewrite fell back (`fallback_reason`: timeout, error or rejected output): all 20 are `timeout`. The 2 standalone questions were left unchanged, as they should be. Rewrite and joined are the same numbers for that reason.
-- Re-run on 2026-12-26 with the reasons recorded: the same ranks as the first 20 s run for every case. FU-07 lost its database connection in that run (the script now records a failing case and goes on) and was run again alone with the same settings.
-- Even so, the 573 change helps a lot: the chat finds the gold article for 19/22 follow-ups instead of 5/22. Alone, most follow-ups («ينفع يعيدوها تاني؟») score under 0.40 and the chat refuses them (16/22).
+- **It's the CPU, not the test setup.** This run (2026-12-26, one clean run, 0 failed cases) warms the model up first (21 s) and uses the chat's HTTP timeout (120 s), so no rewrite pays for loading the model. They still time out. Timed without a limit, three warm rewrites took 23 s, 36 s and 128 s, and the 128 s one came back as mixed Chinese and English («ما هيsequences of events依法…»), which `clean_rewrite` would reject. The ranks are the same as in the earlier 20 s runs for every case.
+- Even so, the 573 change helps a lot: the chat finds the gold article for 17 of the 20 follow-ups instead of 3/20 (19/22 and 5/22 with the 2 standalone questions, which the rewrite leaves unchanged). Alone, most follow-ups («ينفع يعيدوها تاني؟») score under 0.40 and the chat refuses them (16/22).
 - Misses in the chat: FU-11 (gold not found), FU-15 and FU-19 (refused, best score 0.36 and 0.35).
 - The follow-up detector agreed with the label in 22/22 cases.
 

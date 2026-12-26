@@ -35,6 +35,7 @@ import asyncio
 import json
 import math
 import sys
+import time
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -209,10 +210,26 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def provider_key(api_base: str, settings: Any) -> str | None:
+    """``LLM_API_KEY`` only for the app's own model address, never another."""
+    key = getattr(settings, "llm_api_key", None)
+    if key is None or api_base.rstrip("/") != (settings.llm_api_base or "").rstrip("/"):
+        return None
+    return key.get_secret_value()
+
+
 async def run(args: argparse.Namespace) -> dict[str, Any]:
+    from services.llm.models import LLMMessage, LLMParameters, MessageRole
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
     from services.llm.providers.local import LocalLLMProvider
+    from services.llm.redaction.outbound_filter import build_default_outbound_filter
+    from services.llm.redaction.store import InMemoryPlaceholderStore
     from services.rag.chain import MAX_QUESTION_CHARS
-    from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+    from services.rag.embedder import (
+        DEFAULT_API_BASE,
+        build_embedder,
+        uses_openai_embeddings,
+    )
     from services.rag.followup import (
         Turn,
         joined_query,
@@ -229,19 +246,32 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     settings = get_settings()
     if args.timeout is None:
         args.timeout = settings.rag_followup_timeout_seconds
-    base = settings.embedding_api_base or settings.llm_api_base or DEFAULT_API_BASE
-    embedder = OllamaEmbedder(
-        model=settings.embedding_model,
-        api_base=base,
+    previous_filter = get_outbound_filter()
+    if uses_openai_embeddings(settings):
+        # As the chat and measure_retrieval do: questions are redacted first.
+        register_outbound_filter(
+            build_default_outbound_filter(store=InMemoryPlaceholderStore())
+        )
+    # The embedder the chat uses (EMBEDDING_PROVIDER), not always Ollama.
+    embedder = build_embedder(settings)
+    api_base = args.api_base or settings.llm_api_base or DEFAULT_API_BASE
+    model = LocalLLMProvider(
+        model_name=args.model,
+        api_base=api_base,
+        api_key=provider_key(api_base, settings),
+        # The HTTP timeout is the chat's, as in the app; rewrite_followup
+        # still cuts each rewrite at args.timeout.
         timeout=settings.llm_timeout_seconds,
     )
-    provider = ReasonRecorder(
-        LocalLLMProvider(
-            model_name=args.model,
-            api_base=args.api_base or settings.llm_api_base or DEFAULT_API_BASE,
-            timeout=args.timeout,
-        )
+    provider = ReasonRecorder(model)
+    # One untimed call first, so no rewrite pays for loading the model.
+    started = time.perf_counter()
+    await model.agenerate(
+        [LLMMessage(role=MessageRole.USER, content="مرحبا")],
+        LLMParameters(temperature=0.0, max_tokens=1),
     )
+    warm_up_seconds = round(time.perf_counter() - started, 1)
+    print(f"Model warmed up in {warm_up_seconds} s", flush=True)
     url = settings.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
     engine = create_engine(url, pool_pre_ping=True)
     records: list[dict[str, Any]] = []
@@ -298,6 +328,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                                 max_distance=settings.rag_max_distance,
                             ),
                         }
+                    # Close the read transaction before the next model call:
+                    # a long call can outlast an idle connection.
+                    session.rollback()
                     detected = looks_like_followup(followup)
                     records.append(
                         {
@@ -331,18 +364,21 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     )
     finally:
         engine.dispose()
+        register_outbound_filter(previous_filter)
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "model": args.model,
         "rewrite_timeout_seconds": args.timeout,
-        "embedding_model": settings.embedding_model,
+        "http_timeout_seconds": settings.llm_timeout_seconds,
+        "warm_up_seconds": warm_up_seconds,
+        "embedding_model": getattr(embedder, "model", settings.embedding_model),
         "chat_settings": {
             "top_k": settings.rag_chat_top_k,
             "min_score": settings.retrieval_min_score,
             "max_distance": settings.rag_max_distance,
         },
         "laws_loaded": laws_loaded,
-        "summary": summarize(records),
+        "summary": {**summarize(records), "failed": len(errors)},
         "errors": errors,
         "cases": records,
     }
@@ -366,11 +402,27 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # setup errors: one line, no traceback
         print(f"Run failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(
+    return write_report(report, args.output)
+
+
+def write_report(report: dict[str, Any], output: Path) -> int:
+    """Writes the report unless nothing was scored; non-zero if any case failed."""
+    failed = report["summary"]["failed"]
+    if not report["cases"]:
+        print(
+            f"Run failed: no case was scored ({failed} failed); "
+            f"{output} was not changed.",
+            file=sys.stderr,
+        )
+        return 1
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
+    if failed:
+        print(f"{failed} case(s) failed: see 'errors' in {output}", file=sys.stderr)
+        return 1
     return 0
 
 

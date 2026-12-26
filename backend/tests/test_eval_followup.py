@@ -20,8 +20,10 @@ from scripts.eval_followup import (
     gold_keys,
     law_articles,
     load_cases,
+    provider_key,
     rank_of_gold,
     summarize,
+    write_report,
 )
 from scripts.load_corpus import read_corpus
 
@@ -188,3 +190,39 @@ async def test_reason_recorder_tells_timeout_error_and_answer_apart() -> None:
     answers = ReasonRecorder(_Answers())
     await answers.agenerate()
     assert answers.outcome == "rejected"  # kept only if the rewrite fell back
+
+
+# --- third review (#580) ----------------------------------------------------
+
+
+def _settings(key: str | None, base: str = "http://localhost:11434") -> SimpleNamespace:
+    secret = SimpleNamespace(get_secret_value=lambda: key) if key else None
+    return SimpleNamespace(llm_api_key=secret, llm_api_base=base)
+
+
+def test_the_api_key_goes_only_to_the_apps_own_model() -> None:
+    settings = _settings("k", "https://models.example/v1")
+    assert provider_key("https://models.example/v1/", settings) == "k"
+    assert provider_key("http://localhost:11434", settings) is None
+    assert provider_key("https://models.example/v1", _settings(None)) is None
+
+
+def _report(cases: int, failed: int) -> dict:
+    return {
+        "summary": {"failed": failed},
+        "cases": [{"id": f"FU-{i}"} for i in range(cases)],
+    }
+
+
+def test_nothing_scored_keeps_the_old_results(tmp_path) -> None:
+    out = tmp_path / "followup.json"
+    out.write_text("old", encoding="utf-8")
+    assert write_report(_report(0, 22), out) == 1
+    assert out.read_text(encoding="utf-8") == "old"
+
+
+def test_a_failed_case_is_written_but_the_run_fails(tmp_path) -> None:
+    out = tmp_path / "followup.json"
+    assert write_report(_report(21, 1), out) == 1
+    assert '"failed": 1' in out.read_text(encoding="utf-8")
+    assert write_report(_report(22, 0), out) == 0

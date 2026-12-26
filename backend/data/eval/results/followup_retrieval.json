@@ -1,7 +1,9 @@
 {
-  "generated_at": "2026-12-26T20:23:38.562109+00:00",
+  "generated_at": "2026-12-26T21:21:25.812590+00:00",
   "model": "qwen2.5:7b",
   "rewrite_timeout_seconds": 20.0,
+  "http_timeout_seconds": 120.0,
+  "warm_up_seconds": 20.8,
   "embedding_model": "snowflake-arctic-embed2",
   "chat_settings": {
     "top_k": 3,
@@ -150,7 +152,8 @@
       "timeout": 20
     },
     "standalone_unchanged": 2,
-    "standalone_cases": 2
+    "standalone_cases": 2,
+    "failed": 0
   },
   "errors": [],
   "cases": [
@@ -1827,6 +1830,5 @@
         }
       }
     }
-  ],
-  "note": "FU-07 lost its database connection in the full run and was run again alone with the same settings."
+  ]
 }

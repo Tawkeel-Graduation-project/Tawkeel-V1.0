@@ -72,9 +72,17 @@ By category (chat, gold among its sources):
 
 ### When the model rewrite has time (600 s)
 
-Earlier run, Law 14/2025 top 5 only (no chat view): `backend/data/eval/results/followup_retrieval_timeout600.json`. The model rewrite was used for 11 follow-ups, and the joined fallback for 9. Rewrite 21/22, joined 21/22, alone 9/22. The model rewrite mattered once: FU-11, where it found article 121 at rank 1 and the joined query missed it. Once, it was worse: FU-07, which the joined query found and the model rewrite missed.
+Earlier run, Law 14/2025 top 5 only (no chat view): `backend/data/eval/results/followup_retrieval_timeout600.json`. The model rewrite was used for 11 follow-ups, and the joined fallback for 9. Rewrite 21/22, joined 21/22, alone 9/22 in the top 5. Where the model rewrite and the joined query differ (the 11 model rewrites):
 
-So on CPU the model rewrite adds almost nothing over the joined query. It would only matter with a faster model (GPU or hosted) that finishes within 20 s.
+| Case | Category | Model rewrite rank | Joined rank | In the chat's top 3 |
+|---|---|---|---|---|
+| FU-11 | condition | 1 | not found | model wins |
+| FU-19 | chained | 1 | 4 | model wins |
+| FU-07 | ellipsis | not found | 1 | joined wins |
+| FU-17 | condition | 2 | 1 | both |
+| FU-20 | topic_shift | 2 | 1 | both |
+
+So in the chat's top 3 the model rewrite finds the gold in 2 cases the joined query misses, and misses 1 it finds. It ranks lower on FU-17 and FU-20, still inside the top 3. FU-19 is the only chained follow-up; a chained question is where joining the last question with the new one is weakest, so the model rewrite is worth keeping for it. It just can't finish within 20 s on CPU; with a faster model (GPU or hosted) it should be the first choice, with the joined query as the fallback. One chained case is too few to say how often this happens.
 
 ### Not measured
 

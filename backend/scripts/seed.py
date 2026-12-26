@@ -1,14 +1,22 @@
-"""Seed the database with synthetic demo data (development only).
+"""Seed the database with synthetic accounts.
 
-Run from backend/:  uv run python -m scripts.seed
+Run from backend/:
+
+    uv run python -m scripts.seed           # development accounts, local only
+    uv run python -m scripts.seed --demo    # the demo accounts (SCRUM-443)
+
+The development accounts below use a password published in this file, so that
+mode refuses any database that is not local. A deployed database gets ``--demo``
+only: its password comes from ``DEMO_PASSWORD`` (``scripts.demo_data``).
 """
 
-import os
+import argparse
+import sys
 from datetime import UTC, datetime, time
 
 from argon2 import PasswordHasher
 from services.legal.consent import missing_account_consents, record_consent
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -17,8 +25,18 @@ from app.db.models import (
     LawyerProfile,
     User,
 )
+from scripts.demo_data import (
+    DEMO_ACCOUNTS,
+    DemoSetupError,
+    database_url,
+    demo_password,
+    describe_database,
+    ensure_demo_accounts,
+    is_local_database,
+    make_engine,
+)
 
-DEMO_PASSWORD = "Demo12345!"  # fake password, demo accounts only
+DEMO_PASSWORD = "Demo12345!"  # published: development databases only
 
 # weekday: 0 = Monday ... 6 = Sunday (SCRUM-378); local Africa/Cairo times
 USERS = [
@@ -103,13 +121,6 @@ USERS = [
 ]
 
 
-def get_engine():
-    url = os.environ["DATABASE_URL"].replace(
-        "postgresql://", "postgresql+psycopg://", 1
-    )
-    return create_engine(url)
-
-
 def _ensure_consents(session: Session, user: User) -> None:
     """Demo accounts accept the current terms and privacy (SCRUM-558), so they
     can log in and use the app. Real users accept them at /auth/register."""
@@ -177,12 +188,38 @@ def seed(session: Session) -> int:
     return created
 
 
-def main() -> None:
-    engine = get_engine()
-    with Session(engine) as session:
-        created = seed(session)
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m scripts.seed")
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="create or restore the demo accounts; needs DEMO_PASSWORD",
+    )
+    args = parser.parse_args(argv)
+    try:
+        password = demo_password() if args.demo else None
+        url = database_url()
+        print(f"Database: {describe_database(url)}")
+        if password is None and not is_local_database(url):
+            raise DemoSetupError(
+                "the development accounts have a published password and this "
+                "database is not local. Use: python -m scripts.seed --demo"
+            )
+        with Session(make_engine(url)) as session:
+            if password is None:
+                created = seed(session)
+            else:
+                created = ensure_demo_accounts(session, password)
+                session.commit()
+    except DemoSetupError as exc:
+        print(f"Seed refused: {exc}", file=sys.stderr)
+        return 2
     print(f"Seed finished: {created} new users created.")
+    if password is not None:
+        for account in DEMO_ACCOUNTS:
+            print(f"  {account.role}: {account.email}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

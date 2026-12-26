@@ -47,7 +47,7 @@ uv sync --locked
 set -a; . ../.env; set +a
 export PYTHONPATH=..
 uv run alembic upgrade head
-uv run python -m scripts.seed          # demo accounts
+uv run python -m scripts.seed          # local development accounts
 uv run python -m scripts.load_corpus   # labour-law articles, once
 uv run uvicorn app.main:app --reload --reload-dir . --reload-dir ../services
 ```
@@ -61,7 +61,7 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Demo accounts from the seed script use the password `Demo12345!` (for example `mariam.client@tawkeel.test` and `manal_anwer.lawyer@tawkeel.test`).
+Open [http://localhost:3000](http://localhost:3000). The local development accounts from the seed script use the password `Demo12345!` (for example `mariam.client@tawkeel.test` and `manal_anwer.lawyer@tawkeel.test`). On a deployed database use `scripts.seed --demo` instead: see [docs/demo-scenario.md](docs/demo-scenario.md).
 
 ## Repository layout
 
@@ -80,6 +80,7 @@ docs/       Setup, configuration and design documents, evaluation reports
 | [docs/configuration.md](docs/configuration.md) | Every environment setting and its default |
 | [docs/ai.md](docs/ai.md) | How the legal assistant and the intake agent work, the request flow, known limitations |
 | [docs/auth.md](docs/auth.md) | Authentication API, tokens, login rate limiting |
+| [docs/demo-scenario.md](docs/demo-scenario.md) | The January demo: script, accounts, reset command, pre-demo checklist |
 | [docs/integration-plan.md](docs/integration-plan.md) | End-to-end flow from question to case, deployment settings, frontend–backend contract tests |
 | [docs/embedding-model-comparison.md](docs/embedding-model-comparison.md) | Choice of the Arabic embedding model |
 | [docs/prompt-eval-report.md](docs/prompt-eval-report.md) | Evaluation of the legal answer prompt |

@@ -1,10 +1,10 @@
-"""Load the legal corpus into the vector store (SCRUM-460).
+"""Load the legal corpus into the vector store (SCRUM-460, SCRUM-508).
 
 Run from backend/, with .env loaded and Ollama running:
 
-    uv run python -m scripts.load_corpus                # data/labor_law.jsonl
+    uv run python -m scripts.load_corpus                # Labour Law 14/2025
     uv run python -m scripts.load_corpus path/to/law.jsonl
-    uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl
+    uv run python -m scripts.load_corpus --keep-repealed  # keep Law 12/2003
 
 Two JSONL formats are read:
 
@@ -16,10 +16,18 @@ Two JSONL formats are read:
 Safe to re-run: an article already stored (same source and article number)
 is skipped, so only new articles are embedded. The original text is stored
 for display; only the embedding uses the normalized text.
+
+A law that repeals an older one (``REPEALED_BY``) replaces it: once every
+article of the new law's full text (``FULL_TEXT``, not just the file loaded)
+is stored, the old law's articles, issuing articles included, are deleted, so
+the chat can no longer cite a repealed law. If any article is missing, or the
+new law has no full text listed, nothing is deleted. ``--keep-repealed``
+skips this.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -40,13 +48,14 @@ from services.rag.embedder import (  # noqa: E402
     DEFAULT_EMBEDDING_MODEL,
     OllamaEmbedder,
 )
-from sqlalchemy import create_engine, select  # noqa: E402
+from sqlalchemy import create_engine, delete, select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.db.models import LegalChunk  # noqa: E402
 from app.db.vector_store import add_legal_chunk  # noqa: E402
 
-DEFAULT_CORPUS = Path(__file__).resolve().parents[1] / "data" / "labor_law.jsonl"
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+DEFAULT_CORPUS = DATA_DIR / "laws" / "labor-14-2025.jsonl"
 
 # Display names (Arabic) for the source names written by the parser.
 SOURCE_NAMES_AR = {
@@ -60,6 +69,18 @@ SOURCE_NAMES_AR = {
 # Shown after the law's name for its issuing articles (مواد الإصدار), so they
 # never share a source with the law's own articles, which are numbered too.
 ISSUING_SUFFIX = " (مواد الإصدار)"
+
+# New law -> the laws it repealed. Issuing article 12 of Labour Law 14/2025:
+# «يُلغى القانون رقم ١٢ لسنة ٢٠٠٣ بإصدار قانون العمل».
+REPEALED_BY = {
+    "قانون العمل رقم 14 لسنة 2025": ("قانون العمل رقم 12 لسنة 2003",),
+}
+
+# New law -> its full text. The repealed law is deleted only once all of it is
+# stored: a part of the law (a test file, a subset) never retires the old one.
+FULL_TEXT = {
+    "قانون العمل رقم 14 لسنة 2025": DEFAULT_CORPUS,
+}
 
 # The heading line a Gazette record starts with: «مادة (١) :» or «( المادة الأولى )».
 _ARTICLE_HEADING_RE = re.compile(
@@ -144,8 +165,69 @@ def load(session: Session, articles: list[Article], embedder: OllamaEmbedder) ->
     return len(new)
 
 
-def main() -> None:
-    path = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CORPUS
+def repealed_sources(articles: list[Article]) -> list[str]:
+    """Source names of the laws these articles repeal, issuing articles included."""
+    laws = {a.source_name.removesuffix(ISSUING_SUFFIX) for a in articles}
+    old = sorted({name for law in laws for name in REPEALED_BY.get(law, ())})
+    return [source for name in old for source in (name, name + ISSUING_SUFFIX)]
+
+
+def full_text_of(articles: list[Article]) -> list[Article]:
+    """Every article of the repealing laws in ``articles``, from ``FULL_TEXT``."""
+    laws = {a.source_name.removesuffix(ISSUING_SUFFIX) for a in articles}
+    full: list[Article] = []
+    for law in sorted(laws & REPEALED_BY.keys()):
+        if law not in FULL_TEXT:
+            raise RuntimeError(
+                f"No full text listed for {law}; the repealed law was kept."
+            )
+        sources = (law, law + ISSUING_SUFFIX)
+        full += [a for a in read_corpus(FULL_TEXT[law]) if a.source_name in sources]
+    return full
+
+
+def retire_repealed(
+    session: Session,
+    articles: list[Article],
+    full_text: list[Article] | None = None,
+) -> int:
+    """Delete the articles of the laws ``articles`` repeal; returns how many.
+
+    Nothing is deleted unless every article of the new law's full text
+    (``full_text``, by default from ``FULL_TEXT``) is stored, so the chat is
+    never left with only part of the law in force.
+    """
+    old = repealed_sources(articles)
+    if not old:
+        return 0
+    required = full_text_of(articles) if full_text is None else full_text
+    stored = {
+        (name, number)
+        for name, number in session.execute(
+            select(LegalChunk.source_name, LegalChunk.article_number)
+        )
+    }
+    missing = [a for a in required if (a.source_name, a.article_number) not in stored]
+    if missing:
+        raise RuntimeError(
+            f"{len(missing)} articles of the new law are not stored; "
+            "the repealed law was kept."
+        )
+    result = session.execute(delete(LegalChunk).where(LegalChunk.source_name.in_(old)))
+    session.commit()
+    return result.rowcount or 0
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Load a law into legal_chunks.")
+    parser.add_argument("path", nargs="?", type=Path, default=DEFAULT_CORPUS)
+    parser.add_argument(
+        "--keep-repealed",
+        action="store_true",
+        help="do not delete the articles of laws this one repeals",
+    )
+    args = parser.parse_args(argv)
+    path = args.path
     embedder = OllamaEmbedder(
         model=os.environ.get("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
         api_base=os.environ.get("EMBEDDING_API_BASE")
@@ -160,7 +242,19 @@ def main() -> None:
     engine = create_engine(url)
     with Session(engine) as session:
         added = load(session, articles, embedder)
+        retired = 0 if args.keep_repealed else retire_repealed(session, articles)
     print(f"Corpus loaded: {added} new articles ({len(articles)} in {path.name}).")
+    if retired:
+        old = ", ".join(repealed_sources(articles))
+        print(f"Repealed law removed: {retired} articles ({old}).")
+    repealed = {
+        s
+        for law in REPEALED_BY.values()
+        for name in law
+        for s in (name, name + ISSUING_SUFFIX)
+    }
+    if any(a.source_name in repealed for a in articles):
+        print("Warning: this file is a repealed law; the chat may cite it.")
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ from app.db.models import (
     Message,
     Notification,
     RedactionPlaceholder,
+    RefreshToken,
     Request,
     User,
     Workflow,
@@ -103,6 +104,7 @@ POLICY: dict[str, tuple[str, str]] = {
         DELETE,
         "pending verification and password reset links (SCRUM-562)",
     ),
+    "refresh_tokens": (DELETE, "the user's signed-in sessions (SCRUM-567)"),
     "llm_usage": (ANONYMIZE, "user_id set to null; kept for budget accounting"),
     "llm_budget_alerts": (KEEP, "team-level spend, not linked to a user"),
 }
@@ -263,6 +265,7 @@ def delete_user_personal_data(
 
     # 2. Leaves first.
     run("email_tokens", delete(EmailToken).where(EmailToken.user_id == user_id))
+    run("refresh_tokens", delete(RefreshToken).where(RefreshToken.user_id == user_id))
     run(
         "notifications",
         delete(Notification).where(

@@ -75,6 +75,11 @@ class AuditAction(StrEnum):
     # Emailed links (SCRUM-562): no values, never the token, link or password
     ACCOUNT_EMAIL_VERIFIED = "account.email_verified"
     ACCOUNT_PASSWORD_RESET = "account.password_reset"
+    # A used refresh token came back, so its session was revoked (SCRUM-567):
+    # family and token ids only, never the token
+    AUTH_REFRESH_TOKEN_REUSED = "auth.refresh_token_reused"
+    # The same within the grace period: refused, but the session goes on
+    AUTH_REFRESH_GRACE_USED = "auth.refresh_grace_used"
 
 
 # Actions that may be logged by the system actor (UUID zero)

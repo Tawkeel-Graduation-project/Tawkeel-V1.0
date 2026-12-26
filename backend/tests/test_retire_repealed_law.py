@@ -20,6 +20,7 @@ from scripts.load_corpus import (
     full_text_of,
     read_corpus,
     repealed_sources,
+    retire_or_warn,
     retire_repealed,
 )
 
@@ -138,3 +139,14 @@ def test_a_repealing_law_with_no_full_text_listed_keeps_the_old_one(
     with pytest.raises(RuntimeError, match="No full text listed"):
         retire_repealed(session, new_law())
     session.execute.assert_not_called()
+
+
+def test_a_partial_load_warns_instead_of_failing() -> None:
+    part = read_corpus(DEFAULT_CORPUS)[:10]
+    session = session_with(stored_pairs(part) + [(OLD, "1")])
+    retired, warning = retire_or_warn(session, part)
+    assert retired == 0
+    assert (
+        warning is not None and "301 articles of the new law are not stored" in warning
+    )
+    session.commit.assert_not_called()

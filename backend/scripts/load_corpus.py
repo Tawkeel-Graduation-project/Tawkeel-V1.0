@@ -218,6 +218,17 @@ def retire_repealed(
     return result.rowcount or 0
 
 
+def retire_or_warn(session: Session, articles: list[Article]) -> tuple[int, str | None]:
+    """``retire_repealed``, but a law that can't be retired yet is a warning.
+
+    The new articles are already stored by then, so the load itself worked.
+    """
+    try:
+        return retire_repealed(session, articles), None
+    except RuntimeError as exc:
+        return 0, str(exc)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Load a law into legal_chunks.")
     parser.add_argument("path", nargs="?", type=Path, default=DEFAULT_CORPUS)
@@ -242,8 +253,12 @@ def main(argv: list[str] | None = None) -> None:
     engine = create_engine(url)
     with Session(engine) as session:
         added = load(session, articles, embedder)
-        retired = 0 if args.keep_repealed else retire_repealed(session, articles)
+        retired, not_retired = (
+            (0, None) if args.keep_repealed else retire_or_warn(session, articles)
+        )
     print(f"Corpus loaded: {added} new articles ({len(articles)} in {path.name}).")
+    if not_retired:
+        print(f"Warning: nothing was deleted. {not_retired}")
     if retired:
         old = ", ".join(repealed_sources(articles))
         print(f"Repealed law removed: {retired} articles ({old}).")

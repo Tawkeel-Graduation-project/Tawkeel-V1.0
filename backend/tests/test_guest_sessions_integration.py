@@ -6,9 +6,10 @@ from datetime import timedelta
 from unittest.mock import Mock, patch
 
 import pytest
+from api_routes import MOUNTS, api_operations
 from fastapi.testclient import TestClient
 from services.guest.deletion import delete_guest_session_data
-from services.guest.sessions import hash_value, utc_now
+from services.guest.sessions import hash_value
 from services.legal.registry import (
     CURRENT,
     DRAFT_PENDING_LEGAL_REVIEW,
@@ -19,7 +20,7 @@ from services.llm.redaction.scope import current_scope
 from services.rag import chat as chat_svc
 from services.rag.presenter import AssistantReply, ReplyClaim, ReplyKind
 from services.security.captcha import CaptchaResult, CaptchaVerificationError
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -407,15 +408,11 @@ PUBLIC = {
 def _user_routes() -> list[tuple[str, str]]:
     """Every documented route outside /guest that is not public. Read from the
     OpenAPI schema: included routers are not flattened into ``app.routes``."""
-    app.openapi_schema = None  # rebuild: routes may have been added since
-    routes = []
-    for path, operations in app.openapi()["paths"].items():
-        if path.startswith("/guest/"):
-            continue
-        for method in operations:
-            if (method.upper(), path) not in PUBLIC:
-                routes.append((method.upper(), path))
-    return sorted(routes)
+    return [
+        (method, path)
+        for method, path in api_operations()
+        if not path.startswith("/guest/") and (method, path) not in PUBLIC
+    ]
 
 
 def _concrete(path: str) -> str:
@@ -442,10 +439,13 @@ def test_every_user_route_rejects_a_guest_token(client) -> None:
     assert any(p.startswith("/admin/") for p in paths)
 
     accepted = []
-    for method, path in routes:
-        resp = client.request(method, _concrete(path), json={}, headers=_auth(token))
-        if resp.status_code not in (401, 403):
-            accepted.append((method, path, resp.status_code))
+    for mount in MOUNTS:
+        for method, path in routes:
+            resp = client.request(
+                method, mount + _concrete(path), json={}, headers=_auth(token)
+            )
+            if resp.status_code not in (401, 403):
+                accepted.append((method, mount + path, resp.status_code))
     assert accepted == []
 
 
@@ -544,7 +544,7 @@ def _expect_401(client, token: str | None) -> None:
 
 def test_expired_unknown_tampered_and_idle_sessions_are_rejected(client, db) -> None:
     expired, idle, valid = _start(client), _start(client), _start(client)
-    now = utc_now()
+    now = db.scalar(select(func.now()))
     _session(db, expired).expires_at = now - timedelta(seconds=1)
     _session(db, idle).last_active_at = now - timedelta(minutes=31)
     db.commit()
@@ -562,13 +562,15 @@ def test_expired_unknown_tampered_and_idle_sessions_are_rejected(client, db) -> 
 def test_last_active_at_is_updated_but_not_on_every_call(client, db) -> None:
     token = _start(client)
     session = _session(db, token)
-    session.last_active_at = utc_now() - timedelta(minutes=5)
+    # now() is frozen here: the fixture is one outer transaction.
+    now = db.scalar(select(func.now()))
+    session.last_active_at = now - timedelta(minutes=5)
     db.commit()
 
     client.get("/guest/session", headers=_auth(token))
     db.refresh(session)
     first = session.last_active_at
-    assert utc_now() - first < timedelta(seconds=30)
+    assert first == now  # the database's clock, not the app's
 
     client.get("/guest/session", headers=_auth(token))
     db.refresh(session)

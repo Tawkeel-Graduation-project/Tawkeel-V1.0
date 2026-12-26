@@ -398,6 +398,9 @@ class TurnOutcome:
     overrides: list[str] = field(default_factory=list)
     # Set when complete: why intake ended (an ``ExitReason`` value).
     exit_reason: str | None = None
+    # True when the model was not called because the client only said they are
+    # done: ``model_ok`` is False then, but nothing failed (SCRUM-689).
+    model_skipped: bool = False
 
 
 def _apply_proposal(
@@ -749,6 +752,7 @@ async def run_turn(
             changed_fields=sorted(set(changed)),
             overrides=overrides,
             exit_reason=exit_reason.value,
+            model_skipped=client_done,
         )
 
     if client_done:
@@ -778,6 +782,7 @@ async def run_turn(
         model_ok=model_ok,
         changed_fields=sorted(set(changed)),
         overrides=overrides,
+        model_skipped=client_done,
     )
 
 

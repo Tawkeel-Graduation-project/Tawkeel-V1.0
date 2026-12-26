@@ -1,7 +1,7 @@
 """credit_accounts and the append-only credit_ledger (SCRUM-542)
 
 Revision ID: c9e4a7b2d615
-Revises: b8e5d1f3a6c9
+Revises: e7c4a9d2b516
 Create Date: 2026-12-18 21:00:00.000000
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c9e4a7b2d615"
-down_revision: Union[str, Sequence[str], None] = "b8e5d1f3a6c9"
+down_revision: Union[str, Sequence[str], None] = "e7c4a9d2b516"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

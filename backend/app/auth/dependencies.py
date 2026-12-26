@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.security import decode_access_token, password_stamp
-from app.db.models import User
+from app.db.models import RefreshToken, User
 from app.db.session import get_db
 
 # auto_error=False allows returning uniform 401 across missing,
@@ -24,8 +24,9 @@ def get_current_user(
     """Validate access token and return the current active User.
 
     Returns a uniform 401 with WWW-Authenticate: Bearer for missing, malformed,
-    expired, invalid, or deleted user tokens, and for tokens issued before the
-    user's last password change.
+    expired, invalid, or deleted user tokens, for tokens issued before the
+    user's last password change, and for tokens of a session that was ended
+    (logout, or a refresh token used twice).
     """
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -42,6 +43,9 @@ def get_current_user(
         if subject is None:
             raise credentials_exception
         user_id = uuid.UUID(subject)
+        # Absent from access tokens issued before SCRUM-567.
+        sid = payload.get("sid")
+        family_id = uuid.UUID(sid) if sid is not None else None
     except (jwt.PyJWTError, ValueError, TypeError):
         raise credentials_exception
 
@@ -51,6 +55,17 @@ def get_current_user(
         raise credentials_exception
     # Issued before the last password change: revoked in every worker (SCRUM-565).
     if payload.get("pwc") != password_stamp(user.password_changed_at):
+        raise credentials_exception
+    # The session was ended by a logout or by refresh-token reuse, possibly in
+    # another worker (SCRUM-567). Its rows outlive its access tokens: see
+    # refresh_tokens.start_family.
+    if family_id is not None and db.scalar(
+        select(RefreshToken.id)
+        .where(
+            RefreshToken.family_id == family_id, RefreshToken.revoked_at.is_not(None)
+        )
+        .limit(1)
+    ):
         raise credentials_exception
 
     return user

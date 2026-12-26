@@ -87,6 +87,19 @@ def test_chat_view_refuses_below_the_minimum_score() -> None:
     assert (view["refused"], view["hit"]) == (True, False)
 
 
+def test_chat_view_drops_sources_beyond_the_max_distance() -> None:
+    # Noura's example: the right article is third at distance 0.55.
+    results = [
+        (chunk(CONSUMER, "5"), 0.30),
+        (chunk(CONSUMER, "6"), 0.40),
+        (chunk(CONSUMER, "21"), 0.55),
+    ]
+    assert chat_view(results, ["21"], CONSUMER, 3, 0.4)["hit"] is True
+    view = chat_view(results, ["21"], CONSUMER, 3, 0.4, max_distance=0.5)
+    assert view["hit"] is False and view["refused"] is False
+    assert len(view["sources"]) == 2
+
+
 @pytest.mark.anyio
 async def test_chat_view_is_reported_only_when_asked() -> None:
     question = {

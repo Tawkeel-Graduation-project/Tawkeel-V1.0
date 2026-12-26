@@ -36,7 +36,7 @@ Local database with all three laws loaded (448 articles), `snowflake-arctic-embe
 Two views:
 
 - **Hit@k (own law):** the first k chunks of the question's own law, as `eval_retrieval.py` scores since #546.
-- **Chat:** what the chat reads: its top 3 chunks from **any** law, refused below `RETRIEVAL_MIN_SCORE` (0.40). This view is new in `eval_retrieval.py`, and it shows when another law takes one of the chat's places.
+- **Chat:** what the chat reads: its top 3 chunks from **any** law, refused below `RETRIEVAL_MIN_SCORE` (0.40), then without chunks farther than `RAG_MAX_DISTANCE`, as the chat drops them. `RAG_MAX_DISTANCE` is unset by default, so these runs dropped nothing. This view is new in `eval_retrieval.py`, and it shows when another law takes one of the chat's places.
 
 | Questions | Database | Hit@1 | Hit@3 | Hit@5 | Chat: right article in its 3 sources |
 |---|---|---|---|---|---|

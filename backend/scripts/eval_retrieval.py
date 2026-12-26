@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import re
 import sys
 from datetime import UTC, datetime
@@ -193,12 +194,14 @@ async def evaluate_retrieval(
     verified_only: bool = False,
     chat_top_k: int | None = None,
     chat_min_score: float = 0.0,
+    chat_max_distance: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate retrieval metrics over questions with injectable retriever.
 
     With ``chat_top_k``, each question is also scored as the chat reads it:
     the first ``chat_top_k`` chunks of any law, refused when the best score
-    (1 - cosine distance) is below ``chat_min_score``.
+    (1 - cosine distance) is below ``chat_min_score``; chunks farther than
+    ``chat_max_distance`` are dropped, as the chat drops them.
     """
     total_in_set = len(questions)
     target_questions = [
@@ -242,7 +245,14 @@ async def evaluate_retrieval(
         law = item.get("law")
         own_law = law or DEFAULT_LAW
         chat = (
-            chat_view(results, expected, own_law, chat_top_k, chat_min_score)
+            chat_view(
+                results,
+                expected,
+                own_law,
+                chat_top_k,
+                chat_min_score,
+                chat_max_distance,
+            )
             if chat_top_k is not None
             else None
         )
@@ -299,6 +309,7 @@ async def evaluate_retrieval(
         report["chat"] = {
             "top_k": chat_top_k,
             "min_score": chat_min_score,
+            "max_distance": chat_max_distance,
             "hit": round(chat_hits / evaluated_count, 4),
             "refused": chat_refused,
             "questions_with_other_law_sources": chat_other_law,
@@ -312,12 +323,14 @@ def chat_view(
     law: str,
     top_k: int,
     min_score: float,
+    max_distance: float | None = None,
 ) -> dict[str, Any]:
     """The question as the chat reads it: its first ``top_k`` chunks, any law.
 
-    Refused (no hit) when there is no score, or when the best one (1 - the
-    nearest cosine distance) is below ``min_score``, as ``answer_from_sources``
-    does.
+    As ``answer_from_sources`` does: refused (no hit) when there is no score,
+    or when the best one (1 - the nearest cosine distance) is below
+    ``min_score``; then chunks farther than ``max_distance`` are dropped
+    (``_within_distance``), so the model never sees them.
     """
     top = list(results)[:top_k]
     distances = [
@@ -327,6 +340,17 @@ def chat_view(
     ]
     best = 1.0 - min(distances) if distances else None
     refused = best is None or best < min_score
+    if max_distance is not None:
+        top = [
+            item
+            for item in top
+            if isinstance(item, tuple)
+            and len(item) > 1
+            and item[1] is not None
+            and math.isfinite(float(item[1]))
+            and float(item[1]) <= max_distance
+        ]
+        refused = refused or not top
     articles = [extract_article_from_chunk(chunk, law) for chunk in top]
     other = sum(1 for chunk in top if not is_from_law(chunk, law))
     return {
@@ -495,6 +519,7 @@ async def run_live_evaluation(
                 verified_only=verified_only,
                 chat_top_k=settings.rag_chat_top_k,
                 chat_min_score=settings.retrieval_min_score,
+                chat_max_distance=settings.rag_max_distance,
             )
     except RuntimeError:
         raise

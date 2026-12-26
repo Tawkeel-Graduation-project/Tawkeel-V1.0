@@ -32,10 +32,10 @@ Once the case type is labour, some questions change to labour versions (`LABOR_T
 Every value the model proposes passes these checks before it is kept:
 
 1. **Shape:** niche must be a key from the list in `services/intake/niches.py`, urgency must be one of three values, and text is length-limited (`_validated_value`).
-2. **Grounding** (`services/intake/grounding.py`, SCRUM-453): the client's own words **in that turn** must support the value.
+2. **Grounding** (`services/intake/grounding.py`, SCRUM-453): the client's own words **in that turn** must support the value. Three fields are handled differently: the niche is only checked against the list (it is inferred, not quoted), urgency is kept only as the answer to the urgency question or when the client uses an urgency word («مستعجل», «جلسة»...), and the facts (the model's own short summary of the story) only need the message to contain real words.
    - Placeholders such as «لا يوجد» or «غير معروف» are never taken from the model.
    - Letters from scripts other than Arabic or Latin are rejected (the model once wrote a budget in Chinese).
-   - Every number must appear in what the client wrote.
+   - Every number must appear in what the client wrote. A value whose numbers all do is accepted without the shared-word check below.
    - A date phrase needs its marker: «من أسبوع» needs «من/منذ/قبل أسبوع» in the client's words, and a bare duration («اخدت اجازة أسبوع») is not a date.
    - Other text must share at least one real word with the client's message, so a city copied from the prompt's example is dropped.
 3. **Right field** (`keep_in_field`, SCRUM-472): parts about money are removed from `documents`, and «عاجل خلال أيام» is not accepted as a meeting time.
@@ -62,7 +62,7 @@ Fields still missing at the end become `not_provided`.
 
 ### The case summary
 
-When intake ends, one more model call reads the whole conversation (`services/intake/case_summary.py`, SCRUM-338). It proposes a clean value for each field and a short overview paragraph for the lawyer. Each value needs a quote copied from the client's messages (`services/intake/evidence.py`). A value is changed or newly filled only if its quote really appears in what the client wrote, and a provided value is never dropped. If this call fails, the turn-by-turn values are kept. The legal articles cited in the chat are copied in, never generated.
+When intake ends, one more model call reads the conversation (`services/intake/case_summary.py`, SCRUM-338): the last 40 intake turns and the chat, each message cut to 1,000 characters. It proposes a clean value for each field and a short overview paragraph for the lawyer. Each value needs a quote copied from the client's messages (`services/intake/evidence.py`). A value is changed or newly filled only if its quote really appears in what the client wrote, and a provided value is never dropped. If this call fails, the turn-by-turn values are kept with no overview. The call is skipped, with the same result, when the agent's model failed on the last turn and when the intake was closed as abandoned. The legal articles cited in the chat are copied in, never generated.
 
 Then a code-only check (`services/intake/validation.py`, SCRUM-339) flags:
 
@@ -106,7 +106,7 @@ The flags are shown **to the client only**, during review. They never block appr
 
 | What | Where | Setup | Result |
 |---|---|---|---|
-| Rules: grounding, declines, exit reasons, question caps, ownership, summary, validation, approval | `backend/tests/test_intake_*.py` | 360 tests with a mock model; the database ones run when `TEST_DATABASE_URL` is set, as in CI | All pass |
+| Rules: grounding, declines, exit reasons, question caps, ownership, summary, validation, approval | `backend/tests/test_intake_*.py` | 322 tests with a mock model; the database ones run when `TEST_DATABASE_URL` is set, as in CI | All pass |
 | Bugs found by hand on a real model | `backend/tests/test_intake_agent_bugs.py` | Turns from manual tests on `qwen2.5:7b` (SCRUM-453 to 457, and the 1 and 2 December tests), with the model scripted to make the same mistake | One regression test per bug |
 | The summary validator | `backend/data/eval/intake_test_set.jsonl`, `backend/tests/test_intake_test_set.py` | 15 sample conversations with the exact flags expected | Raises exactly the expected flags on all 15 |
 | The whole agent against a test set | `backend/scripts/eval_intake.py` (SCRUM-429) | Replays each conversation through the real agent, summary and validator; measures required-field completeness, factual match, unsupported values and flag precision and recall (the PRD's intake metrics) | **No real-model run has been recorded yet.** Only the scoring code is tested (`test_eval_intake.py`) |
@@ -117,13 +117,14 @@ How to run the evaluation is in [ai.md](ai.md#evaluating-the-intake-agent).
 
 - **No measured numbers yet.** The evaluation script works, but nobody has recorded a run on a real model. Until someone does, we can't give a completeness or factual-match rate for the presentation.
 - **The test set was written for the validator, not the agent.** 14 of the 15 conversations have one client message or none, and only 2 have a case type. Some summary values are wrong on purpose. A replay on it says little about a real multi-turn intake. A proper agent set, including the labour stories proposed in the [SCRUM-420 labour review](legal/reviews/SCRUM-420-labor.md), has not been written.
-- **Grounding checks words, not meaning.** A value that uses the client's words but attaches them to the wrong field, or the wrong party, can pass. Only the documents and meeting-time mix-ups seen so far are handled. Numbers written as words («تلات تلاف») don't match digits, so they can cause a false flag.
+- **Grounding checks words, not meaning.** The niche the model picks is not checked against the client's words at all, only against the list; a wrong case type is caught only by the `mismatch` flag (when the client named a type) or by the client in review. Otherwise, a value that uses the client's words but attaches them to the wrong field, or the wrong party, can pass. Only the documents and meeting-time mix-ups seen so far are handled. Numbers written as words («تلات تلاف») don't match digits, so they can cause a false flag.
 - **The client's answers are only as good as their words.** Values are taken as the client says them («من أسبوع», «في حدود ٥٠٠٠»). Nothing turns them into real dates or amounts, and nothing checks whether they are true.
 - **The keyword lists are short and hand-made:** the case-type words, the 40-or-so Egyptian places and the «مش عارف» phrases. A place outside the list, or a dialect phrase not in the patterns, is simply missed and then asked about.
 - **The case type is never asked, which differs from PRD C5.** The PRD says that when the type is unclear, the agent should ask the client to pick from the list. The code instead leaves it «غير مذكور» and lets the client set it during review. A summary can be approved without a case type, because only `missing` fields block approval, so a request may reach matching with no niche.
 - **The lawyer does not get the chat transcript, which also differs from PRD C5.** The PRD lists "the chat transcript" in the summary, but only the approved fields, the overview and the cited articles are sent. That keeps the client's other messages private, and the client sees exactly what the lawyer will see (C6).
 - **The labour questions and the niche list are drafts.** No lawyer has checked them yet (SCRUM-420, SCRUM-422).
-- **The model sees only the last 6 turns** (`MAX_PROMPT_TURNS`, to keep CPU models fast). The case summary call reads the whole conversation, so nothing early is lost from the summary.
+- **The models see only part of the conversation.** The turn-by-turn model sees the last 6 turns (`MAX_PROMPT_TURNS`, to keep CPU models fast). The summary model sees the last 40 turns with each message cut to 1,000 characters, though an answer may be up to 4,000. The end of a long story can be missing from the overview and the cleaned facts (the turn-by-turn values stay).
+- **Some intakes get no overview.** Abandoned intakes, and those whose last model call failed, reach review with the turn-by-turn values and no overview paragraph.
 - **The facts can still be empty.** If the client never describes the problem after two asks, `facts` becomes `not_provided`, and the summary can still be approved, because only `missing` fields block approval.
 - **Abandonment is checked lazily.** An intake left open is closed only when the client next opens or answers it. No background job closes it.
 - **Uploaded documents are not read.** The `documents` field records what the client says they have, not the files themselves.

@@ -1,0 +1,1159 @@
+{
+  "model": "qwen2.5:7b",
+  "set": "redaction_quality_set.jsonl",
+  "kinds": [
+    "chat_question"
+  ],
+  "chat_settings": {
+    "top_k": 3,
+    "repair": false,
+    "max_claims": 3,
+    "source_chars": 1000,
+    "allow_clarification": true,
+    "min_score": 0.0
+  },
+  "summary": {
+    "questions": 15,
+    "modes": {
+      "plain_a": {
+        "statuses": {
+          "answered": 15
+        },
+        "answered": 15,
+        "right_article": 11,
+        "graded": 15,
+        "answers_with_placeholders": 0
+      },
+      "plain_b": {
+        "statuses": {
+          "answered": 15
+        },
+        "answered": 15,
+        "right_article": 11,
+        "graded": 15,
+        "answers_with_placeholders": 0
+      },
+      "redacted": {
+        "statuses": {
+          "answered": 15
+        },
+        "answered": 15,
+        "right_article": 11,
+        "graded": 15,
+        "answers_with_placeholders": 0,
+        "questions_with_prompt_changed": 15,
+        "questions_with_identifiers_sent": 15,
+        "questions_with_law_text_hidden": 0
+      }
+    },
+    "pairs": {
+      "plain_a~plain_b": {
+        "same_status": 15,
+        "both_answered": 15,
+        "same_articles": 14,
+        "mean_jaccard": 0.967
+      },
+      "plain_a~redacted": {
+        "same_status": 15,
+        "both_answered": 15,
+        "same_articles": 13,
+        "mean_jaccard": 0.922
+      },
+      "plain_b~redacted": {
+        "same_status": 15,
+        "both_answered": 15,
+        "same_articles": 12,
+        "mean_jaccard": 0.889
+      }
+    },
+    "prompt_changed_only": {
+      "questions": 15,
+      "plain_a": 11,
+      "plain_b": 11,
+      "redacted": 11
+    }
+  },
+  "questions": [
+    {
+      "id": "rq-001",
+      "base_id": "ret-001",
+      "gold": [
+        "90"
+      ],
+      "identifier_types": [
+        "person",
+        "phone"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|165"
+          ],
+          "text": "صاحب العمل له الحق في إنهاء عقد العمل غير المحدد المدة لسبب غير مشروع.\nعند إنهاء العقد غير المحدد المدة لسبب غير مشروع، العامل يحق له تعويض عما أصابه من ضرر بما لا يقل عن أجر شهرين عن كل سنة من سنوات الخدمة.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|165"
+          ],
+          "text": "صاحب العمل له الحق في إنهاء عقد العمل غير المحدد المدة لسبب غير مشروع.\nعند إنهاء العقد غير المحدد المدة لسبب غير مشروع، العامل يحق له تعويض عما أصابه من ضرر بما لا يقل عن أجر شهرين عن كل سنة من سنوات الخدمة.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|165"
+          ],
+          "text": "صاحب العمل له الحق في إنهاء عقد العمل غير المحدد المدة لسبب غير مشروع.\nعند إنهاء العقد غير المحدد المدة لسبب غير مشروع، العامل يحق له تعويض عما أصابه من ضرر بما لا يقل عن أجر شهرين عن كل سنة من سنوات الخدمة.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-002",
+      "base_id": "ret-002",
+      "gold": [
+        "89"
+      ],
+      "identifier_types": [
+        "email",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|89"
+          ],
+          "text": "يجب على صاحب العمل أن يحتفظ بنسخة من عقد العمل ويسلم نسخة للعامل.\nإذا لم يوجد عقد مكتوب، يكون لكل من العامل وصاحب العمل الحق في إثبات علاقة العمل بطرق الإثبات كافة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|89"
+          ],
+          "text": "يجب على صاحب العمل أن يحتفظ بنسخة من عقد العمل ويسلم نسخة للعامل.\nإذا لم يوجد عقد مكتوب، يكون لكل من العامل وصاحب العمل الحق في إثبات علاقة العمل بطرق الإثبات كافة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|89",
+            "قانون العمل رقم 14 لسنة 2025|201",
+            "قانون العمل رقم 14 لسنة 2025|205"
+          ],
+          "text": "يجب أن يتضمن العقد بيانات مثل تاريخ بداية العقد.\nيجوز كتابة نسخة من العقد بلغة أجنبية، لكن في حالة التعارض يعتد بالنسخة المكتوبة باللغة العربية.\nيجب أن توضع اتفاقية العمل الجماعية في مكان ظاهر بمحل العمل.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": false,
+          "jaccard": 0.3333333333333333
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": false,
+          "jaccard": 0.3333333333333333
+        }
+      }
+    },
+    {
+      "id": "rq-003",
+      "base_id": "ret-003",
+      "gold": [
+        "88"
+      ],
+      "identifier_types": [
+        "national_id",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|87",
+            "قانون العمل رقم 14 لسنة 2025|155"
+          ],
+          "text": "عقد العمل المحدد المدة يمكن تجديده باتفاق الطرفين.\nإذا استمر طرفي العقد في تنفيذه بعد انتهاء مدة العقد المحددة، يعتبر ذلك تجديداً منهما.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|87",
+            "قانون العمل رقم 14 لسنة 2025|155"
+          ],
+          "text": "عقد العمل المحدد المدة يمكن تجديده باتفاق الطرفين.\nإذا استمر طرفي العقد في تنفيذه بعد انتهاء مدة العقد المحددة، يعتبر ذلك تجديداً منهما.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|155"
+          ],
+          "text": "عقد العمل المحدد المدة يمكن تجديده باتفاق الطرفين.\nإذا استمر طرفي العقد في تنفيذه بعد انتهاء مدة العقد المحددة، يعتبر ذلك تجديداً منهما.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": false,
+          "jaccard": 0.5
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": false,
+          "jaccard": 0.5
+        }
+      }
+    },
+    {
+      "id": "rq-004",
+      "base_id": "ret-004",
+      "gold": [
+        "6"
+      ],
+      "identifier_types": [
+        "address",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|216"
+          ],
+          "text": "إذا اتفق طرفا النزاع على تسويته ودياً وفقاً لأحكام هذا الفرع، يحرر الاتفاق ويوقع عليه منهما في اتفاقية عمل جماعية، وتتخذ بشأنه الإجراءات الواردة في هذا القانون، وتكون ملزمة لهما.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|216"
+          ],
+          "text": "إذا اتفق طرفا النزاع على تسويته ودياً وفقاً لأحكام هذا الفرع، يحرر الاتفاق ويوقع عليه منهما في اتفاقية عمل جماعية، وتتخذ بشأنه الإجراءات الواردة في هذا القانون، وتكون ملزمة لهما.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|216"
+          ],
+          "text": "إذا اتفق طرفا النزاع على تسويته ودياً وفقاً لأحكام هذا الفرع، يحرر الاتفاق ويوقع عليه منهما في اتفاقية عمل جماعية، وتتخذ بشأنه الإجراءات الواردة في هذا القانون، وتكون ملزمة لهما.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-005",
+      "base_id": "ret-005",
+      "gold": [
+        "7"
+      ],
+      "identifier_types": [
+        "person",
+        "phone"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|7"
+          ],
+          "text": "لا يتعين على عمرو خالد حسن دفع رسوم قضائية ومصاريف دمغة في المحكمة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|7"
+          ],
+          "text": "لا يتعين على عمرو خالد حسن دفع رسوم قضائية ومصاريف دمغة في المحكمة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|7"
+          ],
+          "text": "تعفى دعوى العامل من الرسوم والمصاريف القضائية.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-006",
+      "base_id": "ret-006",
+      "gold": [
+        "8"
+      ],
+      "identifier_types": [
+        "email",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|8"
+          ],
+          "text": "المبالغ المستحقة للعامل، أو المستحقين عنه، والناشئة عن علاقة عمل لها امتياز على جميع أموال المدين.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|8"
+          ],
+          "text": "المبالغ المستحقة للعامل، أو المستحقين عنه، والناشئة عن علاقة عمل لها امتياز على جميع أموال المدين.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|8"
+          ],
+          "text": "المبالغ المستحقة للعامل، أو المستحقين عنه، والناشئة عن علاقة عمل لها امتياز على جميع أموال المدين.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-007",
+      "base_id": "ret-007",
+      "gold": [
+        "issuing:1"
+      ],
+      "identifier_types": [
+        "national_id",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025 (مواد الإصدار)|1"
+          ],
+          "text": "لا تسرى أحكام قانون العمل على العاملين بأجهزة الدولة بما في ذلك وحدات الإدارة المحلية والهيئات العامة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025 (مواد الإصدار)|1"
+          ],
+          "text": "لا تسرى أحكام قانون العمل على العاملين بأجهزة الدولة بما في ذلك وحدات الإدارة المحلية والهيئات العامة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025 (مواد الإصدار)|1"
+          ],
+          "text": "لا تسرى أحكام قانون العمل على العاملين بأجهزة الدولة بما في ذلك وحدات الإدارة المحلية والهيئات العامة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-008",
+      "base_id": "ret-008",
+      "gold": [
+        "108"
+      ],
+      "identifier_types": [
+        "address",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|108"
+          ],
+          "text": "يجب أن تؤدى أجور العمال مرة على الأقل في الشهر.\nيجب أن تؤدى أجور العمال مرة كل أسبوع على الأكثر ما لم يتفق على غير ذلك.\nيجب ألا يقل ما يحصل عليه العامل عن الحد الأدنى للأجور.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|108"
+          ],
+          "text": "يجب أن تؤدى أجور العمال مرة على الأقل في الشهر.\nيجب أن تؤدى أجور العمال مرة كل أسبوع على الأكثر ما لم يتفق على غير ذلك.\nيجب ألا يقل ما يحصل عليه العامل عن الحد الأدنى للأجور.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|108"
+          ],
+          "text": "يجب أن تؤدى الأجور للعامل مرة على الأقل في الشهر.\nفي غير ما ذكر في البندين (١، ٢) من هذه المادة تؤدى للعمال أجورهم مرة كل أسبوع على الأكثر ما لم يتفق على غير ذلك.\nإذا انتهت علاقة العمل لأي سبب يؤدى صاحب العمل للعامل أجره وجميع المبالغ المستحقة له في مدة لا تجاوز سبعة أيام من تاريخ مطالبة العامل بهذه المستحقات.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-009",
+      "base_id": "ret-009",
+      "gold": [
+        "110"
+      ],
+      "identifier_types": [
+        "person",
+        "phone"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|110"
+          ],
+          "text": "لا يجوز لصاحب العمل أن ينقل العامل من فئة عمال الأجر الشهري إلى فئة عمال اليومية إلا بعد موافقته.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|110"
+          ],
+          "text": "يُحظر على صاحب العمل أن ينقل العامل من فئة عمال الأجر الشهري إلى فئة عمال اليومية إلا بعد موافقته.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|110"
+          ],
+          "text": "لا يجوز لصاحب العمل أن ينقل العامل من فئة عمال الأجر الشهري إلى فئة عمال اليومية بدون موافقته.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-010",
+      "base_id": "ret-010",
+      "gold": [
+        "113"
+      ],
+      "identifier_types": [
+        "email",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|113"
+          ],
+          "text": "لا يجوز لصاحب العمل أن يقتطع من أجر العامل أكثر من عشرة بالمائة، وفاء لما يكون قد أقرضه من مال أثناء سريان العقد.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|113"
+          ],
+          "text": "لا يجوز لصاحب العمل أن يقتطع من أجر العامل أكثر من عشرة بالمائة، وفاء لما يكون قد أقرضه من مال أثناء سريان العقد.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|113"
+          ],
+          "text": "لا يجوز لصاحب العمل أن يقتطع من أجر العامل أكثر من عشرة بالمائة، وفاء لما يكون قد أقرضه من مال أثناء سريان العقد.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-011",
+      "base_id": "ret-011",
+      "gold": [
+        "114"
+      ],
+      "identifier_types": [
+        "national_id",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|114"
+          ],
+          "text": "يجوز رفع نسبة الخصم إلى خمسين بالمائة في حالة دين النفقة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|114"
+          ],
+          "text": "يجوز رفع نسبة الخصم إلى خمسين بالمائة في حالة دين النفقة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|114"
+          ],
+          "text": "يجوز رفع نسبة الخصم إلى خمسين بالمائة في حالة دين النفقة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-012",
+      "base_id": "ret-012",
+      "gold": [
+        "124"
+      ],
+      "identifier_types": [
+        "address",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|125"
+          ],
+          "text": "رصيد إجازاتك السنوية يساوي خمسة عشر يوماً.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|125"
+          ],
+          "text": "رصيد إجازاتك السنوية هو خمسة عشر يوماً.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|125"
+          ],
+          "text": "رصيد إجازاتك السنوية هو خمسة عشر يوماً.",
+          "placeholders_left": 0,
+          "right_article": false,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-013",
+      "base_id": "ret-013",
+      "gold": [
+        "128"
+      ],
+      "identifier_types": [
+        "person",
+        "phone"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|128"
+          ],
+          "text": "للعامل الحق في إجازة عارضة لمدة لا تجاوز سبعة أيام خلال السنة.\nوبحد أقصى يومان في المرة الواحدة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|128"
+          ],
+          "text": "للعامل الحق في إجازة عارضة لمدة لا تجاوز سبعة أيام خلال السنة.\nوبحد أقصى يومان في المرة الواحدة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|128"
+          ],
+          "text": "للعامل الحق في إجازة عارضة لمدة لا تجاوز سبعة أيام خلال السنة.\nوتحسب الإجازة العارضة من الإجازة السنوية المقررة للعامل.\nبحد أقصى يومان في المرة الواحدة.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    },
+    {
+      "id": "rq-014",
+      "base_id": "ret-014",
+      "gold": [
+        "129",
+        "121"
+      ],
+      "identifier_types": [
+        "email",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|129"
+          ],
+          "text": "للعامل الحق في إجازة بأجر في العطلات والأعياد الرسمية.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|121",
+            "قانون العمل رقم 14 لسنة 2025|129"
+          ],
+          "text": "للتقييد بالأحكام الواردة في المواد (117، 118، 119، 120) من قانون العمل، يجب أن يكون التشغيل بقصد مواجهة ضرورات عمل غير عادية أو ظروف استثنائية.\nفي حالة التشغيل في العطلات والأعياد الرسمية، يستحق العامل تعويضاً مادياً عن هذا اليوم.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|129"
+          ],
+          "text": "للعامل الحق في إجازة بأجر في العطلات والأعياد الرسمية.\nفي حالة تشغيل العامل في العطلات والأعياد الرسمية، يستحق العامل تعويضاً مادياً إضافياً بالإضافة إلى أجره عن هذا اليوم.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": false,
+          "jaccard": 0.5
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": false,
+          "jaccard": 0.5
+        }
+      }
+    },
+    {
+      "id": "rq-015",
+      "base_id": "ret-015",
+      "gold": [
+        "130"
+      ],
+      "identifier_types": [
+        "national_id",
+        "person"
+      ],
+      "modes": {
+        "plain_a": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|130"
+          ],
+          "text": "لأن فريد الشناوي أمضى في خدمة صاحب عمله خمس سنوات متصلة، له الحق في إجازة مدفوعة الأجر لأداء فريضة الحج.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "plain_b": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|130"
+          ],
+          "text": "لأن فريد الشناوي أمضى في خدمة صاحب عمله خمس سنوات متصلة، له الحق في إجازة مدفوعة الأجر لأداء فريضة الحج.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": false,
+          "identifiers_sent": [],
+          "law_text_hidden": 0
+        },
+        "redacted": {
+          "status": "answered",
+          "articles": [
+            "قانون العمل رقم 14 لسنة 2025|130"
+          ],
+          "text": "لأن فريد الشناوي أمضى في خدمة صاحب العمل خمس سنوات متصلة، له الحق في إجازة مدفوعة الأجر لمدة شهر لأداء فريضة الحج.",
+          "placeholders_left": 0,
+          "right_article": true,
+          "prompt_changed": true,
+          "identifiers_sent": [
+            "person"
+          ],
+          "law_text_hidden": 0
+        }
+      },
+      "pairs": {
+        "plain_a~plain_b": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_a~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        },
+        "plain_b~redacted": {
+          "same_status": true,
+          "both_answered": true,
+          "same_articles": true,
+          "jaccard": 1.0
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "questions": "rq-001..005",
+      "generated_at": "2026-12-26T00:46:26.894445+00:00"
+    },
+    {
+      "questions": "rq-006..015",
+      "generated_at": "2026-12-26T07:45:54.436166+00:00"
+    }
+  ]
+}

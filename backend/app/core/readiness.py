@@ -27,7 +27,7 @@ from services.rag.retrieval import QueryEmbedder
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.db.models import LegalChunk
 from app.db.vector_store import validate_embedding
 
@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 CACHE_SECONDS = 30.0
 CHECK_TIMEOUT_SECONDS = 10.0
+PROVIDER_TIMEOUT_SECONDS = 5.0
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "alembic"
 
 CheckStatus = Literal["ok", "failed", "skipped"]
@@ -44,6 +45,19 @@ SessionFactory = Callable[[], Session]
 # must be reported as a failed check too.
 Probes = tuple[Callable[[], QueryEmbedder], Callable[[], BaseLLMProvider]]
 DATABASE_CHECKS = ("database", "migrations", "law_articles")
+
+
+def quick_settings(settings: Settings) -> Settings:
+    """The same models with short timeouts and no retries, for health checks: a
+    dead one must not keep the caller or a worker thread busy."""
+    return settings.model_copy(
+        update={
+            "llm_timeout_seconds": PROVIDER_TIMEOUT_SECONDS,
+            "openai_timeout_seconds": PROVIDER_TIMEOUT_SECONDS,
+            "openai_total_deadline_seconds": PROVIDER_TIMEOUT_SECONDS,
+            "llm_max_attempts": 1,
+        }
+    )
 
 
 class ReadinessResponse(BaseModel):

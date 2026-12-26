@@ -43,10 +43,10 @@ from sqlalchemy.orm import Session
 import app.main as app_main
 from app.auth.dependencies import get_current_user
 from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.db.models import User
 from app.db.session import get_db
-from app.llm.router import get_provider
+from app.llm.router import get_health_provider, get_provider
 from app.main import app
 
 KEY = "sk-test-SECRET-key-123"
@@ -527,7 +527,8 @@ LLM_CALLS = [
 @pytest.fixture
 def llm_api():
     app.dependency_overrides[get_db] = lambda: Mock(spec=Session)
-    app.dependency_overrides[get_provider] = lambda: MockLLMProvider(model_name="m")
+    for dependency in (get_provider, get_health_provider):
+        app.dependency_overrides[dependency] = lambda: MockLLMProvider(model_name="m")
     try:
         with TestClient(app) as client:
             yield client
@@ -567,7 +568,7 @@ def test_llm_health_never_returns_the_key(net) -> None:
     app.dependency_overrides[get_current_user] = lambda: User(
         email="a@example.com", role="admin", password_hash="h"
     )
-    app.dependency_overrides[get_provider] = lambda: _provider()
+    app.dependency_overrides[get_health_provider] = lambda: _provider()
     net.outcomes = [b'{"data": []}']
     try:
         with TestClient(app) as client:
@@ -584,6 +585,43 @@ def test_llm_health_never_returns_the_key(net) -> None:
     assert KEY not in resp.text
     assert net.requests[0].get_header("Authorization") == f"Bearer {KEY}"
     assert net.requests[0].full_url == "https://api.openai.com/v1/models/gpt-test"
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        {"llm_provider": "local", "llm_timeout_seconds": 120},
+        {
+            "llm_provider": "openai",
+            "openai_api_key": KEY,
+            "openai_model": "gpt-test",
+            "openai_timeout_seconds": 30,
+            "llm_allow_unredacted": True,
+        },
+    ],
+)
+def test_llm_health_gives_up_after_five_seconds(monkeypatch, configured) -> None:
+    """Not after the chat's timeout, which the trials still use."""
+    settings, timeouts = Settings(**configured), []
+
+    def urlopen(_request, timeout):
+        timeouts.append(timeout)
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_current_user] = lambda: User(
+        email="a@example.com", role="admin", password_hash="h"
+    )
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/llm/health")
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 200
+    assert (resp.json()["status"], resp.json()["healthy"]) == ("unreachable", False)
+    assert timeouts == [5.0]
+    assert get_provider(settings).inner.timeout in (30, 120)
 
 
 @pytest.mark.anyio

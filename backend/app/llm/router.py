@@ -15,6 +15,7 @@ from services.llm.usage import TRIAL, bind_usage, check_budget
 from app.auth.ai_rate_limit import enforce_ai_rate_limit
 from app.auth.dependencies import require_admin
 from app.core.config import Settings, get_settings
+from app.core.readiness import quick_settings
 from app.db.models import User
 
 # Admin only (SCRUM-526): these call the model directly, and with an online
@@ -27,6 +28,14 @@ def get_provider(
 ) -> BaseLLMProvider:
     """Dependency that returns the configured LLM provider instance."""
     return get_llm_provider(settings)
+
+
+def get_health_provider(
+    settings: Settings = Depends(get_settings),
+) -> BaseLLMProvider:
+    """The same provider for ``GET /llm/health``, with the readiness check's
+    short timeout; the trials keep the normal one."""
+    return get_llm_provider(quick_settings(settings))
 
 
 class LLMHealthResponse(BaseModel):
@@ -111,7 +120,7 @@ def _to_trial_response(res: TrialResult) -> TrialResponse:
 
 @router.get("/health", response_model=LLMHealthResponse)
 async def check_llm_health(
-    provider: BaseLLMProvider = Depends(get_provider),
+    provider: BaseLLMProvider = Depends(get_health_provider),
 ) -> LLMHealthResponse:
     """Check connectivity and reachability of the configured LLM provider."""
     is_healthy = await provider.health_check()

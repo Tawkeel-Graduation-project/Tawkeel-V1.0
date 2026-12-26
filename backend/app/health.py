@@ -16,6 +16,7 @@ from app.core.readiness import (
     Readiness,
     ReadinessDetails,
     ReadinessResponse,
+    quick_settings,
 )
 from app.db.session import probe_session
 
@@ -24,17 +25,9 @@ readiness = Readiness()
 
 
 def get_readiness_probes() -> Probes:
-    """The chat's own embedder and model, with short timeouts and no retries, so
-    a dead one can't keep worker threads busy. Built inside the check, which
-    reports an error as failed (overridable in tests)."""
-    quick = get_settings().model_copy(
-        update={
-            "llm_timeout_seconds": 5.0,
-            "openai_timeout_seconds": 5.0,
-            "openai_total_deadline_seconds": 5.0,
-            "llm_max_attempts": 1,
-        }
-    )
+    """The chat's own embedder and model, with short timeouts. Built inside the
+    check, which reports an error as failed (overridable in tests)."""
+    quick = quick_settings(get_settings())
     return lambda: get_chat_embedder(quick), lambda: get_chat_provider(quick)
 
 

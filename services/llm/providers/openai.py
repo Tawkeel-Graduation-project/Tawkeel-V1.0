@@ -8,6 +8,9 @@ through the outbound filter (``services.llm.outbound``) so client text is
 redacted before it leaves.
 """
 
+import asyncio
+import urllib.parse
+import urllib.request
 from collections.abc import Iterator
 from typing import Any
 
@@ -79,6 +82,23 @@ class OpenAIProvider(LocalLLMProvider):
         if stream:
             payload["stream_options"] = {"include_usage": True}
         return super()._build_request(payload, stream=stream)
+
+    async def health_check(self) -> bool:
+        """The key works and this model exists: a retired one fails here. Unlike
+        the local check, no fallback to the bare URL, which needs no key."""
+
+        def _check() -> bool:
+            model = urllib.parse.quote(self._model_name, safe="")
+            req = urllib.request.Request(
+                f"{self.api_base}/v1/models/{model}", headers=self._auth_headers()
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    return resp.status == 200
+            except OSError:
+                return False
+
+        return await asyncio.to_thread(_check)
 
     def generate(
         self,

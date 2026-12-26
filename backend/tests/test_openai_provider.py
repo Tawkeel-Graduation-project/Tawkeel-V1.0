@@ -582,6 +582,15 @@ def test_llm_health_never_returns_the_key(net) -> None:
     }
     assert KEY not in resp.text
     assert net.requests[0].get_header("Authorization") == f"Bearer {KEY}"
+    assert net.requests[0].full_url == "https://api.openai.com/v1/models/gpt-test"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [401, 404])  # a bad key, a retired model
+async def test_health_check_fails_without_trying_the_bare_url(net, code) -> None:
+    net.outcomes = [_http_error(code), b"{}"]
+    assert await _provider().health_check() is False
+    assert len(net.requests) == 1
 
 
 # --- fix-up: token limit, required model, deadline, Retry-After ----------------

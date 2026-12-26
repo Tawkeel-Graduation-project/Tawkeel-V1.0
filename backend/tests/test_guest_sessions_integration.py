@@ -401,6 +401,7 @@ PUBLIC = {
     ("GET", "/legal/{doc}"),
     ("GET", "/legal/{doc}/{version}"),
     ("GET", "/health"),
+    ("GET", "/health/ready"),
     ("POST", "/guest/session"),
 }
 

@@ -145,6 +145,7 @@ async function call(token: string | null, init: { method: "GET" | "PATCH"; body?
   try {
     res = await fetch(`${API_URL}/lawyer/profile`, {
       method: init.method,
+      cache: "no-store",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });

@@ -264,7 +264,7 @@ export function LawyerVerificationUploads() {
                 <TextField
                   label="رقم القيد"
                   dir="ltr"
-                  className="text-right"
+                  className="text-end"
                   autoComplete="off"
                   value={barCard}
                   maxLength={PROFILE_LIMITS.barCardMax}

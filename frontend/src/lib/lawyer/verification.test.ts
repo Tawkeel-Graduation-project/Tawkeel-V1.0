@@ -204,6 +204,7 @@ describe("uploadVerificationDocument (the file is the raw body, never multipart)
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://api.example.test/lawyer/verification/documents/selfie");
     expect(init.method).toBe("PUT");
+    expect(init.cache).toBe("no-store");
     expect(init.body).toBe(file);
     expect(init.body).not.toBeInstanceOf(FormData);
     expect(init.headers).toEqual({ "Content-Type": "image/jpeg", Authorization: "Bearer tok" });

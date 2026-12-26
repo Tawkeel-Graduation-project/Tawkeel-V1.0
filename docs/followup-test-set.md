@@ -55,7 +55,8 @@ Full output: `backend/data/eval/results/followup_retrieval.json`.
 | `rewrite_followup` | 21/22 | 19/22 | 2/22 |
 | Joined fallback | 21/22 | 19/22 | 2/22 |
 
-- **Every model rewrite timed out** on this CPU (20 of 20 follow-ups), so the chat used the joined fallback each time. The 2 standalone questions were left unchanged, as they should be. Rewrite and joined are the same numbers for that reason.
+- **Every model rewrite timed out** on this CPU (20 of 20 follow-ups), so the chat used the joined fallback each time. The run records why each rewrite fell back (`fallback_reason`: timeout, error or rejected output): all 20 are `timeout`. The 2 standalone questions were left unchanged, as they should be. Rewrite and joined are the same numbers for that reason.
+- Re-run on 2026-12-26 with the reasons recorded: the same ranks as the first 20 s run for every case. FU-07 lost its database connection in that run (the script now records a failing case and goes on) and was run again alone with the same settings.
 - Even so, the 573 change helps a lot: the chat finds the gold article for 19/22 follow-ups instead of 5/22. Alone, most follow-ups («ينفع يعيدوها تاني؟») score under 0.40 and the chat refuses them (16/22).
 - Misses in the chat: FU-11 (gold not found), FU-15 and FU-19 (refused, best score 0.36 and 0.35).
 - The follow-up detector agreed with the label in 22/22 cases.
@@ -72,7 +73,7 @@ By category (chat, gold among its sources):
 
 ### When the model rewrite has time (600 s)
 
-Earlier run, Law 14/2025 top 5 only (no chat view): `backend/data/eval/results/followup_retrieval_timeout600.json`. The model rewrite was used for 11 follow-ups, and the joined fallback for 9. Rewrite 21/22, joined 21/22, alone 9/22 in the top 5. Where the model rewrite and the joined query differ (the 11 model rewrites):
+Earlier run, Law 14/2025 top 5 only (no chat view): `backend/data/eval/results/followup_retrieval_timeout600.json`. The model rewrite was used for 11 follow-ups, and the joined fallback for 9. That run didn't record why those 9 fell back: a timeout (qwen2.5:7b on this CPU can take minutes), an error, or `clean_rewrite` rejecting the model's text. If some were rejected rewrites, a faster model would not fix them, so a faster model may help fewer follow-ups than the 20 s result suggests. A run with a faster model and `fallback_reason` recorded would tell. Rewrite 21/22, joined 21/22, alone 9/22 in the top 5. Where the model rewrite and the joined query differ (the 11 model rewrites):
 
 | Case | Category | Model rewrite rank | Joined rank | In the chat's top 3 |
 |---|---|---|---|---|

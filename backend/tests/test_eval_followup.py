@@ -4,14 +4,19 @@ The run needs SCRUM-573, Ollama and a database; these tests check the parts
 that turn search results into numbers, and that every gold article exists.
 """
 
+import asyncio
 from types import SimpleNamespace
+
+import pytest
 
 from scripts.eval_followup import (
     BACKEND_DIR,
     DEFAULT_SET,
     ISSUING_SUFFIX,
     LAW,
+    ReasonRecorder,
     chat_view,
+    fallback_reason,
     gold_keys,
     law_articles,
     load_cases,
@@ -126,3 +131,60 @@ def test_chat_view_refuses_below_min_score_and_cuts_far_chunks() -> None:
     assert (refused["refused"], refused["rank"]) == (True, None)
     cut = chat_view(near, gold, top_k=3, min_score=0.4, max_distance=0.3)
     assert cut["found"] == [f"{LAW}|1"] and cut["rank"] is None
+
+
+# --- second review (#580) ---------------------------------------------------
+
+
+def test_chat_view_refuses_when_the_distance_cut_leaves_nothing() -> None:
+    """Noura's example: best score 0.45 passes, every chunk is beyond 0.5."""
+    gold = {(LAW, "90")}
+    far = [(chunk(LAW, "90"), 0.55), (chunk(LAW, "1"), 0.6), (chunk(LAW, "2"), 0.7)]
+    view = chat_view(far, gold, top_k=3, min_score=0.4, max_distance=0.5)
+    assert (view["refused"], view["rank"], view["found"]) == (True, None, [])
+
+
+def test_chat_view_skips_a_missing_distance_with_a_max_distance() -> None:
+    gold = {(LAW, "90")}
+    rows = [(chunk(LAW, "1"), None), (chunk(LAW, "90"), 0.3)]
+    view = chat_view(rows, gold, top_k=3, min_score=0.4, max_distance=0.5)
+    assert view["found"] == [f"{LAW}|90"] and view["rank"] == 1
+
+
+def test_fallback_reason_only_for_the_joined_query() -> None:
+    assert fallback_reason("model", "rejected") is None
+    assert fallback_reason("standalone", None) is None
+    assert fallback_reason("joined", "timeout") == "timeout"
+    assert fallback_reason("joined", "rejected") == "rejected"
+
+
+class _Slow:
+    async def agenerate(self, *args, **kwargs):
+        await asyncio.sleep(10)
+
+
+class _Fails:
+    async def agenerate(self, *args, **kwargs):
+        raise ConnectionError("down")
+
+
+class _Answers:
+    async def agenerate(self, *args, **kwargs):
+        return SimpleNamespace(content="نص")
+
+
+@pytest.mark.anyio
+async def test_reason_recorder_tells_timeout_error_and_answer_apart() -> None:
+    slow = ReasonRecorder(_Slow())
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(slow.agenerate(), timeout=0.01)
+    assert slow.outcome == "timeout"
+
+    fails = ReasonRecorder(_Fails())
+    with pytest.raises(ConnectionError):
+        await fails.agenerate()
+    assert fails.outcome == "error:ConnectionError"
+
+    answers = ReasonRecorder(_Answers())
+    await answers.agenerate()
+    assert answers.outcome == "rejected"  # kept only if the rewrite fell back

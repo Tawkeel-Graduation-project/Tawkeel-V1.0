@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-26T13:31:22.566969+00:00",
+  "generated_at": "2026-12-26T20:23:38.562109+00:00",
   "model": "qwen2.5:7b",
   "rewrite_timeout_seconds": 20.0,
   "embedding_model": "snowflake-arctic-embed2",
@@ -146,9 +146,13 @@
       "joined": 20,
       "standalone": 2
     },
+    "fallback_reasons": {
+      "timeout": 20
+    },
     "standalone_unchanged": 2,
     "standalone_cases": 2
   },
+  "errors": [],
   "cases": [
     {
       "id": "FU-01",
@@ -159,6 +163,7 @@
         "89"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -234,6 +239,7 @@
         "90"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -309,6 +315,7 @@
         "124"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -384,6 +391,7 @@
         "125"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -459,6 +467,7 @@
         "128"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -534,6 +543,7 @@
         "55"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -609,6 +619,7 @@
         "54"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -684,6 +695,7 @@
         "62"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -759,6 +771,7 @@
         "65"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -834,6 +847,7 @@
         "117"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -909,6 +923,7 @@
         "121"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -984,6 +999,7 @@
         "120"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1059,6 +1075,7 @@
         "143"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1134,6 +1151,7 @@
         "167"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1209,6 +1227,7 @@
         "167"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1284,6 +1303,7 @@
         "165"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1359,6 +1379,7 @@
         "159"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1434,6 +1455,7 @@
         "131"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1509,6 +1531,7 @@
         "124"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1584,6 +1607,7 @@
         "89"
       ],
       "rewrite_method": "joined",
+      "fallback_reason": "timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1659,6 +1683,7 @@
         "117"
       ],
       "rewrite_method": "standalone",
+      "fallback_reason": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1734,6 +1759,7 @@
         "124"
       ],
       "rewrite_method": "standalone",
+      "fallback_reason": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1801,5 +1827,6 @@
         }
       }
     }
-  ]
+  ],
+  "note": "FU-07 lost its database connection in the full run and was run again alone with the same settings."
 }

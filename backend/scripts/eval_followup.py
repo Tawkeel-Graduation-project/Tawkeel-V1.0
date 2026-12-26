@@ -100,20 +100,64 @@ def chat_view(
     than ``max_distance``. ``rank`` is None when refused or gold is absent.
     """
     top = list(results)[:top_k]
-    distances = [d for _, d in top if d is not None and math.isfinite(d)]
+    distances = [d for _, d in top if _usable(d)]
     best = 1.0 - min(distances) if distances else None
     refused = best is None or best < min_score
     kept = [
         (c.source_name, str(c.article_number))
         for c, d in top
-        if max_distance is None or (math.isfinite(d) and d <= max_distance)
+        if max_distance is None or (_usable(d) and d <= max_distance)
     ]
+    # The chat also refuses when the distance cut leaves no source.
+    refused = refused or not kept
     return {
         "found": [f"{s}|{a}" for s, a in kept],
         "best_score": None if best is None else round(best, 4),
         "refused": refused,
         "rank": None if refused else rank_of_gold(kept, gold),
     }
+
+
+def _usable(distance: Any) -> bool:
+    """A real, finite number, as the chain checks before using a distance."""
+    return (
+        isinstance(distance, (int, float))
+        and not isinstance(distance, bool)
+        and math.isfinite(distance)
+    )
+
+
+class ReasonRecorder:
+    """Wraps the rewrite model to record why a rewrite fell back to joined.
+
+    ``rewrite_followup`` returns the joined query on a timeout, on an error,
+    and when ``clean_rewrite`` rejects the model's text, without saying which.
+    ``asyncio.wait_for`` cancels the call on a timeout, so it ends here as a
+    ``CancelledError``.
+    """
+
+    def __init__(self, provider: Any) -> None:
+        self._provider = provider
+        self.outcome: str | None = None
+
+    async def agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            response = await self._provider.agenerate(*args, **kwargs)
+        except asyncio.CancelledError:
+            self.outcome = "timeout"
+            raise
+        except Exception as exc:
+            self.outcome = f"error:{type(exc).__name__}"
+            raise
+        self.outcome = "rejected"  # stays only if the result is the fallback
+        return response
+
+
+def fallback_reason(method: str, outcome: str | None) -> str | None:
+    """Why ``method`` is the joined fallback: timeout, error:<type>, rejected."""
+    if method != "joined":
+        return None
+    return outcome or "not_called"
 
 
 def rank_of_gold(
@@ -145,6 +189,10 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     methods: dict[str, int] = {}
     for r in records:
         methods[r["rewrite_method"]] = methods.get(r["rewrite_method"], 0) + 1
+    reasons: dict[str, int] = {}
+    for r in records:
+        if r.get("fallback_reason"):
+            reasons[r["fallback_reason"]] = reasons.get(r["fallback_reason"], 0) + 1
     standalone = [r for r in records if r["category"] == "standalone"]
     return {
         "overall": rates(records),
@@ -153,6 +201,7 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "detector_agrees": sum(1 for r in records if r["detector_agrees"]),
         "rewrite_methods": dict(sorted(methods.items())),
+        "fallback_reasons": dict(sorted(reasons.items())),
         "standalone_unchanged": sum(
             1 for r in standalone if r["queries"]["rewrite"]["query"] == r["followup"]
         ),
@@ -186,14 +235,18 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         api_base=base,
         timeout=settings.llm_timeout_seconds,
     )
-    provider = LocalLLMProvider(
-        model_name=args.model,
-        api_base=args.api_base or settings.llm_api_base or DEFAULT_API_BASE,
-        timeout=args.timeout,
+    provider = ReasonRecorder(
+        LocalLLMProvider(
+            model_name=args.model,
+            api_base=args.api_base or settings.llm_api_base or DEFAULT_API_BASE,
+            timeout=args.timeout,
+        )
     )
     url = settings.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
     engine = create_engine(url, pool_pre_ping=True)
-    records = []
+    records: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    laws_loaded: list[str] = []
     try:
         with Session(engine) as session:
             body = session.scalar(
@@ -208,59 +261,74 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             )
             retriever = PgVectorRetriever(session)
             for case in load_cases(args.set):
-                history = [Turn(t["sender"], t["content"]) for t in case["turns"]]
-                followup = case["followup"]
-                result = await rewrite_followup(
-                    followup,
-                    history,
-                    provider=provider,
-                    timeout_seconds=args.timeout,
-                    max_chars=MAX_QUESTION_CHARS,
-                )
-                texts = {
-                    "alone": followup,
-                    "rewrite": result.query,
-                    "joined": joined_query(followup, history, MAX_QUESTION_CHARS),
-                }
-                gold = gold_keys(case)
-                queries = {}
-                for name, text in texts.items():
+                # One failing case (embedder or database timeout) is recorded
+                # and the run goes on, so the cases already scored are kept.
+                try:
+                    history = [Turn(t["sender"], t["content"]) for t in case["turns"]]
+                    followup = case["followup"]
+                    provider.outcome = None
+                    result = await rewrite_followup(
+                        followup,
+                        history,
+                        provider=provider,
+                        timeout_seconds=args.timeout,
+                        max_chars=MAX_QUESTION_CHARS,
+                    )
+                    texts = {
+                        "alone": followup,
+                        "rewrite": result.query,
+                        "joined": joined_query(followup, history, MAX_QUESTION_CHARS),
+                    }
+                    gold = gold_keys(case)
+                    queries = {}
+                    for name, text in texts.items():
+                        session.rollback()
+                        vector = await embedder.embed_query(text)
+                        results = await retriever.retrieve(vector, limit=FETCH)
+                        found = law_articles(results)
+                        queries[name] = {
+                            "query": text,
+                            "found": [a for _, a in found],
+                            "rank": rank_of_gold(found, gold),
+                            "chat": chat_view(
+                                results,
+                                gold,
+                                top_k=settings.rag_chat_top_k,
+                                min_score=settings.retrieval_min_score,
+                                max_distance=settings.rag_max_distance,
+                            ),
+                        }
+                    detected = looks_like_followup(followup)
+                    records.append(
+                        {
+                            "id": case["id"],
+                            "category": case["category"],
+                            "followup": followup,
+                            "gold": sorted(a for _, a in gold),
+                            "rewrite_method": str(result.method),
+                            "fallback_reason": fallback_reason(
+                                str(result.method), provider.outcome
+                            ),
+                            "detector_agrees": detected == case["expected_followup"],
+                            "queries": queries,
+                        }
+                    )
+                    ranks = " ".join(
+                        f"{q}={queries[q]['rank']}/chat={queries[q]['chat']['rank']}"
+                        for q in QUERIES
+                    )
+                    print(
+                        f"{case['id']} {case['category']}: {ranks} ({result.method})",
+                        flush=True,
+                    )
+                except Exception as exc:
                     session.rollback()
-                    vector = await embedder.embed_query(text)
-                    results = await retriever.retrieve(vector, limit=FETCH)
-                    found = law_articles(results)
-                    queries[name] = {
-                        "query": text,
-                        "found": [a for _, a in found],
-                        "rank": rank_of_gold(found, gold),
-                        "chat": chat_view(
-                            results,
-                            gold,
-                            top_k=settings.rag_chat_top_k,
-                            min_score=settings.retrieval_min_score,
-                            max_distance=settings.rag_max_distance,
-                        ),
-                    }
-                detected = looks_like_followup(followup)
-                records.append(
-                    {
-                        "id": case["id"],
-                        "category": case["category"],
-                        "followup": followup,
-                        "gold": sorted(a for _, a in gold),
-                        "rewrite_method": str(result.method),
-                        "detector_agrees": detected == case["expected_followup"],
-                        "queries": queries,
-                    }
-                )
-                ranks = " ".join(
-                    f"{q}={queries[q]['rank']}/chat={queries[q]['chat']['rank']}"
-                    for q in QUERIES
-                )
-                print(
-                    f"{case['id']} {case['category']}: {ranks} ({result.method})",
-                    flush=True,
-                )
+                    errors.append(
+                        {"id": case["id"], "error": f"{type(exc).__name__}: {exc}"}
+                    )
+                    print(
+                        f"{case['id']} failed: {type(exc).__name__}: {exc}", flush=True
+                    )
     finally:
         engine.dispose()
     return {
@@ -275,6 +343,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         },
         "laws_loaded": laws_loaded,
         "summary": summarize(records),
+        "errors": errors,
         "cases": records,
     }
 

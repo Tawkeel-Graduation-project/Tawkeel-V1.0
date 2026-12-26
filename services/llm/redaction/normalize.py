@@ -20,6 +20,7 @@ _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890
 _LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": "ه", "ى": "ي"})
 # Tashkeel (harakat, tanween, shadda, sukun, dagger alef) and tatweel.
 _MARKS = re.compile("[ً-ٰٟـ]")
+_INVISIBLE = re.compile(r"[\u200b-\u200f\u061c\ufeff]")
 _DIGIT_ONLY = frozenset({EntityType.PHONE, EntityType.NATIONAL_ID})
 
 
@@ -28,13 +29,18 @@ def to_ascii_digits(text: str) -> str:
 
 
 def normalize(entity_type: EntityType, value: str) -> str:
-    text = _MARKS.sub("", to_ascii_digits(value)).translate(_LETTERS)
+    cleaned = _INVISIBLE.sub("", to_ascii_digits(value))
+    text = _MARKS.sub("", cleaned).translate(_LETTERS)
     text = " ".join(text.split())
     if entity_type in _DIGIT_ONLY:
         digits = re.sub(r"\D", "", text)
         return digits or text
     if entity_type is EntityType.EMAIL:
         return text.casefold()
+    if entity_type is EntityType.IBAN:
+        return re.sub(r"[^A-Za-z0-9]+", "", text).upper()
+    if entity_type is EntityType.CASE_NUMBER:
+        return re.sub(r"\s*/\s*", "/", text)
     return text
 
 

@@ -18,11 +18,11 @@
 | `address` | 8 | yes |
 | `email` | 6 | yes |
 | `national_id` | 5 | yes |
-| `case_number` | 5 | **no** |
-| `iban` | 4 | **no** |
+| `case_number` | 5 | yes |
+| `iban` | 4 | yes |
 | `car_plate` | 4 | **no** |
 
-The first five types are the ones `services/llm/redaction/labels.py` knows. The last three are in the story SCRUM-481 but not in the detector yet, so they are expected to show up as gaps.
+The first seven types are the ones `services/llm/redaction/labels.py` knows. `car_plate` is in story SCRUM-481 but not in the detector yet, so it is expected to show up as a gap.
 
 **The traps** look like identifiers but aren't. Examples: a law number («القانون رقم 14 لسنة 2025») next to case numbers that look the same, a 14-digit invoice number, «السيد الوزير المختص» (a title word followed by a job), and «شارع» used without an address. They show whether the detector hides text it should leave alone.
 
@@ -69,7 +69,7 @@ cd backend
 uv run python scripts/eval_redaction.py
 ```
 
-Results for `RuleBasedDetector` (SCRUM-483), on 12 Dec 2026:
+Results for `RuleBasedDetector` (SCRUM-483, updated with SCRUM-529 case numbers and IBANs on 26 Dec 2026):
 
 | Type | Marked | Caught | Fully hidden |
 |---|---|---|---|
@@ -78,11 +78,11 @@ Results for `RuleBasedDetector` (SCRUM-483), on 12 Dec 2026:
 | `email` | 6 | 5 | 5 |
 | `person` | 24 | 7 | 7 |
 | `address` | 8 | 7 | **0** |
-| `case_number` | 5 | 0 | 0 |
-| `iban` | 4 | 0 | 0 |
+| `case_number` | 5 | 5 | 5 |
+| `iban` | 4 | 4 | 4 |
 | `car_plate` | 4 | 0 | 0 |
 
-- **Leak rate:** 31 of the 40 texts with identifiers still show at least one identifier to the model.
+- **Leak rate:** 25 of the 40 texts with identifiers still show at least one identifier to the model (`0.625`; overall `recall_fully_hidden`: `0.537`).
 - **Over-redaction:** 3 of the 20 texts without identifiers had something hidden: «الوزير المختص…» as a person, and «شارع تجاري…» and «برج المراقبة…» as addresses.
 
 What the misses show:
@@ -91,7 +91,7 @@ What the misses show:
 - **Addresses** are caught but never fully hidden. The detector starts at the street word and stops at the first comma, so the building number and the area stay visible: «١٤ شارع النصر، المعادي، القاهرة» becomes «١٤ [عنوان]، المعادي، القاهرة».
 - **Phone:** the one landline (02…) is missed; the rule looks only for mobile numbers.
 - **Email:** an email followed by a full stop is missed (RT-002), because the pattern rejects the trailing «.».
-- **Case numbers, IBANs and car plates** are not in the detector yet (SCRUM-481).
+- **Car plates** are not in the detector yet (SCRUM-481).
 
 With 60 texts, these are counts to compare versions, not exact rates. Re-run after any change to the detector.
 

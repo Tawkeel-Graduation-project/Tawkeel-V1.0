@@ -30,6 +30,8 @@ PHONE = "01012345678"
 NID = "29801011234567"
 EMAIL = "Ahmed.Mahmoud@example.com"
 ADDRESS = "15 شارع النصر، طنطا"
+CASE_NUM = "٢٣٤٥ لسنة ٢٠٢٥"
+IBAN = "EG380019000500000000263180002"
 
 VALUES = {
     NAME: EntityType.PERSON,
@@ -38,6 +40,8 @@ VALUES = {
     NID: EntityType.NATIONAL_ID,
     EMAIL: EntityType.EMAIL,
     ADDRESS: EntityType.ADDRESS,
+    CASE_NUM: EntityType.CASE_NUMBER,
+    IBAN: EntityType.IBAN,
 }
 
 
@@ -64,6 +68,8 @@ def test_every_type_has_an_arabic_label_and_a_neutral_word() -> None:
         EntityType.NATIONAL_ID: "رقم_قومي",
         EntityType.EMAIL: "بريد",
         EntityType.ADDRESS: "عنوان",
+        EntityType.CASE_NUMBER: "رقم_قضية",
+        EntityType.IBAN: "آيبان",
     }
     for entry in LABELS.values():
         assert entry.neutral and "[" not in entry.neutral and "_" not in entry.neutral
@@ -72,13 +78,14 @@ def test_every_type_has_an_arabic_label_and_a_neutral_word() -> None:
 def test_each_type_gets_its_own_placeholder() -> None:
     f, _ = make_filter()
     text = (
-        f"أنا {NAME}، هاتفي {PHONE}، رقمي القومي {NID}، بريدي {EMAIL}، عنواني {ADDRESS}"
+        f"أنا {NAME}، هاتفي {PHONE}، رقمي القومي {NID}، بريدي {EMAIL}، "
+        f"عنواني {ADDRESS}، الدعوى {CASE_NUM}، وحسابي {IBAN}"
     )
     with redaction_scope("conversation", CONV):
         call = f.prepare([LLMMessage.user(text)])
     assert call.messages[0].content == (
         "أنا [شخص_1]، هاتفي [هاتف_1]، رقمي القومي [رقم_قومي_1]، "
-        "بريدي [بريد_1]، عنواني [عنوان_1]"
+        "بريدي [بريد_1]، عنواني [عنوان_1]، الدعوى [رقم_قضية_1]، وحسابي [آيبان_1]"
     )
 
 
@@ -114,6 +121,18 @@ def test_same_person_same_placeholder_in_every_turn() -> None:
         (EntityType.PHONE, "010 1234 5678", "01012345678"),
         (EntityType.NATIONAL_ID, "٢٩٨٠١٠١١٢٣٤٥٦٧", "29801011234567"),
         (EntityType.EMAIL, "Ahmed@Example.com", "ahmed@example.com"),
+        (EntityType.CASE_NUMBER, "٢٣٤٥ لسنة ٢٠٢٥", "2345  لسنه  2025"),
+        (EntityType.CASE_NUMBER, "١٢٣ / ٢٠٢٥", "123/2025"),
+        (
+            EntityType.IBAN,
+            "EG38 0019 0005 0000 0000 2631 8000 2",
+            "eg380019000500000000263180002",
+        ),
+        (
+            EntityType.IBAN,
+            "EG٣٨٠٠١٩٠٠٠٥٠٠٠٠٠٠٠٠٢٦٣١٨٠٠٠٢",
+            "EG380019000500000000263180002",
+        ),
     ],
 )
 def test_normalised_variants_share_a_placeholder(entity_type, first, later) -> None:
@@ -329,6 +348,41 @@ async def test_scope_reaches_threads_and_tasks_and_ends_with_the_block() -> None
     assert await task == expected
     assert current_scope() is None
     assert await in_scope(None, seen()) is None
+
+
+def test_scrum_529_mapped_iban_and_case_number_variants_reredact_blind() -> None:
+    """SCRUM-529: Turn 2 variants re-redact from the scope store even when the
+    detector returns nothing (e.g. bare slash number or spaced/lowercase IBAN)."""
+    store = InMemoryPlaceholderStore()
+    scope = uuid.uuid4()
+    first = PlaceholderFilter(
+        FakeDetector(
+            {
+                "EG380019000500000000263180002": EntityType.IBAN,
+                "88/2025": EntityType.CASE_NUMBER,
+            }
+        ),
+        store,
+    )
+    blind = PlaceholderFilter(FakeDetector({}), store)
+    with redaction_scope("conversation", scope):
+        turn1 = first.prepare(
+            [LLMMessage.user("حساب EG380019000500000000263180002 وقضية 88/2025")]
+        )
+        assert turn1.messages[0].content == "حساب [آيبان_1] وقضية [رقم_قضية_1]"
+
+        for variant in (
+            "EG38 0019 0005 0000 0000 2631 8000 2",
+            "eg380019000500000000263180002",
+            "EG38-0019-0005-0000-0000-2631-8000-2",
+            "EG38\u00a00019\u200e000500000000263180002",
+        ):
+            turn2 = blind.prepare([LLMMessage.user(f"حول على {variant}")])
+            assert turn2.messages[0].content == "حول على [آيبان_1]", variant
+
+        for case_variant in ("88 / 2025", "٨٨/٢٠٢٥", "٨٨ / ٢٠٢٥"):
+            turn2 = blind.prepare([LLMMessage.user(f"تحديث على {case_variant}")])
+            assert turn2.messages[0].content == "تحديث على [رقم_قضية_1]", case_variant
 
 
 @pytest.mark.anyio

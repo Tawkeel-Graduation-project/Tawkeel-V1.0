@@ -209,6 +209,285 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
         assert detector.detect(legal_phrase) == [], legal_phrase
 
 
+def test_scrum_529_case_numbers_and_ibans_detected_without_redacting_laws() -> None:
+    """SCRUM-529: detect Egyptian case numbers and IBANs; never redact law numbers."""
+    import time
+
+    detector = RuleBasedDetector()
+
+    # Case numbers across lawsuits, police reports, colon headers, harakat,
+    # proclitics, plurals, slash forms, RTL year-first, and >60-char clauses.
+    case_samples = [
+        ("والدعوى مقيدة برقم ٢٣٤٥ لسنة ٢٠٢٥ عمال كلي الجيزة.", "٢٣٤٥ لسنة ٢٠٢٥"),
+        ("تم تحرير محضر برقم ١٥٤٢ لسنة ٢٠٢٤ إداري الدقي.", "١٥٤٢ لسنة ٢٠٢٤"),
+        ("رقم الدعوى ٧٧٨ لسنة ٢٠٢٣ مدني كلي.", "٧٧٨ لسنة ٢٠٢٣"),
+        ("الحكم الصادر في الدعوى ٤٤١ لسنة ٢٠٢٢ عمال جزئي.", "٤٤١ لسنة ٢٠٢٢"),
+        ("حسب محضر الشرطة رقم ٩٠١٢ لسنة ٢٠٢٥ جنح.", "٩٠١٢ لسنة ٢٠٢٥"),
+        ("قضية رقم 1234 لسنه 2025 جنايات القاهرة.", "1234 لسنه 2025"),
+        ("القضية رقم 88/2025 مستأنف.", "88/2025"),
+        ("محضر الشرطة 450 / 2024 إداري.", "450 / 2024"),
+        ("صدر حكم رقم 99 لِسَنَةِ 2023 عمال جزئي.", "99 لِسَنَةِ 2023"),
+        ("رقم الدعوى: ٢٣٤٥ لسنة ٢٠٢٥", "٢٣٤٥ لسنة ٢٠٢٥"),
+        ("القضية رقم: 88/2025", "88/2025"),
+        ("محضر: 450/2024", "450/2024"),
+        ("الدعوى رقم 2345 سنة 2025", "2345 سنة 2025"),
+        ("الدعوى رقم 2345\u00a0لسنة\u200e 2025", "2345\u00a0لسنة\u200e 2025"),
+        ("بالنسبة للدعوى رقم 2345 لسنة 2025", "2345 لسنة 2025"),
+        ("وبالدعوى رقم 2345 لسنة 2025", "2345 لسنة 2025"),
+        ("للقضية رقم 778 لسنة 2023", "778 لسنة 2023"),
+        ("في القضايا أرقام 100 لسنة 2024", "100 لسنة 2024"),
+        ("عملت بلاغ رقم 1234 لسنة 2025 في القسم", "1234 لسنة 2025"),
+        ("جنح رقم 500 لسنة 2025 قسم أول", "500 لسنة 2025"),
+        ("الدعوى العمالية رقم 88/2025", "88/2025"),
+        ("محضر إداري رقم 1542/2024", "1542/2024"),
+        ("القضية مقيدة برقم 1234/2025", "1234/2025"),
+        ("القَضِيَّة رقم 88/2025", "88/2025"),
+        ("القضية (123/2025)", "123/2025"),
+        ("القضية رقم 2025/88", "2025/88"),
+        ("الدعوى رقم ٢٠٢٥/٢٣٤٥", "٢٠٢٥/٢٣٤٥"),
+        (
+            "رفع الموكل دعوى تعويض عن الفصل التعسفي ومستحقات الإجازات السنوية "
+            "والأجر المتأخر برقم 2345 لسنة 2025 ضد الشركة.",
+            "2345 لسنة 2025",
+        ),
+        (
+            "طبقاً لقانون العمل رقم 14 لسنة 2025 بالنسبة للدعوى رقم 2345 لسنة 2025.",
+            "2345 لسنة 2025",
+        ),
+    ]
+    for text, expected in case_samples:
+        found = [
+            s for s in detector.detect(text) if s.entity_type is EntityType.CASE_NUMBER
+        ]
+        assert [(s.text, text[s.start : s.end]) for s in found] == [
+            (expected, expected)
+        ], text
+
+    # Law / decree / non-case numbers MUST NEVER be redacted (including لل/وبال
+    # proclitics, RAG <source> blocks, Civil/Commercial Code, and >60-char titles).
+    non_case_samples = [
+        "ما هي مدة الإجازة السنوية وفقاً للمادة ١٢٧ من قانون العمل رقم ١٤ لسنة ٢٠٢٥؟",
+        "القانون رقم 151 لسنة 2020 بإصدار قانون حماية البيانات الشخصية",
+        "بقانون 12 لسنة 2003 الملغى وقانون 14 لسنة 2025 الجديد",
+        "قرار وزير العمل رقم 50 لسنة 2025 بشأن ساعات العمل",
+        "المرسوم بقانون رقم 5 لسنة 2011 واللائحة التنفيذية رقم 20 لسنة 2020",
+        "الطلب رقم 2025/0456 لسه تحت المراجعة.",
+        "اتفصلت يوم 15/3/2025 وكان مرتبي 8500 جنيه.",
+        "أقامت الموكلة الدعوى استناداً للقانون رقم 14 لسنة 2025.",
+        "في هذه القضية نستند للقانون رقم 151 لسنة 2020.",
+        "وفقاً للقانون 14 لسنة 2025 عمال.",
+        "في القضية المذكورة وبالقانون رقم 14 لسنة 2025.",
+        "طبقاً للقرار رقم 10 لسنة 2024 عمال.",
+        "رفعت الدعوى تطبيقاً للقرار رقم 50 لسنة 2025.",
+        "طبقاً للقانون رقم 131 لسنة 1948 المدني.",
+        "وفقاً للقانون رقم 17 لسنة 1999 التجاري.",
+        "قانون حالات وإجراءات الطعن أمام محكمة النقض رقم 57 لسنة 1959.",
+        "قرار رئيس مجلس الوزراء بشأن التظلم رقم 10 لسنة 2020.",
+        (
+            "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية "
+            "رقم 1 لسنة 2000 محكمة الأسرة."
+        ),
+        (
+            '<source id="S1" name="قانون العمل رقم 14 لسنة 2025">'
+            "المادة 127: للعامل الحق في رفع دعوى أمام المحكمة العمالية "
+            "وفقاً للقانون رقم 14 لسنة 2025.</source>"
+        ),
+    ]
+    for text in non_case_samples:
+        case_hits = [
+            s for s in detector.detect(text) if s.entity_type is EntityType.CASE_NUMBER
+        ]
+        assert case_hits == [], (text, case_hits)
+
+    # Mixed sentences: redact the case number, preserve the law citation untouched.
+    for mixed in (
+        "الدعوى رقم 2345 لسنة 2025 عمال كلي وفقاً لقانون العمل رقم 14 لسنة 2025.",
+        "الدعوى رقم 2345 لسنة 2025 عمال كلي وفقاً للقانون رقم 14 لسنة 2025.",
+    ):
+        mixed_cases = [
+            s.text
+            for s in detector.detect(mixed)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ]
+        assert mixed_cases == ["2345 لسنة 2025"], mixed
+
+    # IBANs: Egyptian (compact, spaced, double-spaced, NBSP, Unicode dash, LRM,
+    # lowercase, Arabic-Indic) & international (exact length, no greedy trailing).
+    iban_samples = [
+        (
+            "حسابي EG380019000500000000263180002 للتحويل.",
+            "EG380019000500000000263180002",
+        ),
+        (
+            "آيبان EG38 0019 0005 0000 0000 2631 8000 2.",
+            "EG38 0019 0005 0000 0000 2631 8000 2",
+        ),
+        (
+            "حساب EG38  0019\u00a00005\u20130000\u200e0000263180002.",
+            "EG38  0019\u00a00005\u20130000\u200e0000263180002",
+        ),
+        (
+            "حساب eg80-0002-0001-5678-9012-3451-8000-2، شكراً",
+            "eg80-0002-0001-5678-9012-3451-8000-2",
+        ),
+        (
+            "آيبان EG٣٨٠٠١٩٠٠٠٥٠٠٠٠٠٠٠٠٢٦٣١٨٠٠٠٢.",
+            "EG٣٨٠٠١٩٠٠٠٥٠٠٠٠٠٠٠٠٢٦٣١٨٠٠٠٢",
+        ),
+        (
+            "EG38\u00a029901011234567\u00a000000026318",
+            "EG38\u00a029901011234567\u00a000000026318",
+        ),
+        (
+            "SA0380000000608010167519 USD 5000",
+            "SA0380000000608010167519",
+        ),
+        (
+            "sa03 8000 0000 6080 1016 7519 FOR SALARY",
+            "sa03 8000 0000 6080 1016 7519",
+        ),
+        (
+            "GB29 NWBK 6016 1331 9268 19 BANK TRANSFER",
+            "GB29 NWBK 6016 1331 9268 19",
+        ),
+        (
+            "DE89 3704 0044 0532 0130 00 EUR 500",
+            "DE89 3704 0044 0532 0130 00",
+        ),
+        (
+            "AE 07 0331 2345 6789 0123 456",
+            "AE 07 0331 2345 6789 0123 456",
+        ),
+    ]
+    for text, expected in iban_samples:
+        spans = detector.detect(text)
+        assert [(s.entity_type, s.text) for s in spans] == [
+            (EntityType.IBAN, expected)
+        ], text
+
+    # Non-IBAN alphanumeric reference codes and wrong-length EG strings must not match.
+    for non_iban in (
+        "IN2025-000123456",
+        "PO2025-1234567890",
+        "TX20260101123456",
+        "AB1234567890123456",
+        "EG20250000123456",
+        "EG3800190005000000002631800020",
+    ):
+        iban_hits = [
+            s for s in detector.detect(non_iban) if s.entity_type is EntityType.IBAN
+        ]
+        assert iban_hits == [], (non_iban, iban_hits)
+
+    # Spaced IBAN containing mobile/NID-like digits must remain a single IBAN span.
+    spaced_with_mobile_like = "آيبان EG38 0101 2345 6789 0000 2631 8000 2"
+    assert [
+        (s.entity_type, s.text) for s in detector.detect(spaced_with_mobile_like)
+    ] == [(EntityType.IBAN, "EG38 0101 2345 6789 0000 2631 8000 2")]
+
+    # Span-collision anti-leak checks: ADDRESS+IBAN, ADDRESS+CASE_NUMBER, PERSON+IBAN.
+    audited: list[list[str]] = []
+    flt = build_default_outbound_filter(
+        store=InMemoryPlaceholderStore(), audit_writer=audited.append
+    )
+    with redaction_scope("conversation", uuid.uuid4()):
+        addr_iban = (
+            "شارع التحرير بالدقي محافظة الجيزة بجوار البنك الأهلي "
+            "وحسابي EG380019000500000000263180002"
+        )
+        p1 = flt.prepare([LLMMessage.user(addr_iban)])
+        assert "EG380019000500000000263180002" not in p1.messages[0].content
+        assert "019000500000000263180002" not in p1.messages[0].content
+        assert "[آيبان_1]" in p1.messages[0].content
+        assert "[عنوان_1]" in p1.messages[0].content
+        assert audited[-1] == ["address", "iban"]
+
+        addr_case = (
+            "شارع التحرير بالدقي محافظة الجيزة مبنى المحكمة العمالية "
+            "الدعوى 2345 لسنة 2025 عمال"
+        )
+        p2 = flt.prepare([LLMMessage.user(addr_case)])
+        assert "2345" not in p2.messages[0].content
+        assert "[رقم_قضية_1]" in p2.messages[0].content
+        assert audited[-1] == ["address", "case_number"]
+
+        person_iban = "الموكل أحمد EG380019000500000000263180002"
+        p3 = flt.prepare([LLMMessage.user(person_iban)])
+        assert "أحمد" not in p3.messages[0].content
+        assert "EG380019000500000000263180002" not in p3.messages[0].content
+        assert p3.messages[0].content == "الموكل [شخص_1] [آيبان_1]"
+        assert audited[-1] == ["iban", "person"]
+
+    # End-to-end prepare/restore round-trip for case_number + iban + preserved law.
+    store = InMemoryPlaceholderStore()
+    flt2 = build_default_outbound_filter(store=store, audit_writer=lambda _: None)
+    raw_case = "٢٣٤٥ لسنة ٢٠٢٥"
+    raw_iban = "EG380019000500000000263180002"
+    law_ref = "قانون العمل رقم ١٤ لسنة ٢٠٢٥"
+    msg = f"الدعوى مقيدة برقم {raw_case} وحسابي {raw_iban} وفقاً لأحكام {law_ref}."
+    with redaction_scope("conversation", uuid.uuid4()):
+        prepared = flt2.prepare([LLMMessage.user(msg)])
+        sent = prepared.messages[0].content
+        assert raw_case not in sent
+        assert raw_iban not in sent
+        assert "[رقم_قضية_1]" in sent
+        assert "[آيبان_1]" in sent
+        assert law_ref in sent
+        restored = prepared.restore(
+            "بخصوص [رقم_قضيه_1] والحساب [ايبان_1] طبقاً لقانون العمل رقم ١٤ لسنة ٢٠٢٥."
+        )
+        assert raw_case in restored
+        assert raw_iban in restored
+
+    # Algorithmic DoS guard: 2,000 IBANs + 2,000 phones must run in O(n log k).
+    dense = " ".join(["EG380019000500000000263180002 01012345678"] * 2000)
+    t0 = time.perf_counter()
+    dense_spans = detector.detect(dense)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert len(dense_spans) == 4000
+    assert elapsed_ms < 500, f"Overlap scan too slow: {elapsed_ms:.1f}ms"
+
+    # Coordinated lists & institutional law titles & month/date guard.
+    coord_cases = [
+        s.text
+        for s in detector.detect(
+            "في القضايا أرقام 100 لسنة 2024 و 200 لسنة 2025 ضد الشركة."
+        )
+        if s.entity_type is EntityType.CASE_NUMBER
+    ]
+    assert coord_cases == ["100 لسنة 2024", "200 لسنة 2025"]
+    assert (
+        detector.detect("الدعوى خاضعة للقوانين رقم 12 لسنة 2003 و 14 لسنة 2025.") == []
+    )
+    assert [
+        s.text
+        for s in detector.detect(
+            "طبقاً لقانون العمل رقم 14 لسنة 2025 في الطعن رقم 500 لسنة 2024."
+        )
+        if s.entity_type is EntityType.CASE_NUMBER
+    ] == ["500 لسنة 2024"]
+    assert detector.detect("قانون هيئة قضايا الدولة رقم 75 لسنة 1963.") == []
+    assert detector.detect("القضية مؤجلة لشهر 3/2025.") == []
+
+    # ReDoS guard on PlaceholderFilter._value_pattern for CASE_NUMBER with LRM runs,
+    # plus slash boundary check so Turn-1 "3/2025" never matches inside "15/3/2025".
+    from services.llm.redaction.filter import _value_pattern
+
+    pat_year = _value_pattern(EntityType.CASE_NUMBER, "2345 لسنة 2025")
+    pat_slash = _value_pattern(EntityType.CASE_NUMBER, "3/2025")
+    assert pat_year is not None and pat_slash is not None
+    assert pat_slash.search("اتفصلت يوم 15/3/2025") is None
+    assert pat_slash.search("بخصوص 3 / 2025") is not None
+
+    for pat, evil in (
+        (pat_year, "2345" + "\u200e" * 500 + "لسنة" + "\u200e" * 500 + "X"),
+        (pat_slash, "3" + "\u200e" * 500 + "/" + "\u200e" * 500 + "X"),
+    ):
+        t_start = time.perf_counter()
+        assert pat.search(evil) is None
+        assert (time.perf_counter() - t_start) * 1000 < 50
+
+
 def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:
     audited: list[list[str]] = []
     store = InMemoryPlaceholderStore()

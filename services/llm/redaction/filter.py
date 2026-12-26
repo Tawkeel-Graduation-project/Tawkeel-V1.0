@@ -36,6 +36,7 @@ from services.llm.redaction.labels import (
     LABELS,
     EntityType,
     entity_for_label,
+    fold_label,
     neutral_word,
     placeholder_for,
 )
@@ -55,9 +56,17 @@ logger = logging.getLogger(__name__)
 _OPENS = "[［【"
 _CLOSES = "]］】"
 _DIGIT = "[0-9٠-٩۰-۹]"
-_HSPACE = " \t "
+_HSPACE = " \t\u00a0"
+_LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
+_LETTER_VARIANTS = {"ا": "اأإآٱ", "ه": "هة", "ي": "يى"}
+
+
+def _label_part_pattern(part: str) -> str:
+    return "".join(_LETTER_CLASSES.get(ch, re.escape(ch)) for ch in fold_label(part))
+
+
 _LABEL_RE = "|".join(
-    r"[ \t _]*".join(map(re.escape, entry.label.split("_")))
+    r"[ \t\u00a0_]*".join(_label_part_pattern(p) for p in entry.label.split("_"))
     for entry in sorted(LABELS.values(), key=lambda e: -len(e.label))
 )
 _PLACEHOLDER = re.compile(
@@ -67,8 +76,14 @@ _PLACEHOLDER = re.compile(
     rf"(?P<num>{_DIGIT}{{1,6}})(?!{_DIGIT})"
     rf"(?:[{_HSPACE}]*(?P<close>[{re.escape(_CLOSES)}]))?"
 )
-_LABEL_PARTS = [entry.label.split("_") for entry in LABELS.values()]
-_LABEL_STARTS = frozenset(parts[0][0] for parts in _LABEL_PARTS)
+_LABEL_PARTS = [
+    [fold_label(p) for p in entry.label.split("_")] for entry in LABELS.values()
+]
+_LABEL_STARTS = frozenset(
+    ch
+    for parts in _LABEL_PARTS
+    for ch in _LETTER_VARIANTS.get(parts[0][0], parts[0][0])
+)
 _TAIL = re.compile(rf"[{_HSPACE}_ـ\-]*(?:{_DIGIT}{{1,6}}[{_HSPACE}]*)?")
 _MAX_HELD = 64  # never hold back more than this while a placeholder may be split
 
@@ -112,7 +127,7 @@ def _consume_label(text: str, parts: list[str]) -> int | None:
         for ch in part:
             if i == len(text):
                 return -1
-            if text[i] != ch:
+            if fold_label(text[i]) != ch:
                 return None
             i += 1
     return i
@@ -252,7 +267,8 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 # --- finding values already mapped ---------------------------------------------
 
 _MARKS = "[ً-ٰٟـ]*"
-_LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
+_INVISIBLE_OPT = r"[\u200b-\u200f\u061c\ufeff]*"
+_IBAN_VALUE_SEP = r"[ \t\u00a0\u2010-\u2014\u200b-\u200f\u061c\ufeff\-]*"
 _DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
 
 
@@ -265,7 +281,7 @@ def _char_pattern(ch: str) -> str:
     if ch == " ":
         # A space, newline, or the JSON escape of one (the value went out
         # once inside a JSON reply and comes back in a repair prompt).
-        return r"(?:\s|\\[nrt])+"
+        return r"(?:\s|\\[nrt]|[\u200b-\u200f\u061c\ufeff])+"
     if ch == '"':
         return r'\\?"'
     if ch == "\\":
@@ -280,8 +296,40 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
     if not norm:
         return None
     if entity_type in _DIGIT_ONLY and norm.isdigit():
-        body = r"[ \t\-]*".join(_digit_class(d) for d in norm)
+        body = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff\-]*".join(
+            _digit_class(d) for d in norm
+        )
         return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
+    if entity_type is EntityType.IBAN:
+        body = _IBAN_VALUE_SEP.join(_char_pattern(ch) for ch in norm)
+        return re.compile(
+            rf"(?<![A-Za-z0-9٠-٩۰-۹]){body}(?![A-Za-z0-9٠-٩۰-۹])",
+            re.IGNORECASE,
+        )
+    if entity_type is EntityType.CASE_NUMBER:
+        slash = (
+            r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*/"
+            r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*"
+        )
+        # Keep adjacent quantifiers strictly disjoint (no _INVISIBLE_OPT next to
+        # " " or "/", which already absorb invisible chars) to prevent ReDoS.
+        pieces: list[str] = []
+        last_idx = len(norm) - 1
+        for i, ch in enumerate(norm):
+            pieces.append(slash if ch == "/" else _char_pattern(ch))
+            if ch in (" ", "/"):
+                continue
+            pieces.append(_MARKS)
+            if i < last_idx and norm[i + 1] not in (" ", "/"):
+                pieces.append(_INVISIBLE_OPT)
+        body = "".join(pieces)
+        if "/" in norm:
+            start = r"(?<![\d/])"
+            end = r"(?![\d/])"
+        else:
+            start = r"(?<!\d)" if norm[0].isdigit() else r"(?<![^\W_])"
+            end = r"(?!\d)" if norm[-1].isdigit() else r"(?![^\W_])"
+        return re.compile(start + body + end)
     body = _MARKS.join(_char_pattern(ch) for ch in norm) + _MARKS
     # A word start, also after one attached letter ("وأحمد", "بـأحمد").
     start = (

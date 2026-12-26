@@ -5,16 +5,14 @@
   "texts_with_identifiers": 40,
   "texts_without_identifiers": 20,
   "identifiers": 67,
-  "recall_fully_hidden": 0.403,
-  "leak_rate": 0.775,
+  "recall_fully_hidden": 0.537,
+  "leak_rate": 0.625,
   "leaked_texts": [
     "RT-001",
     "RT-002",
     "RT-003",
-    "RT-005",
     "RT-006",
     "RT-007",
-    "RT-008",
     "RT-009",
     "RT-010",
     "RT-012",
@@ -25,20 +23,16 @@
     "RT-021",
     "RT-022",
     "RT-023",
-    "RT-024",
     "RT-025",
     "RT-026",
     "RT-028",
-    "RT-029",
     "RT-030",
     "RT-031",
-    "RT-032",
     "RT-033",
     "RT-035",
     "RT-036",
     "RT-037",
-    "RT-038",
-    "RT-040"
+    "RT-038"
   ],
   "over_redaction_rate": 0.15,
   "over_redacted_texts": [
@@ -81,10 +75,10 @@
     },
     "case_number": {
       "marked": 5,
-      "caught": 0,
-      "fully_hidden": 0,
-      "recall_caught": 0.0,
-      "recall_fully_hidden": 0.0
+      "caught": 5,
+      "fully_hidden": 5,
+      "recall_caught": 1.0,
+      "recall_fully_hidden": 1.0
     },
     "email": {
       "marked": 6,
@@ -95,10 +89,10 @@
     },
     "iban": {
       "marked": 4,
-      "caught": 0,
-      "fully_hidden": 0,
-      "recall_caught": 0.0,
-      "recall_fully_hidden": 0.0
+      "caught": 4,
+      "fully_hidden": 4,
+      "recall_caught": 1.0,
+      "recall_fully_hidden": 1.0
     },
     "national_id": {
       "marked": 5,
@@ -149,11 +143,6 @@
       "text": "١٤ شارع النصر، المعادي، القاهرة"
     },
     {
-      "id": "RT-005",
-      "type": "case_number",
-      "text": "٢٣٤٥ لسنة ٢٠٢٥"
-    },
-    {
       "id": "RT-006",
       "type": "address",
       "text": "عمارة ٧ ش الجلاء، طنطا"
@@ -162,11 +151,6 @@
       "id": "RT-007",
       "type": "person",
       "text": "Youssef Nabil"
-    },
-    {
-      "id": "RT-008",
-      "type": "iban",
-      "text": "EG380019000500000000263180002"
     },
     {
       "id": "RT-009",
@@ -200,11 +184,6 @@
     },
     {
       "id": "RT-017",
-      "type": "case_number",
-      "text": "١٥٤٢ لسنة ٢٠٢٤"
-    },
-    {
-      "id": "RT-017",
       "type": "person",
       "text": "حسام عبد الرحمن"
     },
@@ -230,18 +209,8 @@
     },
     {
       "id": "RT-023",
-      "type": "case_number",
-      "text": "٧٧٨ لسنة ٢٠٢٣"
-    },
-    {
-      "id": "RT-023",
       "type": "person",
       "text": "فريد الشناوي"
-    },
-    {
-      "id": "RT-024",
-      "type": "iban",
-      "text": "EG800002000156789012345180002"
     },
     {
       "id": "RT-025",
@@ -269,11 +238,6 @@
       "text": "نادية حسن"
     },
     {
-      "id": "RT-029",
-      "type": "case_number",
-      "text": "٤٤١ لسنة ٢٠٢٢"
-    },
-    {
       "id": "RT-030",
       "type": "address",
       "text": "المنطقة العاشرة، مدينة نصر، جنب مسجد النور"
@@ -284,11 +248,6 @@
       "text": "شيماء"
     },
     {
-      "id": "RT-032",
-      "type": "iban",
-      "text": "EG120003000100000000001234567"
-    },
-    {
       "id": "RT-033",
       "type": "address",
       "text": "٢٥ طريق مصر إسكندرية الصحراوي، مصنع رقم ٤"
@@ -297,11 +256,6 @@
       "id": "RT-035",
       "type": "car_plate",
       "text": "ق ع ل ٥٢٣١"
-    },
-    {
-      "id": "RT-035",
-      "type": "case_number",
-      "text": "٩٠١٢ لسنة ٢٠٢٥"
     },
     {
       "id": "RT-036",
@@ -317,11 +271,6 @@
       "id": "RT-038",
       "type": "address",
       "text": "قرية الرحمة، مركز قطور، الغربية"
-    },
-    {
-      "id": "RT-040",
-      "type": "iban",
-      "text": "EG450004000200000000009876543"
     }
   ]
 }

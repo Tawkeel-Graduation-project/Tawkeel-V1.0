@@ -11,6 +11,7 @@ import {
   Scale,
   Search,
   Send,
+  ShieldCheck,
   UserRound,
 } from "lucide-react";
 import { roleHome, type Role } from "./auth/types";
@@ -101,6 +102,12 @@ export const navigation: Record<Role, NavSection[]> = {
   admin: [
     {
       items: [
+        {
+          label: "مراجعة التحقق",
+          href: "/admin/verification",
+          icon: ShieldCheck,
+          description: "مستندات المحامين المنتظرة للتحقق: اعتماد أو رفض مع ذكر السبب",
+        },
         {
           label: "التقييم",
           href: "/admin/eval",

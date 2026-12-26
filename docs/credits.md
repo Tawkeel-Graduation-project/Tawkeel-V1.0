@@ -4,7 +4,7 @@ Story SCRUM-490. Counter and log-in prompt: SCRUM-543. Tamper tests: SCRUM-682.
 
 ## Rules
 
-- **What costs a credit:** one legal-chat question (`POST /client/chat` or `/client/chat/stream`) that gets an answer. A saved (cached) answer and "no reliable source" are answers and cost 1. Intake turns are free.
+- **What costs a credit:** one legal-chat question (`POST /client/chat`, `/guest/chat` or their `/stream`) that gets an answer. A saved (cached) answer and "no reliable source" are answers and cost 1. Intake turns are free.
 - **Given back** (a `refund` row, +1) when the question gets no answer: a model, retrieval or budget failure, a timeout, an invalid question, an error while streaming, or the client disconnecting before any part of the answer was sent (before the first `claim` event, or before the response started). A client that leaves after a `claim` keeps having been charged: it already has part of the answer. A **clarification** question from the assistant is also given back: the client's follow-up is the charged question, so one answered question costs 1.
 - **Accounts (clients):** at the first question of each Cairo calendar month the balance is brought **up to** `CREDITS_ACCOUNT_MONTHLY` (default 30). It resets and does not accumulate. It never lowers a higher balance, such as one after an admin grant.
 - **Guest sessions:** `CREDITS_GUEST_GRANT` (default 3), granted once per guest session. Out of credits → log in.
@@ -73,33 +73,13 @@ Admins and lawyers: `{"balance": null, "monthly_allowance": null, "resets_at": n
 
 Errors: 404 unknown or deleted user; 409 `{"code": "unlimited_role"}` for a lawyer or admin; 422 invalid body. The audit log gets `credits.granted` with `{"user_id", "amount"}`, never the note.
 
-## For guest chat (not wired yet)
+## Guest chat
 
-Guest chat (`app/guest/router.py`, #553) does not charge credits yet: guests are not limited here and get `credits_remaining: null`. `app/guest/quota.py` is the hook. To charge them, both guest routes do this (`app/credits/charging.py`):
+`POST /guest/chat` and `/guest/chat/stream` charge the guest session exactly as above: the same `Idempotency-Key` header, `credits_remaining`, refunds and errors. The 402 has `"login_required": true` and `"resets_at": null`: show the log-in prompt. `app/guest/quota.py` builds the charge; the subject is the guest session's id, the same one `llm_usage.guest_session_id` stores.
 
-```python
-from app.credits.charging import QuestionCharge, idempotency_key
-from services.credits.service import Subject
-
-# Dependencies: the guest session, the DB session, and
-# key: str = Depends(idempotency_key). The subject is str(session.id), the
-# same id llm_usage.guest_session_id stores.
-credit = QuestionCharge(db, Subject.guest(str(session.id)), key)
-
-# After the notice check and check_budget(guest_session_id=str(session.id)),
-# before the question is saved or the model is called:
-remaining = credit.charge()  # 402 credits_exhausted with login_required: true
-try:
-    conversation_id, reply = await ask(...)
-except BaseException:
-    credit.settle(None)  # no answer: give it back
-    raise
-credits_remaining = credit.settle(reply.kind, conversation_id)
-```
-
-For a stream, call `charge()` before building the response, then pass `credit` and the balance to `chat_stream_response(events, bound, credit, remaining)`, which settles as for clients. The 402 needs no change: `login_required` is already `true` for a guest subject. A new guest session is a new subject with 3 new credits, so the guest abuse limiter (sessions per IP and device) is what bounds that.
+A new guest session is a new subject with a new grant, so the guest abuse limiter (sessions per IP and device) is what bounds that. `GET /credits` needs an account: before the first question a guest screen has no balance to show.
 
 ## Notes
 
-- **Data deletion:** `credit_accounts.user_id` is set to null and admins' notes are cleared. The balance and the ledger rows stay, unlinked, for accounting.
+- **Data deletion:** `credit_accounts.user_id` is set to null and admins' notes are cleared. The balance and the ledger rows stay, unlinked, for accounting. Deleting a guest session unlinks its account the same way (`services/guest/deletion.py`).
 - **Config:** `CREDITS_ACCOUNT_MONTHLY` (0–10000, default 30), `CREDITS_GUEST_GRANT` (0–100, default 3). See `docs/configuration.md`.

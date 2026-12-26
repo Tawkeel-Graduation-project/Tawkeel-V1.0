@@ -6,8 +6,8 @@ model is called (the account row is locked only for that moment) and
 refuses with 402 ``credits_exhausted`` or 409 ``duplicate_request``.
 ``settle()`` keeps the credit only if the question got an answer; anything
 else (a failure, an exception, a disconnect, a clarification question)
-gives it back. Guest chat will use the same class with
-``Subject.guest(...)``; see docs/credits.md.
+gives it back. Guest chat uses the same class with
+``Subject.guest(...)`` (app.guest.quota); see docs/credits.md.
 """
 
 import logging

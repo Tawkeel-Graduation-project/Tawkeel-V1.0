@@ -85,6 +85,7 @@ docs/       Setup, configuration and design documents, evaluation reports
 | [docs/prompt-eval-report.md](docs/prompt-eval-report.md) | Evaluation of the legal answer prompt |
 | [docs/monitoring.md](docs/monitoring.md) | Error tracking, uptime checks and alerts |
 | [docs/backups.md](docs/backups.md) | Encrypted backups, the restore runbook, keys and the restore drill |
+| [docs/analytics.md](docs/analytics.md) | Usage counts: what each one means, the queries, their limits |
 | [docs/security-design.md](docs/security-design.md) | Security design and trust boundaries |
 
 ## Status

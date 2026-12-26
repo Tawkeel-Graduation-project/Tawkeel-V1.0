@@ -106,6 +106,12 @@ export const navigation: Record<Role, NavSection[]> = {
     {
       items: [
         {
+          label: "مراجعة التحقق",
+          href: "/admin/verification",
+          icon: ShieldCheck,
+          description: "مستندات المحامين المنتظرة للتحقق: اعتماد أو رفض مع ذكر السبب",
+        },
+        {
           label: "التقييم",
           href: "/admin/eval",
           icon: BarChart3,

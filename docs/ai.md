@@ -1,6 +1,6 @@
-# AI features
+# AI features: how they run
 
-How the legal assistant and the intake agent work. Installation is in [setup.md](setup.md#local-ai-legal-assistant-and-intake-agent). Back to the [README](../README.md).
+What each feature does, how it is tested and its limits are in [ai-features.md](ai-features.md); this page covers running, tuning and evaluating the models. How the legal assistant and the intake agent work. Installation is in [setup.md](setup.md#local-ai-legal-assistant-and-intake-agent). Back to the [README](../README.md).
 
 ## How the legal assistant answers
 
@@ -49,4 +49,4 @@ Add `--judge` to also ask the configured model whether free-text values state th
 
 ## Known limitations
 
-The corpus is Labour Law No. 12 of 2003 (replaced by Law No. 14 of 2025); a CPU-only machine answers in 25–30 s; the small 3B model sometimes refuses questions the articles do answer; uploaded documents are not stored or read yet (SCRUM-270); and sending client text to an online model needs redaction (SCRUM-483) and a legal review under Egypt's Personal Data Protection Law, so production runs locally.
+See the "Known limits" of each feature in [ai-features.md](ai-features.md).

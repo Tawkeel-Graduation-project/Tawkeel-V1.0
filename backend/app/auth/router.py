@@ -1,6 +1,7 @@
 """FastAPI router for authentication endpoints."""
 
 import logging
+import uuid
 
 from fastapi import (
     APIRouter,
@@ -16,19 +17,25 @@ from services.email import EmailSender
 from services.legal.consent import missing_account_consents
 from sqlalchemy.orm import Session
 
-from app.auth import account_email
+from app.auth import account_email, refresh_tokens
 from app.auth.account_email import (
     EmailRateLimiter,
     get_email_rate_limiter,
     get_email_sender,
 )
+from app.auth.ai_rate_limit import AIRateLimiter
 from app.auth.dependencies import bearer_scheme, get_current_user
 from app.auth.email import normalize_email
 from app.auth.rate_limit import RateLimiter, get_login_rate_limiter
+from app.auth.refresh_tokens import (
+    get_refresh_failure_limiter,
+    get_refresh_family_limiter,
+)
 from app.auth.schemas import (
     EmailOnlyRequest,
     MeResponse,
     MessageResponse,
+    RefreshRequest,
     ResetPasswordRequest,
     TokenResponse,
     UserLogin,
@@ -36,12 +43,8 @@ from app.auth.schemas import (
     UserResponse,
     VerifyEmailRequest,
 )
-from app.auth.security import (
-    create_access_token,
-    decode_access_token,
-    revoke_token,
-)
-from app.auth.service import authenticate_user, register_user
+from app.auth.security import decode_access_token, revoke_token
+from app.auth.service import authenticate_user, register_user, token_response
 from app.core.config import Settings, get_settings
 from app.db.models import User
 from app.db.session import get_db
@@ -61,6 +64,11 @@ EMAIL_ACCEPTED = MessageResponse(
 INVALID_EMAIL_TOKEN = {
     "code": "invalid_or_expired_token",
     "message_ar": "الرابط غير صالح أو منتهي الصلاحية. اطلب رابطاً جديداً.",
+}
+# SCRUM-567: the same for an unknown, expired, used, revoked or tampered token.
+INVALID_REFRESH_TOKEN = {
+    "code": "invalid_refresh_token",
+    "message_ar": "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى.",
 }
 EMAIL_RATE_LIMIT_MESSAGE_AR = (
     "طلبت عدداً كبيراً من الرسائل خلال وقت قصير. حاول مرة أخرى لاحقاً."
@@ -139,7 +147,8 @@ def login(
     db: Session = Depends(get_db),
     limiter: RateLimiter = Depends(get_login_rate_limiter),
 ) -> TokenResponse:
-    """Authenticate with email and password and receive a bearer access token."""
+    """Authenticate with email and password and receive a short-lived bearer
+    access token and a refresh token."""
     ip_key = f"ip:{request.client.host if request.client else 'unknown'}"
     email_key = f"email:{normalize_email(payload.email, allow_special_use=True)}"
     decision = limiter.reserve_attempt(ip_key, email_key)
@@ -161,22 +170,65 @@ def login(
     try:
         user = authenticate_user(db, payload)
         settings = get_settings()
-        access_token = create_access_token(
-            subject=str(user.id), password_changed_at=user.password_changed_at
-        )
+        issued = refresh_tokens.start_family(db, user, settings)
+        if issued is None:  # deleted or password changed since the check above
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        tokens = token_response(issued, settings)
+        db.commit()
         response.headers["Cache-Control"] = "no-store"
-        token_response = TokenResponse(
-            access_token=access_token,
-            token_type="bearer",
-            expires_in=settings.access_token_expire_minutes * 60,
-        )
         completed_successfully = True
-        return token_response
+        return tokens
     finally:
         if completed_successfully:
             limiter.complete_success(reservation)
         else:
             limiter.complete_failure(reservation)
+
+
+@router.post(
+    "/refresh",
+    response_model=TokenResponse,
+    responses={
+        401: {"description": "Unknown, expired, used or revoked refresh token"},
+        429: {
+            "description": "Too many refused from this IP, or too many in this session"
+        },
+    },
+)
+def refresh(
+    payload: RefreshRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    failures: AIRateLimiter = Depends(get_refresh_failure_limiter),
+    family_limiter: AIRateLimiter = Depends(get_refresh_family_limiter),
+) -> TokenResponse:
+    """Exchange a refresh token for a new access token and a new refresh token.
+    The old one stops working; presenting it again ends the whole session."""
+    ip_key = f"refresh-ip:{_client_ip(request)}"
+    _raise_if_limited(failures.retry_after(ip_key), TOKEN_RATE_LIMIT_MESSAGE_AR)
+    try:
+        issued = refresh_tokens.rotate(
+            db, payload.refresh_token, settings, family_limiter=family_limiter
+        )
+    except refresh_tokens.RefreshRateLimitedError as exc:
+        _raise_if_limited(exc.retry_after, TOKEN_RATE_LIMIT_MESSAGE_AR)
+        raise
+    if issued is None:
+        failures.check(ip_key)  # only refused refreshes count against the IP
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=INVALID_REFRESH_TOKEN,
+            headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return token_response(issued, settings)
 
 
 @router.get(
@@ -198,16 +250,24 @@ def get_me(
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
 ) -> None:
-    """Revoke the current bearer access token's JTI until expiration (SCRUM-569)."""
+    """End this session: revoke its refresh tokens (SCRUM-567) and the bearer
+    access token's JTI until expiration (SCRUM-569)."""
     if credentials is not None and credentials.credentials:
         payload = decode_access_token(credentials.credentials)
         jti = payload.get("jti")
         exp = payload.get("exp")
         if jti:
             revoke_token(str(jti), exp=float(exp) if exp is not None else None)
+        # Absent from access tokens issued before SCRUM-567.
+        sid = payload.get("sid")
+        if sid:
+            refresh_tokens.lock_user(db, current_user.id)
+            refresh_tokens.revoke_family(db, current_user.id, uuid.UUID(sid))
+            db.commit()
 
 
 # --- email verification and password reset (SCRUM-562) ----------------------

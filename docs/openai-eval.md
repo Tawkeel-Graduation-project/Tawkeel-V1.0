@@ -51,8 +51,8 @@ Run on 2026-12-26 on a free Google Colab T4 GPU (Ollama, same model and settings
 
 - **Same quality as in November:** every case gets the same status, and the same articles are cited. Today's code didn't change what qwen answers.
 - **Still weak in the same places:** it never asks a question back (0/3 `needs_clarification`) and says "no source" in only 2 of the 5 cases where the right article was removed. On neg-02 it answers from a nearby article (58 instead of 60). These are what OpenAI should be checked on.
-- **Tokens:** qwen used 44,445 input tokens (31 calls, with 3 repairs). The script's estimate for an OpenAI run is about 30,000 for one call per case; qwen's tokenizer splits Arabic into more pieces, so OpenAI's real count will differ. The run records it.
-- The GPU latency (3 s) is not the app's: the demo machine runs on CPU.
+- **Tokens:** qwen used 44,445 input tokens (31 calls, with 3 repairs). The script's estimate (characters ÷ 2.5) is about 30,000 for one call per case, so it is low for qwen; each model counts tokens its own way, so OpenAI's real count is only known after the run, which records it.
+- The GPU latency (3 s) is not what the app gets on a laptop CPU.
 
 ## Not done
 

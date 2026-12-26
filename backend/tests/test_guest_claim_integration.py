@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from services.audit.actions import AuditAction
 from services.guest.claim import claim_guest_session
@@ -36,6 +37,7 @@ from app.auth.guest_abuse import (
 from app.auth.rate_limit import InMemoryRateLimiter, get_login_rate_limiter
 from app.auth.security import create_access_token, hash_password
 from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
+from app.core.config import get_settings
 from app.db.models import (
     AuditEvent,
     Conversation,
@@ -47,7 +49,7 @@ from app.db.models import (
     Workflow,
 )
 from app.db.session import get_db
-from app.guest.router import get_captcha_verifier
+from app.guest.router import claim_guest_chats, get_captcha_verifier
 from app.main import app
 
 test_db_url = os.environ.get("TEST_DATABASE_URL")
@@ -448,6 +450,28 @@ def test_claiming_twice_is_harmless(client, db) -> None:
     assert len(_claim_events(db, user)) == 1
 
 
+@pytest.mark.parametrize("ended", ["expired", "idle"])
+def test_repeating_works_after_the_session_ended(client, db, ended) -> None:
+    """The time limits are for a first claim: a lost response can be retried."""
+    session_id, token, [conversation_id] = _guest(db)
+    user = _user(db)
+    assert _claim(client, user, token).status_code == 200
+    now = db.scalar(select(func.now()))
+    session = db.get(GuestSession, session_id)
+    if ended == "expired":
+        session.expires_at = now
+    else:
+        session.last_active_at = now - timedelta(minutes=31)
+    db.commit()
+
+    again = _claim(client, user, token)
+
+    assert (again.status_code, again.json()) == (200, {"conversations_moved": 0})
+    assert _is_invalid(_claim(client, _user(db), token))  # still only for them
+    assert _owner(db, conversation_id) == (user.id, None)
+    assert len(_claim_events(db, user)) == 1
+
+
 def test_repeating_picks_up_a_chat_a_late_request_added(client, db) -> None:
     session_id, token, _ = _guest(db)
     user = _user(db)
@@ -511,21 +535,22 @@ UNKNOWN = "gst_" + "A" * 43
 
 @pytest.fixture
 def two_failures(client):
-    """Two failed claims per IP in 15 minutes; move time with ``clock[0]``."""
+    """Two failed claims per user in 15 minutes; move time with ``clock[0]``."""
     clock = [1000.0]
     limiter = AIRateLimiter(max_requests=2, window_seconds=900, clock=lambda: clock[0])
     app.dependency_overrides[get_claim_failure_limiter] = lambda: limiter
     return clock
 
 
-def test_failed_claims_from_one_ip_are_limited(client, db, two_failures) -> None:
-    """By IP, not by account; until then every failure is the same 401."""
+def test_failed_claims_of_one_user_are_limited(client, db, two_failures) -> None:
+    """By account, from any IP; until then every failure is the same 401."""
     session_id, token, [conversation_id] = _guest(db)
-    assert _is_invalid(_claim(client, _user(db), UNKNOWN))
-    two_failures[0] += 300
-    assert _is_invalid(_claim(client, _user(db), None))
-
     user = _user(db)
+    assert _is_invalid(_claim(client, user, UNKNOWN))
+    two_failures[0] += 300
+    other_ip = TestClient(app, client=("203.0.113.9", 50000))
+    assert _is_invalid(_claim(other_ip, user, None))
+
     blocked = [_claim(client, user, t) for t in (UNKNOWN, token)]
 
     for resp in blocked:  # a good token gets the same answer, and is not used up
@@ -539,13 +564,13 @@ def test_failed_claims_from_one_ip_are_limited(client, db, two_failures) -> None
     assert _claim(client, user, token).json() == {"conversations_moved": 1}
 
 
-def test_other_ips_are_not_limited(client, db, two_failures) -> None:
+def test_other_users_on_the_same_ip_are_not_limited(client, db, two_failures) -> None:
+    blocked = _user(db)
     for _ in range(3):
-        last = _claim(client, _user(db), UNKNOWN)
+        last = _claim(client, blocked, UNKNOWN)
     assert last.status_code == 429
     _, token, _ = _guest(db)
-    other = TestClient(app, client=("203.0.113.9", 50000))
-    assert _claim(other, _user(db), token).status_code == 200
+    assert _claim(client, _user(db), token).status_code == 200
 
 
 def test_only_failed_claims_count(client, db, two_failures) -> None:
@@ -890,3 +915,166 @@ def test_claim_and_account_deletion_at_the_same_time(world) -> None:
     assert moved is None
     with world.factory() as db:
         assert _owner(db, conversation_id) == (None, session_id)
+
+
+# --- the same races over HTTP, all requests on one event loop -----
+
+
+@pytest.fixture
+def live(world):
+    """The app with a real connection per request, as in production."""
+
+    def get_live_db():
+        with world.factory() as db:
+            # A hang must fail the test. SET, not SET LOCAL: for every transaction.
+            db.execute(text("SET lock_timeout = '10s'"))
+            db.commit()
+            try:
+                yield db
+            finally:
+                db.rollback()
+                db.execute(text("RESET lock_timeout"))
+                db.commit()
+
+    overrides = {
+        get_db: get_live_db,
+        get_guest_abuse_limiter: lambda: GuestAbuseLimiter(),
+        get_claim_failure_limiter: lambda: AIRateLimiter(max_requests=1000),
+        get_chat_provider: lambda: Mock(),
+        get_chat_embedder: lambda: Mock(),
+        get_answer_cache: lambda: None,
+    }
+    app.dependency_overrides.update(overrides)
+    with TestClient(app, raise_server_exceptions=False) as test_client:
+        yield test_client
+    for dependency in overrides:
+        app.dependency_overrides.pop(dependency, None)
+
+
+def _ready_guest(world: World):
+    """A guest who accepted the notice."""
+    session_id, token, chats = world.guest(chats=1)
+    with world.factory() as db:
+        db.get(GuestSession, session_id).notice_version = CURRENT[GUEST_NOTICE]
+        db.commit()
+    return session_id, token, chats
+
+
+def _new_chat(client: TestClient, path: str, token: str):
+    return client.post(
+        path,
+        json={"question": "ما هي مدة الإجازة السنوية؟"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+def _wait_until_blocked(world: World, count: int) -> None:
+    """Until PostgreSQL reports ``count`` connections waiting for a lock."""
+    blocked = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+        " AND cardinality(pg_blocking_pids(pid)) > 0"
+    )
+    deadline = time.monotonic() + 5
+    with world.factory() as db:
+        while db.scalar(blocked) < count:
+            db.rollback()
+            assert time.monotonic() < deadline, f"never saw {count} blocked"
+            time.sleep(0.01)
+
+
+def _is_unlocked(world: World, session_id: uuid.UUID) -> bool:
+    with world.factory() as db:
+        row = select(GuestSession.id).where(GuestSession.id == session_id)
+        return db.scalar(row.with_for_update(skip_locked=True)) is not None
+
+
+@pytest.mark.parametrize("path", ["/guest/chat", "/guest/chat/stream"])
+def test_a_claims_b_claims_then_a_new_chat(world, live, path) -> None:
+    """A holds the row, B's claim waits for it, then a new chat waits for both.
+    The event loop keeps serving meanwhile, and nobody hangs or gets a 500."""
+    session_id, token, chats = _ready_guest(world)
+    a, b = world.user(), world.user()
+    answer = AsyncMock()
+    with (
+        patch.object(chat_svc, "answer_question", answer),
+        ThreadPoolExecutor(3) as pool,
+        world.factory() as first,
+    ):
+        assert claim_guest_session(first, token, user_id=a.id, idle=IDLE) == chats
+        claim_b = pool.submit(_claim, live, b, token)
+        _wait_until_blocked(world, 1)
+        chat = pool.submit(_new_chat, live, path, token)
+        _wait_until_blocked(world, 2)
+        served = pool.submit(live.get, "/openapi.json").result(timeout=2)
+        first.commit()
+        refused = [claim_b.result(timeout=8), chat.result(timeout=8)]
+
+    assert served.status_code == 200
+    assert all(_is_invalid(resp) for resp in refused), [r.text for r in refused]
+    answer.assert_not_called()
+    with world.factory() as db:
+        assert _owner(db, chats[0]) == (a.id, None)
+        left = select(Conversation).where(Conversation.guest_session_id == session_id)
+        assert db.scalars(left).all() == []
+
+
+def test_a_session_locked_for_too_long_is_a_retryable_503(world, live) -> None:
+    session_id, token, chats = _ready_guest(world)
+    paths = ["/guest/chat", "/guest/chat/stream"]
+    answer = AsyncMock()
+    with (
+        patch.object(chat_svc, "answer_question", answer),
+        ThreadPoolExecutor(2) as pool,
+        world.factory() as holder,
+    ):
+        holder.scalar(
+            select(GuestSession.id)
+            .where(GuestSession.id == session_id)
+            .with_for_update()
+        )
+        asked = [pool.submit(_new_chat, live, path, token) for path in paths]
+        responses = [future.result(timeout=9) for future in asked]
+
+    for resp in responses:
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["detail"]["code"] == "guest_session_busy"
+        assert resp.json()["detail"]["retryable"] is True
+        assert resp.headers["Retry-After"] == "1"
+    answer.assert_not_called()
+    with world.factory() as db:  # nothing saved, and the session still works
+        owned = select(Conversation.id).where(
+            Conversation.guest_session_id == session_id
+        )
+        assert db.scalars(owned).all() == chats
+
+
+def test_a_refused_claim_releases_the_session_before_its_401(world) -> None:
+    session_id, token, _ = world.guest(chats=1)
+    a, b = world.user(), world.user()
+    _transaction(world, _claiming(token, a))
+
+    with world.factory() as db:  # still open, as while the 401 is being sent
+        with pytest.raises(HTTPException) as refused:
+            claim_guest_chats(
+                x_guest_token=token,
+                db=db,
+                current_user=db.get(User, b.id),
+                settings=get_settings(),
+                failures=AIRateLimiter(),
+            )
+        assert refused.value.status_code == 401
+        assert _is_unlocked(world, session_id)
+
+
+def test_a_refused_chat_releases_the_session_at_once(world) -> None:
+    session_id, token, _ = world.guest(chats=1)
+    user = world.user()
+    kept: list[bool] = []
+
+    def refused_chat(db: Session) -> None:
+        with pytest.raises(GuestSessionEndedError):
+            _asking(session_id)(db)
+        kept.append(_is_unlocked(world, session_id))
+
+    _overlap(world, _claiming(token, user), refused_chat)
+    assert kept == [True]

@@ -20,7 +20,7 @@ from __future__ import annotations
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import Conversation, GuestSession, User
@@ -36,9 +36,11 @@ def claim_guest_session(
 
     Runs in the caller's transaction (the caller commits). Returns the ids of
     the conversations moved, or None if the token is unknown, expired, idle or
-    already claimed by someone else. The same user may repeat it: it then moves
-    only what is still in the session, normally nothing, because a new chat
-    takes the same session lock and is refused once ``claimed_at`` is set
+    already claimed by someone else; the caller must then roll back, because the
+    session row may be locked. The same user may repeat it, even after the
+    session's time limits: it then moves only what is still in the session,
+    normally nothing, because a new chat takes the same session lock and is
+    refused once ``claimed_at`` is set
     (``services.guest.sessions.lock_open_session``).
     """
     if not is_token(raw_token):
@@ -53,7 +55,11 @@ def claim_guest_session(
         return None
     session = db.scalar(
         select(GuestSession)
-        .where(GuestSession.token_hash == hash_value(raw_token), is_active(idle))
+        .where(
+            GuestSession.token_hash == hash_value(raw_token),
+            # The time limits apply to a first claim only, not to a repeat.
+            or_(GuestSession.claimed_by_user_id == user_id, is_active(idle)),
+        )
         .with_for_update()
         .execution_options(populate_existing=True)
     )

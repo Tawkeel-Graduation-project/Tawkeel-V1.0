@@ -112,10 +112,11 @@ def get_guest_abuse_limiter() -> GuestAbuseLimiter:
 
 @lru_cache(maxsize=1)
 def get_claim_failure_limiter() -> AIRateLimiter:
-    """Failed ``POST /guest/claim`` requests per client IP (SCRUM-544). Claims
-    that work never count, so users behind one proxy don't share a budget."""
+    """Failed ``POST /guest/claim`` requests per signed-in user (SCRUM-544), not
+    per IP: users behind one proxy don't share a budget. Claims that work never
+    count."""
     s = get_settings()
     return AIRateLimiter(
-        max_requests=s.guest_claim_ip_max_failures,
+        max_requests=s.guest_claim_user_max_failures,
         window_seconds=s.guest_rate_limit_window_seconds,
     )

@@ -59,7 +59,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
 | `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
-| `GUEST_CLAIM_IP_MAX_FAILURES` | `20` | Failed `POST /guest/claim` requests per client IP in `GUEST_RATE_LIMIT_WINDOW_SECONDS` (900) (1 to 1000; in memory, per process). Successful ones don't count |
+| `GUEST_CLAIM_USER_MAX_FAILURES` | `20` | Failed `POST /guest/claim` requests per signed-in user in `GUEST_RATE_LIMIT_WINDOW_SECONDS` (900) (1 to 1000; in memory, per process). Successful ones don't count |
 | `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (5 to 120; less is rejected at startup) after it expires or reaches the idle limit, by the database's clock, so a session in use is never deleted mid-request |
 | `GUEST_CLEANUP_BATCH_SIZE` | `100` | Due guest sessions the cleanup job looks up at a time (1 to 5000); each is deleted in its own transaction. Also the redaction mappings without a conversation deleted per transaction |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |

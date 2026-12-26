@@ -27,6 +27,7 @@ from fastapi import (
 from pydantic import BaseModel, ConfigDict, Field
 from services.guest.claim import claim_guest_session
 from services.guest.sessions import (
+    GuestSessionBusyError,
     GuestSessionEndedError,
     accept_notice,
     create_session,
@@ -68,7 +69,11 @@ from app.core.config import Settings, get_settings
 from app.core.timestamps import UTCDateTime
 from app.db.models import Conversation, GuestSession, User
 from app.db.session import get_db
-from app.guest.dependencies import get_guest_session, guest_session_invalid
+from app.guest.dependencies import (
+    get_guest_session,
+    guest_session_busy,
+    guest_session_invalid,
+)
 from app.guest.quota import enforce_guest_question_quota
 
 logger = logging.getLogger(__name__)
@@ -249,7 +254,6 @@ def accept_guest_notice(
 
 @router.post("/claim", response_model=GuestClaimResponse)
 def claim_guest_chats(
-    request: Request,
     x_guest_token: str | None = Header(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
@@ -264,11 +268,12 @@ def claim_guest_chats(
     missing, unknown, expired, idle or claimed by another user. Works before
     the user accepts updated terms, so the guest session can't expire meanwhile.
 
-    429 after too many of those from one IP, whatever the token: a 401 would
+    429 after too many of those from one user, whatever the token: a 401 would
     tell the frontend to throw away a guest session that may still be good.
+    Counted per user, so nobody can block others behind the same IP.
     """
-    ip_key = f"guest-claim-ip:{_client_ip(request)}"
-    retry_after = failures.retry_after(ip_key)
+    user_key = f"guest-claim-user:{current_user.id}"
+    retry_after = failures.retry_after(user_key)
     if retry_after is not None:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -286,7 +291,9 @@ def claim_guest_chats(
         idle=timedelta(minutes=settings.guest_session_idle_minutes),
     )
     if moved is None:
-        failures.check(ip_key)  # only failed claims count against the IP
+        # Release the session row now: the 401 is sent before get_db closes.
+        db.rollback()
+        failures.check(user_key)  # only failed claims count
         raise guest_session_invalid()
     db.commit()
     return GuestClaimResponse(conversations_moved=len(moved))
@@ -351,6 +358,8 @@ async def ask_legal_assistant_as_guest(
         )
     except GuestSessionEndedError as exc:  # claimed since get_guest_session
         raise guest_session_invalid() from exc
+    except GuestSessionBusyError as exc:
+        raise guest_session_busy() from exc
     return ChatResponse(conversation_id=conversation_id, reply=reply)
 
 
@@ -393,6 +402,8 @@ async def ask_legal_assistant_stream_as_guest(
         first = await anext(events)
     except GuestSessionEndedError as exc:  # claimed since get_guest_session
         raise guest_session_invalid() from exc
+    except GuestSessionBusyError as exc:
+        raise guest_session_busy() from exc
     except Exception as exc:
         logger.exception("Guest chat stream failed (%s)", type(exc).__name__)
         return chat_stream_error(exc)

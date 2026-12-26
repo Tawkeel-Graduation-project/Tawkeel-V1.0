@@ -45,6 +45,20 @@ def guest_session_invalid() -> HTTPException:
     )
 
 
+def guest_session_busy() -> HTTPException:
+    """503: the session is locked by another request. Not a 401, which would
+    tell the frontend to throw away a session that may still be good."""
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={
+            "code": "guest_session_busy",
+            "message_ar": "تعذّر حفظ سؤالك الآن. حاول مرة أخرى بعد لحظات.",
+            "retryable": True,
+        },
+        headers={"Retry-After": "1"},
+    )
+
+
 def get_guest_session(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),

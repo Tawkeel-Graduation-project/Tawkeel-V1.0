@@ -405,20 +405,19 @@ class LocalLLMProvider(BaseLLMProvider):
             await worker_task
 
     async def health_check(self) -> bool:
+        """The server lists the configured model. A server that is up without it
+        can't answer, so there is no fallback to the bare URL."""
+
         def _check() -> bool:
             try:
-                url = self._api_url("models")
-                req = urllib.request.Request(url, headers=self._auth_headers())
+                req = urllib.request.Request(
+                    self._api_url("models"), headers=self._auth_headers()
+                )
                 with urllib.request.urlopen(req, timeout=3.0) as resp:
-                    return resp.status in (200, 204)
+                    listed = {model["id"] for model in json.load(resp)["data"]}
             except Exception:
-                try:
-                    req = urllib.request.Request(
-                        self.api_base, headers={"User-Agent": "Tawkeel-LLM/1.0"}
-                    )
-                    with urllib.request.urlopen(req, timeout=3.0) as resp:
-                        return resp.status in (200, 204)
-                except Exception:
-                    return False
+                return False
+            # Ollama lists "qwen2.5" as "qwen2.5:latest".
+            return bool(listed & {self._model_name, f"{self._model_name}:latest"})
 
         return await asyncio.to_thread(_check)

@@ -2,8 +2,9 @@
 
 ``/health`` only says that the process runs, and stays the host's liveness
 check: restarting the app does not repair a model that is down. This one tries
-each thing a legal answer needs. It is public, so it reports ``ok``, ``failed``
-or ``skipped`` per part and nothing else; the reason is in the server log.
+each thing a legal answer needs. It is public, so it only says ready or not. An
+admin sees ``ok``, ``failed`` or ``skipped`` per part at
+``GET /admin/health/ready``; the reason for a failure is in the server log.
 Results are reused for ``CACHE_SECONDS``, so calling it often costs nothing.
 """
 
@@ -26,6 +27,7 @@ from services.rag.retrieval import QueryEmbedder
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.db.models import LegalChunk
 from app.db.vector_store import validate_embedding
 
@@ -44,9 +46,14 @@ DATABASE_CHECKS = ("database", "migrations", "law_articles")
 
 
 class ReadinessResponse(BaseModel):
-    """``ready`` when no check failed."""
+    """``ready`` when no check failed. Public: no parts, no reasons."""
 
     status: Literal["ready", "not_ready"]
+
+
+class ReadinessDetails(ReadinessResponse):
+    """For admins."""
+
     checks: dict[str, CheckStatus]
 
 
@@ -55,12 +62,13 @@ class CheckFailed(Exception):
 
 
 def _expected_revisions() -> set[str] | None:
-    """The newest migrations in the code, or None if they are not shipped."""
+    """The newest migrations in the code, or None if they are not there. The
+    image has them next to ``app/`` (``/app/alembic``, SCRUM-599)."""
     if not MIGRATIONS_DIR.is_dir():
         return None
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_DIR).replace("%", "%%"))
-    return set(ScriptDirectory.from_config(config).get_heads())
+    return set(ScriptDirectory.from_config(config).get_heads()) or None
 
 
 def _failed(name: str, exc: BaseException) -> CheckStatus:
@@ -80,7 +88,9 @@ def check_database(session_factory: SessionFactory) -> dict[str, CheckStatus]:
             checks["database"] = "ok"
             try:
                 expected = _expected_revisions()
-                if expected is None:
+                if expected is None and get_settings().is_production:
+                    raise CheckFailed("the migration files are not in the image")
+                elif expected is None:
                     checks["migrations"] = "skipped"
                 else:
                     context = MigrationContext.configure(session.connection())
@@ -131,7 +141,7 @@ class Readiness:
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
-        self._last: tuple[float, ReadinessResponse] | None = None
+        self._last: tuple[float, ReadinessDetails] | None = None
         self._executor = ThreadPoolExecutor(1, thread_name_prefix="readiness-db")
         self._probe: Future[dict[str, CheckStatus]] | None = None
 
@@ -154,7 +164,7 @@ class Readiness:
         session_factory: SessionFactory,
         build_embedder: Callable[[], QueryEmbedder],
         build_provider: Callable[[], BaseLLMProvider],
-    ) -> ReadinessResponse:
+    ) -> ReadinessDetails:
         async with self._lock:
             if self._last and time.monotonic() - self._last[0] < CACHE_SECONDS:
                 return self._last[1]
@@ -164,7 +174,7 @@ class Readiness:
                 _run("llm", _llm(build_provider)),
             )
             checks = {**database, "embeddings": embeddings, "llm": llm}
-            result = ReadinessResponse(
+            result = ReadinessDetails(
                 status="not_ready" if "failed" in checks.values() else "ready",
                 checks=checks,
             )

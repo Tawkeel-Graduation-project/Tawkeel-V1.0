@@ -48,12 +48,27 @@ from app.admin.schemas import (
 )
 from app.auth.dependencies import require_admin
 from app.core.config import get_settings
+from app.core.readiness import ReadinessDetails
 from app.db.models import LawyerProfile, User
 from app.db.session import get_db
+from app.health import readiness_result
 from app.lawyer.schemas import VerificationDocuments
 
 logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_admin)])
+
+
+@router.get(
+    "/health/ready",
+    response_model=ReadinessDetails,
+    responses={503: {"model": ReadinessDetails}},
+)
+async def readiness_details(
+    result: ReadinessDetails = Depends(readiness_result),
+) -> ReadinessDetails:
+    """``GET /health/ready`` with the result of each part (SCRUM-444). The same
+    cached result, up to 30 seconds old."""
+    return result
 
 
 def _response(profile: LawyerProfile, user: User) -> AdminLawyerResponse:

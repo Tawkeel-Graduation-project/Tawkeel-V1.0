@@ -1,19 +1,26 @@
-"""``GET /health/ready`` (SCRUM-444); no database, model or network here."""
+"""``GET /health/ready`` and ``GET /admin/health/ready`` (SCRUM-444); no
+database, model or network here."""
 
 import asyncio
 import logging
 import threading
-from unittest.mock import Mock
+import uuid
+from pathlib import Path
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
 from services.llm.exceptions import LLMConfigurationError
 from services.llm.providers.mock import MockLLMProvider
 
-import app.main as app_main
+import app as app_package
+from app import health
+from app.auth.dependencies import get_current_user
 from app.core import readiness as ready
+from app.db.models import User
 from app.db.vector_store import EMBEDDING_DIMENSIONS
-from app.main import app, get_readiness_probes
+from app.health import get_readiness_probes
+from app.main import app
 
 DATABASE_OK = {"database": "ok", "migrations": "ok", "law_articles": "ok"}
 
@@ -35,12 +42,25 @@ class DownModel(MockLLMProvider):
         return False
 
 
+def _sign_in(role: str) -> None:
+    user = User(id=uuid.uuid4(), email=f"{role}@example.com", role=role)
+    app.dependency_overrides[get_current_user] = lambda: user
+
+
 @pytest.fixture
 def get(monkeypatch):
-    """Call the endpoint with these parts; the database checks answer as given."""
+    """Call the admin endpoint (or ``path``) with these parts; the database
+    checks answer as given."""
 
-    def call(embedder=None, provider=None, database=DATABASE_OK, times=1):
-        monkeypatch.setattr(app_main, "readiness", ready.Readiness())
+    def call(
+        embedder=None,
+        provider=None,
+        database=DATABASE_OK,
+        times=1,
+        path="/admin/health/ready",
+    ):
+        _sign_in("admin")
+        monkeypatch.setattr(health, "readiness", ready.Readiness())
         monkeypatch.setattr(ready, "check_database", lambda _factory: dict(database))
         app.dependency_overrides[get_readiness_probes] = lambda: (
             lambda: embedder or Embedder(),
@@ -48,7 +68,7 @@ def get(monkeypatch):
         )
         with TestClient(app) as client:
             for _ in range(times):
-                response = client.get("/health/ready")
+                response = client.get(path)
         return response
 
     yield call
@@ -62,6 +82,70 @@ def test_ready(get) -> None:
         "status": "ready",
         "checks": DATABASE_OK | {"embeddings": "ok", "llm": "ok"},
     }
+
+
+def test_the_public_answer_has_no_parts(get) -> None:
+    ready_response = get(path="/health/ready")
+    assert ready_response.status_code == 200
+    assert ready_response.json() == {"status": "ready"}
+    down = get(provider=DownModel(), path="/health/ready")
+    assert down.status_code == 503
+    assert down.json() == {"status": "not_ready"}
+
+
+@pytest.mark.parametrize("mount", ["", "/v1"])
+def test_only_admins_see_the_parts_and_others_start_no_check(
+    get, monkeypatch, mount
+) -> None:
+    path, embedder = f"{mount}/admin/health/ready", Embedder()
+    assert "checks" in get(embedder=embedder, path=path).json()
+    assert embedder.calls == 1
+
+    monkeypatch.setattr(health, "readiness", ready.Readiness())
+    client = TestClient(app)
+    for role in ("client", "lawyer"):
+        _sign_in(role)
+        assert client.get(path).status_code == 403
+    app.dependency_overrides.pop(get_current_user)
+    assert client.get(path).status_code == 401
+    assert embedder.calls == 1
+
+
+def test_both_endpoints_share_one_cached_result(get) -> None:
+    embedder = Embedder()
+    get(embedder=embedder)
+    with TestClient(app) as client:
+        for _ in range(5):
+            assert client.get("/health/ready").json() == {"status": "ready"}
+    assert embedder.calls == 1
+
+
+def test_the_public_endpoint_is_not_versioned_or_deprecated(get) -> None:
+    assert "deprecation" not in get(path="/health/ready").headers
+    assert TestClient(app).get("/v1/health/ready").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("app_env", "expected"), [("production", "failed"), ("development", "skipped")]
+)
+@pytest.mark.parametrize("folder", ["missing", "empty"])
+def test_a_migration_check_that_cannot_run(
+    monkeypatch, tmp_path, app_env, expected, folder
+) -> None:
+    if folder == "empty":
+        (tmp_path / "empty" / "versions").mkdir(parents=True)
+    monkeypatch.setattr(ready, "MIGRATIONS_DIR", tmp_path / folder)
+    settings = Mock(is_production=app_env == "production")
+    monkeypatch.setattr(ready, "get_settings", lambda: settings)
+    checks = ready.check_database(MagicMock())
+    assert checks["migrations"] == expected
+    assert checks["database"] == "ok"
+
+
+def test_the_migration_files_are_found_next_to_the_app_package() -> None:
+    """The image has the same layout: /app/app and /app/alembic."""
+    assert ready.MIGRATIONS_DIR == Path(app_package.__file__).parents[1] / "alembic"
+    assert len(ready._expected_revisions()) == 1
 
 
 def test_each_failure_is_reported_alone(get) -> None:
@@ -133,18 +217,22 @@ def test_a_probe_that_cannot_be_built_is_a_failed_check(monkeypatch, name) -> No
     def refuse(_settings):
         raise LLMConfigurationError("OPENAI_API_KEY sk-1 is wrong")
 
-    monkeypatch.setattr(app_main, "readiness", ready.Readiness())
+    monkeypatch.setattr(health, "readiness", ready.Readiness())
     monkeypatch.setattr(ready, "check_database", lambda _factory: dict(DATABASE_OK))
+    _sign_in("admin")
     builders = {
         "embeddings": ("get_chat_embedder", Embedder()),
         "llm": ("get_chat_provider", MockLLMProvider()),
     }
     for part, (function, working) in builders.items():
         build = refuse if part == name else lambda _settings, value=working: value
-        monkeypatch.setattr(app_main, function, build)
+        monkeypatch.setattr(health, function, build)
 
-    with TestClient(app) as client:
-        response = client.get("/health/ready")
+    try:
+        with TestClient(app) as client:
+            response = client.get("/admin/health/ready")
+    finally:
+        app.dependency_overrides.clear()
 
     assert response.status_code == 503
     checks = response.json()["checks"]

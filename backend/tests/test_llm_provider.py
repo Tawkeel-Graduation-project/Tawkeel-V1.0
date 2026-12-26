@@ -1,5 +1,8 @@
 """Unit tests for the LLM provider abstraction, interface, and configuration."""
 
+import io
+import json
+
 import pytest
 from pydantic import ValidationError
 from services.llm import (
@@ -330,3 +333,39 @@ async def test_local_provider_health_check_offline() -> None:
     )
     healthy = await provider.health_check()
     assert healthy is False
+
+
+def _models(*ids: str) -> bytes:
+    return json.dumps({"object": "list", "data": [{"id": i} for i in ids]}).encode()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("model", "answer", "healthy"),
+    [
+        ("qwen2.5:7b", _models("qwen2.5:3b", "qwen2.5:7b"), True),
+        ("qwen2.5", _models("qwen2.5:latest"), True),
+        ("qwen2.5:7b", _models("qwen2.5:3b"), False),
+        ("qwen2.5", _models("qwen2.5:7b"), False),
+        ("qwen2.5:7b", _models(), False),
+        ("qwen2.5:7b", b'{"object": "list", "data": null}', False),
+        ("qwen2.5:7b", b"Ollama is running", False),
+        ("qwen2.5:7b", OSError("404"), False),
+    ],
+)
+async def test_local_provider_health_needs_the_configured_model(
+    monkeypatch, model, answer, healthy
+) -> None:
+    """One request to /v1/models; the bare URL answering is not enough."""
+    urls = []
+
+    def urlopen(request, timeout):
+        urls.append(request.full_url)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    provider = LocalLLMProvider(model_name=model, api_base="http://h:11434/v1")
+    assert await provider.health_check() is healthy
+    assert urls == ["http://h:11434/v1/models"]

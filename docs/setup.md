@@ -47,7 +47,7 @@ curl -f http://localhost:8000/health
 curl http://localhost:8000/health/ready
 ```
 
-`/health` only says the process is up; use it for a host's health check. `/health/ready` tries what a legal answer needs and returns 200 `ready` or 503 `not_ready`, with `ok`, `failed` or `skipped` for `database`, `migrations`, `law_articles`, `embeddings` and `llm`. The reason for a failure is only in the backend log. Results are reused for 30 seconds. `llm` is `ok` with the mock provider too, and `migrations` is `skipped` when the migration files are not in the image. It does not cover the spending limit, or whether the articles were embedded with the current model.
+`/health` only says the process is up; use it for a host's health check. `/health/ready` tries what a legal answer needs and says only `ready` (200) or `not_ready` (503), because it is public. Signed in as an admin, `GET /v1/admin/health/ready` adds `ok`, `failed` or `skipped` for `database`, `migrations`, `law_articles`, `embeddings` and `llm`. The reason for a failure is only in the backend log. Both share one result, reused for 30 seconds in each backend process, so calling them often makes no extra outside calls. `llm` is `ok` with the mock provider too; with a local model it needs the configured model to be listed by the server (`/v1/models`). `migrations` compares the database with the migration files in the image; if they are missing it is `skipped`, or `failed` with `APP_ENV=production`. It does not cover the spending limit, or whether the articles were embedded with the current model.
 
 Run the frontend in a separate terminal:
 

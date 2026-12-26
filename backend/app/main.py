@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,7 +24,6 @@ from app.account.settings import router as account_settings_router
 from app.admin.router import router as admin_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
-from app.client.router import get_chat_embedder, get_chat_provider
 from app.client.router import router as client_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
@@ -33,10 +32,9 @@ from app.core.versioning import (
     UnversionedDeprecationMiddleware,
     api_path,
 )
-from app.core.readiness import Probes, Readiness, ReadinessResponse
 from app.core.warmup import start_warmup
-from app.db.session import probe_session
 from app.guest.router import router as guest_router
+from app.health import router as health_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
 from app.legal.router import consents_router, legal_router
@@ -190,9 +188,11 @@ for router, prefix in (
     )
 
 # The same routes twice (SCRUM-568): under /v1, and at the original paths, which
-# are deprecated and left out of the API docs. /health stays unversioned.
+# are deprecated and left out of the API docs. /health and /health/ready stay
+# unversioned.
 app.include_router(api, prefix=V1_PREFIX)
 app.include_router(api, include_in_schema=False)
+app.include_router(health_router)
 
 
 @app.get("/health")
@@ -200,37 +200,3 @@ def health_check() -> dict[str, str]:
     """Return a placeholder health response."""
 
     return {"status": "ok"}
-
-
-def get_readiness_probes() -> Probes:
-    """The chat's own embedder and model, with short timeouts and no retries, so
-    a dead one can't keep worker threads busy. Built inside the check, which
-    reports an error as failed (overridable in tests)."""
-    quick = settings.model_copy(
-        update={
-            "llm_timeout_seconds": 5.0,
-            "openai_timeout_seconds": 5.0,
-            "openai_total_deadline_seconds": 5.0,
-            "llm_max_attempts": 1,
-        }
-    )
-    return lambda: get_chat_embedder(quick), lambda: get_chat_provider(quick)
-
-
-readiness = Readiness()
-
-
-@app.get(
-    "/health/ready",
-    response_model=ReadinessResponse,
-    responses={503: {"model": ReadinessResponse}},
-)
-async def readiness_check(
-    response: Response,
-    probes: Probes = Depends(get_readiness_probes),
-) -> ReadinessResponse:
-    """200 when the assistant can answer, 503 with the failed parts when not."""
-    result = await readiness.check(probe_session, *probes)
-    if result.status != "ready":
-        response.status_code = 503
-    return result

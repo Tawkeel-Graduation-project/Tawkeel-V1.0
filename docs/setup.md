@@ -62,13 +62,15 @@ echo 'NEXT_PUBLIC_API_URL=http://localhost:8000' > frontend/.env.local
 
 Restart `npm run dev` after changing it. (The API is also served under `/v1`; the frontend moves there after the demo, see [api-versioning.md](api-versioning.md).) Visit [http://localhost:3000](http://localhost:3000) for the landing page and the application, and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
 
-To run the app in Compose instead of uvicorn, first apply migrations from `backend/` as above, stop the local uvicorn process, and start the app service from the repository root:
+To run the app in Compose instead of uvicorn, stop the local uvicorn process and start the app service from the repository root:
 
 ```sh
 docker compose up --build -d app
 curl -f http://localhost:8000/health
 docker compose down
 ```
+
+The container applies pending migrations before the app starts, on every host that runs the image. Containers starting together take turns, and if a migration fails the app does not start. Set `MIGRATE_ON_START=false` to skip this, for example to go back to an older image whose code does not know the database's newest migration. A host that overrides the image's start command must run `alembic upgrade head` itself.
 
 Compose stores PostgreSQL data in the named `postgres_data` volume. `docker compose down` preserves it; `docker compose down --volumes` deletes it.
 

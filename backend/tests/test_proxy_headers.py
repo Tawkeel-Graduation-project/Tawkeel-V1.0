@@ -1,6 +1,7 @@
 """The per-IP limits see the real client behind trusted proxies (SCRUM-541)."""
 
 import json
+import shlex
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -137,7 +138,10 @@ def test_the_image_turns_off_uvicorns_own_proxy_headers() -> None:
         for line in DOCKERFILE.read_text(encoding="utf-8").splitlines()
         if line.startswith("CMD ")
     ]
-    command = json.loads(line.removeprefix("CMD "))
+    # sh -c "<migrate>; exec uvicorn ..." (SCRUM-599): the server is the last part.
+    shell, flag, script = json.loads(line.removeprefix("CMD "))
+    assert (shell, flag) == ("sh", "-c")
+    command = shlex.split(script.rpartition("exec ")[2])
     assert command[:2] == ["uvicorn", "app.main:app"]
     assert "--no-proxy-headers" in command
     assert not any("forwarded-allow-ips" in part for part in command)

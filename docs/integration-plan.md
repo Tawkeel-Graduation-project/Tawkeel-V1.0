@@ -114,7 +114,7 @@ On a VPS, keep the backend's port on loopback (`127.0.0.1:8000:8000`, as in
 
 **Data, with no manual database edits.** Run these once on the deployed database, in order:
 
-1. `uv run alembic upgrade head`: creates the tables.
+1. Nothing to run for the tables: the backend container applies migrations when it starts ([setup.md](setup.md)).
 2. `uv run python -m scripts.seed`: creates the demo accounts (password `Demo12345!`), including **verified** lawyers (`manal_anwer.lawyer@tawkeel.test`, `esraa_basic.lawyer@tawkeel.test`, …) and clients (`mariam.client@tawkeel.test`, …).
 3. `uv run python -m scripts.load_corpus`: loads the labour-law articles with their embeddings.
 4. Optional: `uv run python -m scripts.warm_answer_cache` pre-answers the suggested questions, so the demo doesn't wait 25–30 s on a CPU.

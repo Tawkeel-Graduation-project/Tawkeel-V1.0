@@ -1,7 +1,7 @@
 import os
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, pool, text
 
 from alembic import context
 from app.db.base import Base
@@ -19,6 +19,10 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+
+# Containers migrate as they start (SCRUM-599), so two can try at once. The
+# second waits here, then finds nothing left to do. Any fixed number works.
+MIGRATION_LOCK_ID = 599_599
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
@@ -67,6 +71,12 @@ def run_migrations_online() -> None:
         context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
+            # Fail rather than hang when another migration, or a table the
+            # running app is using, stays locked. Both end with the transaction.
+            connection.execute(text("SET LOCAL lock_timeout = '60s'"))
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID}
+            )
             context.run_migrations()
 
 

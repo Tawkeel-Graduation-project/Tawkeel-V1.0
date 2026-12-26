@@ -135,15 +135,25 @@ class ReasonRecorder:
     and when ``clean_rewrite`` rejects the model's text, without saying which.
     ``asyncio.wait_for`` cancels the call on a timeout, so it ends here as a
     ``CancelledError``.
+
+    The model call runs in a thread (``asyncio.to_thread``), which a timeout
+    can't stop: the request to Ollama goes on. So the call runs as its own task,
+    and ``finish_abandoned`` waits for it before the next case, so no case
+    competes with the previous one's leftover request.
     """
 
     def __init__(self, provider: Any) -> None:
         self._provider = provider
         self.outcome: str | None = None
+        self._call: asyncio.Task[Any] | None = None
+        self._started = 0.0
 
     async def agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        self._started = time.perf_counter()
+        self._call = asyncio.ensure_future(self._provider.agenerate(*args, **kwargs))
         try:
-            response = await self._provider.agenerate(*args, **kwargs)
+            # shield: the timeout cancels the wait, not the call itself.
+            response = await asyncio.shield(self._call)
         except asyncio.CancelledError:
             self.outcome = "timeout"
             raise
@@ -152,6 +162,17 @@ class ReasonRecorder:
             raise
         self.outcome = "rejected"  # stays only if the result is the fallback
         return response
+
+    async def finish_abandoned(self) -> float | None:
+        """Waits for a timed-out call; returns how long it took in all (s)."""
+        call, self._call = self._call, None
+        if call is None or self.outcome != "timeout":
+            return None
+        try:
+            await call
+        except Exception:  # an HTTP timeout or error: it ended all the same
+            pass
+        return round(time.perf_counter() - self._started, 1)
 
 
 def fallback_reason(method: str, outcome: str | None) -> str | None:
@@ -259,9 +280,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         model_name=args.model,
         api_base=api_base,
         api_key=provider_key(api_base, settings),
-        # The HTTP timeout is the chat's, as in the app; rewrite_followup
-        # still cuts each rewrite at args.timeout.
-        timeout=settings.llm_timeout_seconds,
+        # The HTTP timeout is the chat's, as in the app (longer if --timeout
+        # is); rewrite_followup still cuts each rewrite at args.timeout.
+        timeout=max(settings.llm_timeout_seconds, args.timeout),
     )
     provider = ReasonRecorder(model)
     # One untimed call first, so no rewrite pays for loading the model.
@@ -304,6 +325,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                         timeout_seconds=args.timeout,
                         max_chars=MAX_QUESTION_CHARS,
                     )
+                    # A timed-out rewrite keeps running; let it end first.
+                    abandoned_seconds = await provider.finish_abandoned()
                     texts = {
                         "alone": followup,
                         "rewrite": result.query,
@@ -342,6 +365,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                             "fallback_reason": fallback_reason(
                                 str(result.method), provider.outcome
                             ),
+                            "abandoned_rewrite_seconds": abandoned_seconds,
                             "detector_agrees": detected == case["expected_followup"],
                             "queries": queries,
                         }
@@ -369,7 +393,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         "generated_at": datetime.now(UTC).isoformat(),
         "model": args.model,
         "rewrite_timeout_seconds": args.timeout,
-        "http_timeout_seconds": settings.llm_timeout_seconds,
+        "http_timeout_seconds": max(settings.llm_timeout_seconds, args.timeout),
         "warm_up_seconds": warm_up_seconds,
         "embedding_model": getattr(embedder, "model", settings.embedding_model),
         "chat_settings": {
@@ -406,7 +430,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def write_report(report: dict[str, Any], output: Path) -> int:
-    """Writes the report unless nothing was scored; non-zero if any case failed."""
+    """Writes a complete run to ``output``; a partial one next to it.
+
+    A run with failed cases never replaces the results file: it goes to
+    ``<name>.partial.json`` and the exit code is 1.
+    """
     failed = report["summary"]["failed"]
     if not report["cases"]:
         print(
@@ -415,13 +443,18 @@ def write_report(report: dict[str, Any], output: Path) -> int:
             file=sys.stderr,
         )
         return 1
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
+    target = output.with_suffix(".partial.json") if failed else output
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
     if failed:
-        print(f"{failed} case(s) failed: see 'errors' in {output}", file=sys.stderr)
+        print(
+            f"{failed} case(s) failed: partial results in {target}; "
+            f"{output} was not changed.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

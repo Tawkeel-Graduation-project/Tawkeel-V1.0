@@ -221,8 +221,45 @@ def test_nothing_scored_keeps_the_old_results(tmp_path) -> None:
     assert out.read_text(encoding="utf-8") == "old"
 
 
-def test_a_failed_case_is_written_but_the_run_fails(tmp_path) -> None:
+def test_a_partial_run_goes_to_its_own_file(tmp_path) -> None:
     out = tmp_path / "followup.json"
+    out.write_text("good", encoding="utf-8")
     assert write_report(_report(21, 1), out) == 1
-    assert '"failed": 1' in out.read_text(encoding="utf-8")
+    assert out.read_text(encoding="utf-8") == "good"
+    partial = tmp_path / "followup.partial.json"
+    assert '"failed": 1' in partial.read_text(encoding="utf-8")
     assert write_report(_report(22, 0), out) == 0
+    assert '"failed": 0' in out.read_text(encoding="utf-8")
+
+
+class _SlowModel:
+    """A call that a timeout can't stop, like one in asyncio.to_thread."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.finished = False
+
+    async def agenerate(self, *args, **kwargs):
+        await asyncio.sleep(self.seconds)
+        self.finished = True
+        return SimpleNamespace(content="x")
+
+
+@pytest.mark.anyio
+async def test_a_timed_out_call_is_finished_before_the_next_case() -> None:
+    model = _SlowModel(0.3)
+    recorder = ReasonRecorder(model)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(recorder.agenerate([]), timeout=0.05)
+    assert recorder.outcome == "timeout"
+    assert not model.finished  # the timeout didn't stop it
+    took = await recorder.finish_abandoned()
+    assert model.finished
+    assert took is not None and took >= 0.25
+
+
+@pytest.mark.anyio
+async def test_nothing_to_finish_after_a_call_in_time() -> None:
+    recorder = ReasonRecorder(_SlowModel(0.0))
+    await asyncio.wait_for(recorder.agenerate([]), timeout=1)
+    assert await recorder.finish_abandoned() is None

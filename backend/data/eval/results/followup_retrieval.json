@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-26T21:21:25.812590+00:00",
+  "generated_at": "2026-12-26T22:17:17.107519+00:00",
   "model": "qwen2.5:7b",
   "rewrite_timeout_seconds": 20.0,
   "http_timeout_seconds": 120.0,
-  "warm_up_seconds": 20.8,
+  "warm_up_seconds": 52.4,
   "embedding_model": "snowflake-arctic-embed2",
   "chat_settings": {
     "top_k": 3,
@@ -167,6 +167,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 57.5,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -243,6 +244,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 21.9,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -319,6 +321,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 30.3,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -395,6 +398,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 22.5,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -471,6 +475,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 29.9,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -547,6 +552,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 41.1,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -623,6 +629,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 33.1,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -699,6 +706,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 63.9,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -775,6 +783,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 38.3,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -851,6 +860,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 34.8,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -927,6 +937,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 39.4,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1003,6 +1014,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 36.2,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1079,6 +1091,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 32.8,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1155,6 +1168,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 68.3,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1231,6 +1245,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 25.6,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1307,6 +1322,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 48.9,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1383,6 +1399,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 51.3,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1459,6 +1476,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 75.8,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1535,6 +1553,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 53.4,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1611,6 +1630,7 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
+      "abandoned_rewrite_seconds": 104.2,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1687,6 +1707,7 @@
       ],
       "rewrite_method": "standalone",
       "fallback_reason": null,
+      "abandoned_rewrite_seconds": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1763,6 +1784,7 @@
       ],
       "rewrite_method": "standalone",
       "fallback_reason": null,
+      "abandoned_rewrite_seconds": null,
       "detector_agrees": true,
       "queries": {
         "alone": {

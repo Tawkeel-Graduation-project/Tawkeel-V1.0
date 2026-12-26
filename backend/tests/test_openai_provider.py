@@ -680,6 +680,62 @@ def test_openai_sends_max_completion_tokens(net) -> None:
         assert "max_tokens" not in net.body(i)
 
 
+def test_json_schema_is_sent_non_strict(net) -> None:
+    schema = {"type": "json_schema", "json_schema": {"name": "a", "strict": True}}
+    params = LLMParameters(extra={"response_format": schema})
+    net.outcomes = [_completion("{}"), _completion("{}")]
+    _provider().generate([LLMMessage.user("س")], params)
+    assert net.body()["response_format"]["json_schema"] == {
+        "name": "a",
+        "strict": False,
+    }
+    assert schema["json_schema"]["strict"] is True  # the caller's copy is untouched
+    LocalLLMProvider().generate([LLMMessage.user("س")], params)
+    assert net.body(1)["response_format"]["json_schema"]["strict"] is True
+
+
+def test_reasoning_effort_replaces_temperature(net) -> None:
+    params = LLMParameters(temperature=0.0, top_p=0.9)
+    net.outcomes = [_completion("ok"), _sse("ok"), _completion("ok")]
+    reasoning = _provider(reasoning_effort="none")
+    reasoning.generate([LLMMessage.user("س")], params)
+    list(reasoning.stream([LLMMessage.user("س")], params))
+    _provider().generate([LLMMessage.user("س")], params)
+    for i in (0, 1):
+        assert net.body(i)["reasoning_effort"] == "none"
+        assert not {"temperature", "top_p"} & net.body(i).keys()
+    assert net.body(2)["temperature"] == 0.0
+    assert "reasoning_effort" not in net.body(2)
+
+
+def test_model_and_reasoning_are_settings() -> None:
+    defaults = {k: Settings.model_fields[k].default for k in Settings.model_fields}
+    assert defaults["openai_model"] == "gpt-6-luna"  # not a retired one
+    assert defaults["openai_reasoning_effort"] == "none"
+    provider = get_llm_provider(
+        _settings(llm_allow_unredacted=True, openai_reasoning_effort=" Low ")
+    )
+    assert (provider.model_name, provider.reasoning_effort) == ("gpt-test", "low")
+    off = _settings(llm_allow_unredacted=True, openai_reasoning_effort="")
+    assert get_llm_provider(off).reasoning_effort is None
+
+
+def test_app_refuses_openai_embeddings_without_a_key(monkeypatch) -> None:
+    monkeypatch.setattr(
+        app_main,
+        "settings",
+        _settings(
+            llm_provider="mock",
+            embedding_provider="openai",
+            openai_api_key=None,
+            llm_allow_unredacted=True,
+        ),
+    )
+    with pytest.raises(LLMConfigurationError, match="EMBEDDING_PROVIDER"):
+        with TestClient(app):
+            pass
+
+
 def test_local_still_sends_max_tokens(net) -> None:
     net.outcomes = [_completion("ok")]
     LocalLLMProvider().generate([LLMMessage.user("س")], LLMParameters(max_tokens=64))

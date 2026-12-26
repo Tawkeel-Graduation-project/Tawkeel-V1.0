@@ -17,6 +17,7 @@ from services.llm.redaction.outbound_filter import (
     build_default_outbound_filter,
 )
 from services.llm.usage import configure_meter, get_meter
+from services.rag.embedder import build_embedder, uses_openai_embeddings
 from services.security.verification_storage import require_verification_key
 
 from app.account.router import router as account_router
@@ -25,6 +26,7 @@ from app.admin.router import router as admin_router
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.client.router import router as client_router
+from app.core.client_ip import TrustedProxyMiddleware
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.versioning import (
@@ -61,11 +63,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     ):
         register_outbound_filter(None)
     if (
-        settings.llm_provider == "openai"
+        (settings.llm_provider == "openai" or uses_openai_embeddings(settings))
         and not settings.llm_allow_unredacted
         and isinstance(get_outbound_filter(), AuditingOutboundFilter)
     ):
         require_redaction_keys(settings)
+    if uses_openai_embeddings(settings):
+        build_embedder(settings)  # no key: fail now, not at the first question
     provider = get_llm_provider(settings)
     configure_meter(build_meter(settings))
     get_meter().require_configured(provider.name, provider.model_name)
@@ -111,6 +115,10 @@ async def security_headers_middleware(request: Request, call_next):
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
     return response
+
+
+# Added last, so it runs first: everything after it sees the real client.
+app.add_middleware(TrustedProxyMiddleware, hops=settings.trusted_proxy_hops)
 
 
 @app.exception_handler(BudgetExceededError)

@@ -3,7 +3,8 @@
 Reuses the OpenAI-compatible HTTP client of ``LocalLLMProvider``: same
 payloads, streaming parser, ``TokenUsage``, error mapping and retries. What it
 adds: an API key is required, error bodies are never quoted (they can echo
-part of the key), streamed responses ask for usage, and every call passes
+part of the key), streamed responses ask for usage, JSON schemas are sent
+non-strict, a reasoning effort replaces the temperature, and every call passes
 through the outbound filter (``services.llm.outbound``) so client text is
 redacted before it leaves.
 """
@@ -41,6 +42,7 @@ class OpenAIProvider(LocalLLMProvider):
         retry_backoff: float = 0.5,
         allow_unredacted: bool = False,
         total_deadline: float = 60.0,
+        reasoning_effort: str | None = None,
     ) -> None:
         if not api_key:
             raise LLMConfigurationError(
@@ -63,6 +65,7 @@ class OpenAIProvider(LocalLLMProvider):
             total_deadline=total_deadline,
         )
         self.allow_unredacted = allow_unredacted
+        self.reasoning_effort = reasoning_effort
 
     def __repr__(self) -> str:  # never show the key
         return f"OpenAIProvider(model={self._model_name!r}, api_base={self.api_base!r})"
@@ -76,6 +79,20 @@ class OpenAIProvider(LocalLLMProvider):
         # Newer OpenAI models reject max_tokens.
         if "max_tokens" in payload:
             payload["max_completion_tokens"] = payload.pop("max_tokens")
+        if self.reasoning_effort:
+            # Reasoning models can refuse any sampling value but the default.
+            payload["reasoning_effort"] = self.reasoning_effort
+            payload.pop("temperature", None)
+            payload.pop("top_p", None)
+        # Strict mode refuses schemas with optional fields, and ours have them.
+        # Without it the schema is a hint; services.llm.structured and the chat's
+        # stream parser validate every reply anyway. Copied: the caller owns it.
+        response_format = payload.get("response_format")
+        if response_format and response_format.get("type") == "json_schema":
+            payload["response_format"] = {
+                **response_format,
+                "json_schema": {**response_format["json_schema"], "strict": False},
+            }
         return payload
 
     def _build_request(self, payload: dict[str, Any], stream: bool = False):

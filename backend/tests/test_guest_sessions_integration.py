@@ -392,6 +392,7 @@ def test_guest_a_cannot_read_or_continue_guest_bs_conversation(client, db) -> No
 PUBLIC = {
     ("POST", "/auth/register"),
     ("POST", "/auth/login"),
+    ("POST", "/auth/refresh"),
     ("POST", "/auth/forgot-password"),
     ("POST", "/auth/resend-verification"),
     ("POST", "/auth/verify-email"),

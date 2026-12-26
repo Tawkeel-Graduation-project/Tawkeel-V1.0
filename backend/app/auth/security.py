@@ -72,6 +72,7 @@ def create_access_token(
     now: datetime | None = None,
     *,
     password_changed_at: datetime | None = None,
+    session_id: uuid.UUID | None = None,
 ) -> str:
     """Create a signed JWT access token.
 
@@ -82,6 +83,7 @@ def create_access_token(
         - jti: Unique token identifier (UUID4 string)
         - pwc: ``password_stamp(password_changed_at)``, only once the password
           has been changed
+        - sid: the refresh-token family (SCRUM-567), so logout can end it
     """
     settings = get_settings()
     current_time = now if now is not None else datetime.now(timezone.utc)
@@ -101,6 +103,8 @@ def create_access_token(
     stamp = password_stamp(password_changed_at)
     if stamp is not None:
         payload["pwc"] = stamp
+    if session_id is not None:
+        payload["sid"] = str(session_id)
 
     return jwt.encode(
         payload,

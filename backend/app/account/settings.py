@@ -21,8 +21,10 @@ from app.account.schemas import (
 from app.auth.dependencies import bearer_scheme, get_current_user
 from app.auth.email import normalize_email
 from app.auth.rate_limit import RateLimiter, get_login_rate_limiter
+from app.auth.refresh_tokens import start_family
 from app.auth.schemas import TokenResponse
-from app.auth.security import create_access_token, verify_password
+from app.auth.security import verify_password
+from app.auth.service import token_response
 from app.core.config import get_settings
 from app.db.models import User
 from app.db.session import get_db
@@ -85,7 +87,8 @@ def change_my_password(
     limiter: RateLimiter = Depends(get_login_rate_limiter),
 ) -> TokenResponse:
     """Change the password. Every existing token of the user stops working,
-    in every worker; the response carries a new token for this session."""
+    in every worker; the response carries a new access and refresh token for
+    this session."""
     response.headers["Cache-Control"] = "no-store"
     ip_key = f"ip:{request.client.host if request.client else 'unknown'}"
     # Same keys as login: wrong passwords here and at login count together.
@@ -114,12 +117,17 @@ def change_my_password(
             },
         )
 
+    settings = get_settings()
     set_password(db, current_user, payload.new_password)
+    issued = start_family(db, current_user, settings)
+    if issued is None:  # the account was deleted meanwhile
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    tokens = token_response(issued, settings)
     db.commit()
     _revoke(credentials)
-    return TokenResponse(
-        access_token=create_access_token(
-            str(current_user.id), password_changed_at=current_user.password_changed_at
-        ),
-        expires_in=get_settings().access_token_expire_minutes * 60,
-    )
+    return tokens

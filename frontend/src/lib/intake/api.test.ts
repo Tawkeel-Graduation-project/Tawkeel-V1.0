@@ -1,6 +1,6 @@
 /** SCRUM-615: the intake's reading of backend error bodies stays fixed. */
 import { describe, expect, it } from "vitest";
-import { serviceDetail } from "./api";
+import { fromMatches, serviceDetail } from "./api";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -49,5 +49,33 @@ describe("serviceDetail", () => {
     const res = json(503, { detail: { message_ar: "خطأ" } });
     await serviceDetail(res);
     expect(await res.json()).toEqual({ detail: { message_ar: "خطأ" } });
+  });
+});
+
+/** SCRUM-551: the verified badge follows the server's flag, never assumed. */
+describe("fromMatches verified flag", () => {
+  const lawyer = {
+    id: "l1",
+    full_name: "أ. سارة",
+    niches: ["labor"],
+    city: null,
+    fee_min: null,
+    fee_max: null,
+    years_experience: null,
+    bio: null,
+    rating: null,
+    within_budget: null,
+    nearest: false,
+    explanation: "",
+  };
+  const matches = (l: object) => ({ ranking_rule: "", notes: [], lawyers: [l as typeof lawyer] });
+
+  it("SCRUM-551: keeps verified=true from the server", () => {
+    expect(fromMatches(matches({ ...lawyer, verified: true })).lawyers[0].verified).toBe(true);
+  });
+
+  it("SCRUM-551: false or a missing flag shows no badge", () => {
+    expect(fromMatches(matches({ ...lawyer, verified: false })).lawyers[0].verified).toBe(false);
+    expect(fromMatches(matches(lawyer)).lawyers[0].verified).toBe(false);
   });
 });

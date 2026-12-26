@@ -34,6 +34,8 @@ from services.intake.niches import Niche
 from services.lawyers import profile as lawyer_profile
 from services.requests.states import RequestStatus
 
+from app.account.router import DeleteDataRequest
+from app.auth.schemas import MAX_PASSWORD_LENGTH, UserRegister
 from app.main import app
 
 FRONTEND_LIB = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib"
@@ -56,6 +58,8 @@ class Call:
     # "*" means "each value of a dict" (e.g. intake ``fields``).
     reads: tuple[str, ...] = ()
 
+
+_ACCOUNT_READS = ("id", "email", "full_name", "phone", "role", "created_at")
 
 _EVAL_RUN_READS = ("id", "kind", "label", "model", "ran_at", "cases", "score")
 
@@ -214,6 +218,44 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         201,
         sends=("type", "version"),
     ),
+    # --- account settings (lib/account/api.ts, SCRUM-566) --------------------
+    Call(
+        "account/api.ts",
+        "GET",
+        "/me/account",
+        200,
+        reads=_ACCOUNT_READS,
+    ),
+    Call(
+        "account/api.ts",
+        "PATCH",
+        "/me/account",
+        200,
+        sends=("full_name", "phone"),
+        reads=_ACCOUNT_READS,
+    ),
+    Call(
+        "account/api.ts",
+        "POST",
+        "/me/password",
+        200,
+        sends=("current_password", "new_password"),
+        reads=("access_token", "expires_in"),
+    ),
+    Call(
+        "account/api.ts",
+        "GET",
+        "/me/consents",
+        200,
+        reads=("id", "type", "version", "accepted_at", "request_id"),
+    ),
+    Call(
+        "account/api.ts",
+        "POST",
+        "/me/delete-data",
+        200,
+        sends=("password", "confirm"),
+    ),
     # --- legal assistant (lib/chat/api.ts) ----------------------------------
     Call(
         "chat/api.ts",
@@ -290,6 +332,7 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "fee_max",
             "years_experience",
             "bio",
+            "verified",
         ),
     ),
     # Ranked lawyers for an approved intake (SCRUM-611).
@@ -310,6 +353,7 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "lawyers.fee_max",
             "lawyers.years_experience",
             "lawyers.bio",
+            "lawyers.verified",
             "lawyers.availability",
             "lawyers.rating",
             "lawyers.within_budget",
@@ -736,6 +780,23 @@ def test_lawyer_profile_limits_match() -> None:
         "feeMax": lawyer_profile.FEE_MAX,
         "nichesMax": lawyer_profile.MAX_NICHES,
     }
+
+
+@needs_frontend
+def test_account_limits_match() -> None:
+    """SCRUM-566: the settings screen checks the same limits as the API."""
+    block = _ts_block(_frontend("account/api.ts"), "ACCOUNT_LIMITS")
+    frontend = {k: int(v) for k, v in re.findall(r"(\w+):\s*([\d_]+)", block)}
+    password = UserRegister.model_fields["password"].metadata
+    assert frontend == {
+        "nameMin": lawyer_profile.FULL_NAME_MIN,
+        "nameMax": lawyer_profile.FULL_NAME_MAX,
+        "passwordMin": next(m.min_length for m in password if hasattr(m, "min_length")),
+        "passwordMax": MAX_PASSWORD_LENGTH,
+    }
+    source = _frontend("account/api.ts")
+    confirm = DeleteDataRequest.model_fields["confirm"].annotation.__args__[0]
+    assert f'DELETE_CONFIRM = "{confirm}";' in source
 
 
 @needs_frontend

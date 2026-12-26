@@ -60,8 +60,9 @@ class LawyerSummaryResponse(BaseModel):
     fee_max: int | None
     years_experience: int | None
     bio: str | None
-    # The badge (SCRUM-550). Always true here: only verified lawyers are listed.
-    verified: bool = True
+    # SCRUM-551: drives the card's verified badge. Always true today (only
+    # verified lawyers are listed), but the screen reads it, never assumes it.
+    verified: bool
 
 
 class ClientLawyerResponse(LawyerSummaryResponse):

@@ -196,6 +196,27 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         200,
         reads=("id", "email", "full_name", "role"),
     ),
+    # --- email verification and password reset (lib/auth/account-email.ts,
+    # SCRUM-563). The screens show their own Arabic text, so no response
+    # field is read; a 400 carries detail.code "invalid_or_expired_token".
+    Call("auth/account-email.ts", "POST", "/auth/verify-email", 200, sends=("token",)),
+    Call(
+        "auth/account-email.ts",
+        "POST",
+        "/auth/resend-verification",
+        202,
+        sends=("email",),
+    ),
+    Call(
+        "auth/account-email.ts", "POST", "/auth/forgot-password", 202, sends=("email",)
+    ),
+    Call(
+        "auth/account-email.ts",
+        "POST",
+        "/auth/reset-password",
+        200,
+        sends=("token", "new_password"),
+    ),
     # --- legal texts and consents (lib/legal/api.ts, SCRUM-559) -------------
     Call(
         "legal/api.ts",

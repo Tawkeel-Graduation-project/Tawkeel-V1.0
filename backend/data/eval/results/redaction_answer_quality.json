@@ -20,6 +20,7 @@
           "answered": 15
         },
         "answered": 15,
+        "failed": 0,
         "right_article": 11,
         "graded": 15,
         "answers_with_placeholders": 0
@@ -29,6 +30,7 @@
           "answered": 15
         },
         "answered": 15,
+        "failed": 0,
         "right_article": 11,
         "graded": 15,
         "answers_with_placeholders": 0
@@ -38,6 +40,7 @@
           "answered": 15
         },
         "answered": 15,
+        "failed": 0,
         "right_article": 11,
         "graded": 15,
         "answers_with_placeholders": 0,
@@ -49,18 +52,21 @@
     "pairs": {
       "plain_a~plain_b": {
         "same_status": 15,
+        "compared": 15,
         "both_answered": 15,
         "same_articles": 14,
         "mean_jaccard": 0.967
       },
       "plain_a~redacted": {
         "same_status": 15,
+        "compared": 15,
         "both_answered": 15,
         "same_articles": 13,
         "mean_jaccard": 0.922
       },
       "plain_b~redacted": {
         "same_status": 15,
+        "compared": 15,
         "both_answered": 15,
         "same_articles": 12,
         "mean_jaccard": 0.889
@@ -70,7 +76,12 @@
       "questions": 15,
       "plain_a": 11,
       "plain_b": 11,
-      "redacted": 11
+      "redacted": 11,
+      "graded": {
+        "plain_a": 15,
+        "plain_b": 15,
+        "redacted": 15
+      }
     }
   },
   "questions": [

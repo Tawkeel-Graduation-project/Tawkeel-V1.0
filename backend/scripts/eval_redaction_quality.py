@@ -60,6 +60,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
@@ -186,12 +187,33 @@ def identifiers_sent(
     return sorted({s["type"] for s in spans if s["text"] and s["text"] in joined})
 
 
+def failed(status: str) -> bool:
+    """A provider or chain failure (timeout, 401, 429...), not an answer."""
+    return status.startswith("failed:")
+
+
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def require_local(api_base: str) -> None:
+    """The plain modes send unredacted text: only to a model on this machine."""
+    host = urlparse(api_base).hostname
+    if host not in LOCAL_HOSTS:
+        raise ValueError(
+            f"{api_base} is not on this machine: the plain modes send "
+            "unredacted text, so they only run against localhost."
+        )
+
+
 def compare(a: ModeResult, b: ModeResult) -> dict[str, Any]:
     both = a.status == "answered" and b.status == "answered"
     set_a, set_b = set(a.articles), set(b.articles)
     union = set_a | set_b
     return {
-        "same_status": a.status == b.status,
+        # Two failures are not an agreement: not compared (None).
+        "same_status": None
+        if failed(a.status) or failed(b.status)
+        else a.status == b.status,
         "both_answered": both,
         "same_articles": both and set_a == set_b,
         "jaccard": (len(set_a & set_b) / len(union)) if both and union else None,
@@ -210,6 +232,7 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         out["modes"][mode] = {
             "statuses": dict(sorted(statuses.items())),
             "answered": statuses.get("answered", 0),
+            "failed": sum(1 for r in results if failed(r["status"])),
             "right_article": sum(1 for r in graded if r["right_article"]),
             "graded": len(graded),
             "answers_with_placeholders": sum(
@@ -233,6 +256,13 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
             mode: sum(1 for r in changed if r["modes"][mode]["right_article"])
             for mode in MODES
         },
+        # Failed calls have right_article None: they are not graded.
+        "graded": {
+            mode: sum(
+                1 for r in changed if r["modes"][mode]["right_article"] is not None
+            )
+            for mode in MODES
+        },
     }
     for a, b in PAIRS:
         rows = [r["pairs"][f"{a}~{b}"] for r in records]
@@ -240,6 +270,7 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
         jac = [x["jaccard"] for x in both if x["jaccard"] is not None]
         out["pairs"][f"{a}~{b}"] = {
             "same_status": sum(1 for x in rows if x["same_status"]),
+            "compared": sum(1 for x in rows if x["same_status"] is not None),
             "both_answered": len(both),
             "same_articles": sum(1 for x in both if x["same_articles"]),
             "mean_jaccard": round(sum(jac) / len(jac), 3) if jac else None,
@@ -248,6 +279,24 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 async def run(args: argparse.Namespace) -> dict[str, Any]:
+    """Runs the three modes; the outbound filter and environment are restored."""
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+
+    set_env: list[str] = []
+    for name in ("REDACTION_HMAC_KEY", "REDACTION_ENCRYPTION_KEY"):
+        if not os.environ.get(name):
+            os.environ[name] = secrets.token_urlsafe(48)  # this run only
+            set_env.append(name)
+    previous_filter = get_outbound_filter()
+    try:
+        return await _run(args, previous_filter)
+    finally:
+        register_outbound_filter(previous_filter)
+        for name in set_env:
+            os.environ.pop(name, None)
+
+
+async def _run(args: argparse.Namespace, previous_filter: Any) -> dict[str, Any]:
     from services.llm.outbound import register_outbound_filter
     from services.llm.providers.openai import OpenAIProvider
     from services.llm.redaction.detector_rules import RuleBasedDetector
@@ -263,14 +312,12 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
 
     from app.core.config import get_settings
 
-    for name in ("REDACTION_HMAC_KEY", "REDACTION_ENCRYPTION_KEY"):
-        if not os.environ.get(name):
-            os.environ[name] = secrets.token_urlsafe(48)  # this run only
     settings = get_settings()
     rag = RagSettings.for_chat(settings)
     allow_clarification = not args.no_clarification
     min_score = rag.min_score if args.min_score is None else args.min_score
     api_base = args.api_base or settings.llm_api_base or DEFAULT_API_BASE
+    require_local(api_base)  # before any unredacted provider exists
     embedder = OllamaEmbedder(
         model=settings.embedding_model,
         api_base=settings.embedding_api_base
@@ -293,18 +340,18 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             allow_unredacted=allow_unredacted,
         )
 
-    plain = provider(allow_unredacted=True)
-    register_outbound_filter(spy)
-    redacted = provider(allow_unredacted=False)
-    providers = {"plain_a": plain, "plain_b": plain, "redacted": redacted}
-
     questions = load_questions(args.set, args.kinds)[args.offset :]
     questions = questions[: args.limit or None]
     url = settings.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
-    # pre_ping: a slow model call can outlast an idle connection.
-    engine = create_engine(url, pool_pre_ping=True)
     records: list[dict[str, Any]] = []
+    engine = None
     try:
+        plain = provider(allow_unredacted=True)
+        register_outbound_filter(spy)
+        redacted = provider(allow_unredacted=False)
+        providers = {"plain_a": plain, "plain_b": plain, "redacted": redacted}
+        # pre_ping: a slow model call can outlast an idle connection.
+        engine = create_engine(url, pool_pre_ping=True)
         with Session(engine) as session:
             retriever = PgVectorRetriever(session)
             for number, row in enumerate(questions, start=1):
@@ -340,7 +387,10 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                         text=text,
                         placeholders_left=count_placeholders(text),
                     )
-                    result.right_article = right_article(result.articles, row)
+                    # A failed call is not a wrong answer: not graded.
+                    result.right_article = (
+                        right_article(result.articles, row) if outcome.ok else None
+                    )
                     if mode == "redacted":
                         result.prompt_changed = spy.changed
                         result.identifiers_sent = identifiers_sent(
@@ -366,8 +416,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     }
                 )
     finally:
-        register_outbound_filter(None)
-        engine.dispose()
+        register_outbound_filter(previous_filter)
+        if engine is not None:
+            engine.dispose()
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "model": args.model,

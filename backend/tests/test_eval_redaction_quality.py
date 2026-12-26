@@ -4,11 +4,14 @@ The model run itself needs Ollama and a database; these tests check the set
 and the parts that turn answers into numbers.
 """
 
+import argparse
 from types import SimpleNamespace
 
+import pytest
 from services.llm.models import LLMMessage, MessageRole
 from services.llm.redaction.detector_rules import RuleBasedDetector
 
+import scripts.eval_redaction_quality as script
 from scripts.eval_redaction_quality import (
     DEFAULT_SET,
     MODES,
@@ -20,6 +23,7 @@ from scripts.eval_redaction_quality import (
     identifiers_sent,
     law_text_hidden,
     load_questions,
+    require_local,
     right_article,
     summarize,
 )
@@ -198,11 +202,81 @@ def test_summary_counts_per_mode_and_pair() -> None:
         "plain_a": 2,
         "plain_b": 2,
         "redacted": 1,
+        "graded": {"plain_a": 2, "plain_b": 2, "redacted": 2},
     }
     assert summary["pairs"]["plain_a~plain_b"] == {
         "same_status": 3,
+        "compared": 3,
         "both_answered": 3,
         "same_articles": 2,
         "mean_jaccard": round((1 + 0.5 + 1) / 3, 3),
     }
     assert summary["pairs"]["plain_a~redacted"]["same_status"] == 2
+
+
+# --- review (#581, Mostafa) ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "base", ["http://localhost:11434", "http://127.0.0.1:11434/v1", "http://[::1]:1"]
+)
+def test_plain_modes_run_against_this_machine(base: str) -> None:
+    require_local(base)
+
+
+@pytest.mark.parametrize(
+    "base", ["https://api.openai.com/v1", "http://10.0.0.5:11434", "http://evil.test"]
+)
+def test_plain_modes_refuse_a_remote_model(base: str) -> None:
+    with pytest.raises(ValueError, match="not on this machine"):
+        require_local(base)
+
+
+def test_two_failures_are_not_an_agreement() -> None:
+    timeout = ModeResult(status="failed:timeout")
+    assert compare(timeout, ModeResult(status="failed:timeout"))["same_status"] is None
+    assert compare(answered("165"), timeout)["same_status"] is None
+
+
+def test_failed_calls_are_counted_and_not_graded() -> None:
+    def record(a: ModeResult, b: ModeResult, r: ModeResult) -> dict:
+        modes = dict(zip(MODES, (a, b, r), strict=True))
+        return {
+            "modes": {m: vars(x) for m, x in modes.items()},
+            "pairs": {f"{x}~{y}": compare(modes[x], modes[y]) for x, y in PAIRS},
+        }
+
+    failed = ModeResult(status="failed:rate_limited", prompt_changed=True)
+    summary = summarize(
+        [record(graded(answered("165"), True), graded(answered("165"), True), failed)]
+    )
+    redacted = summary["modes"]["redacted"]
+    assert (redacted["failed"], redacted["graded"], redacted["right_article"]) == (
+        1,
+        0,
+        0,
+    )
+    assert summary["prompt_changed_only"]["graded"]["redacted"] == 0
+    pair = summary["pairs"]["plain_a~redacted"]
+    assert (pair["same_status"], pair["compared"]) == (0, 0)
+
+
+@pytest.mark.anyio
+async def test_a_remote_model_fails_before_any_change_and_restores_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from services.llm import outbound
+
+    before = object()
+    monkeypatch.setattr(outbound, "_filter", before)
+    monkeypatch.delenv("REDACTION_HMAC_KEY", raising=False)
+    monkeypatch.delenv("REDACTION_ENCRYPTION_KEY", raising=False)
+    args = argparse.Namespace(
+        api_base="https://api.openai.com/v1",
+        no_clarification=False,
+        min_score=None,
+    )
+    with pytest.raises(ValueError, match="not on this machine"):
+        await script.run(args)
+    assert outbound.get_outbound_filter() is before
+    assert "REDACTION_HMAC_KEY" not in script.os.environ

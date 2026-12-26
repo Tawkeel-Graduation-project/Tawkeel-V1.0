@@ -1,0 +1,60 @@
+# Evaluations on the OpenAI model (SCRUM-486)
+
+SCRUM-486 asks to repeat the retrieval (Hit@5), citation-correctness and prompt evaluations on the OpenAI model, and compare them with qwen2.5.
+
+**Status: ready to run, not run yet.** There is no OpenAI API key on the machine that ran this. Everything below runs as soon as `OPENAI_API_KEY` is set.
+
+## What changes with the model, and what doesn't
+
+- **Hit@5 does not change.** Retrieval uses the embedding model (`snowflake-arctic-embed2`), not the answer model. The same question finds the same articles whichever model answers. Hit@5 would only change if OpenAI also rewrote the question, as the follow-up rewrite (SCRUM-573) does; that path isn't on by default. So there is nothing to re-run for Hit@5. The current numbers are in `docs/retrieval-baseline-report.md` and `docs/more-laws.md`.
+- **Citations and answers do change.** `scripts/rag_prompt_eval.py` measures them: 28 fixed cases (20 to answer, 5 with the right article removed, 3 that need a question back). It reports the status accuracy, whether the gold article was cited, citation precision and unsupported claims. The sources are fixed, so only the model and the prompt differ.
+
+## How to run
+
+`rag_prompt_eval.py run` now takes `--provider openai`. The call goes through `OpenAIProvider`, as in the app: the default outbound redaction filter is registered, and each case has its own redaction scope. The cases are invented labour questions with public law text. Before the run, it prints the estimated input tokens (about 30,000 for the 28 cases, one attempt each).
+
+```
+cd backend
+# OPENAI_API_KEY in the environment (never in a file in the repo); model as the app uses it
+uv run python scripts/rag_prompt_eval.py run --label openai --provider openai --model <OPENAI_MODEL>
+uv run python scripts/rag_prompt_eval.py compare qwen2.5-7b-2026-12 openai
+```
+
+The run also records the tokens used (`Tokens in / out`). The redaction filter needs `REDACTION_ENCRYPTION_KEY` and `REDACTION_HMAC_KEY`, as for the app with `LLM_PROVIDER=openai`.
+
+Tested end to end with `--provider openai --api-base http://localhost:11434` (Ollama's OpenAI-compatible API stands in for OpenAI): the request, the outbound filter, the scope and the token counts all work. Only the address, the model and the key change for the real run.
+
+## qwen2.5 baseline on today's code
+
+The November report (`docs/prompt-eval-report.md`) used the prompt of that time. To compare like with like, qwen2.5:7b was run again on the same 28 cases with today's prompt and chain (label `qwen2.5-7b-2026-12`).
+
+Run on 2026-12-26 on a free Google Colab T4 GPU (Ollama, same model and settings as the app; the laptop CPU took 8+ minutes per answer). `baseline` is the November run of the kept prompt.
+
+| Metric | baseline | qwen2.5-7b-2026-12 |
+|---|---|---|
+| First-try parseable JSON | 28/28 (100%) | 28/28 (100%) |
+| First-try valid (schema + sources) | 25/28 (89%) | 25/28 (89%) |
+| Final status accuracy | 22/28 (79%) | 22/28 (79%) |
+|   expected answered | 20/20 (100%) | 20/20 (100%) |
+|   expected needs_clarification | 0/3 (0%) | 0/3 (0%) |
+|   expected no_source | 2/5 (40%) | 2/5 (40%) |
+| Gold article cited (positives) | 20/20 (100%) | 20/20 (100%) |
+| Citation precision (gold / all cited) | 20/29 (69%) | 20/29 (69%) |
+| Citation precision, positives only | 20/20 (100%) | 20/20 (100%) |
+| Unsupported claims | 0 | 0 |
+| Fallbacks (no answer) | 0 | 0 |
+| Repairs (>1 attempt) | 2 | 3 |
+| Outputs with colloquial terms | 0/28 (0%) | 0/28 (0%) |
+| Latency p50 | 31.6 s | 3.0 s |
+| Latency p95 | 58.8 s | 7.3 s |
+| Tokens in / out | 0 / 0 | 44,445 / 3,209 |
+
+- **Same quality as in November:** every case gets the same status, and the same articles are cited. Today's code didn't change what qwen answers.
+- **Still weak in the same places:** it never asks a question back (0/3 `needs_clarification`) and says "no source" in only 2 of the 5 cases where the right article was removed. On neg-02 it answers from a nearby article (58 instead of 60). These are what OpenAI should be checked on.
+- **Tokens:** qwen used 44,445 input tokens (31 calls, with 3 repairs). The script's estimate for an OpenAI run is about 30,000 for one call per case; qwen's tokenizer splits Arabic into more pieces, so OpenAI's real count will differ. The run records it.
+- The GPU latency (3 s) is not the app's: the demo machine runs on CPU.
+
+## Not done
+
+- The OpenAI run itself: it needs a key (the team's OpenAI account) and a model name.
+- The cost cap (`LLM_PRICES`, monthly budget) applies to the app, not to this script. The run prints its token use, so the cost can be checked afterwards.

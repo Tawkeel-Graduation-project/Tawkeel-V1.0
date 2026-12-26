@@ -24,7 +24,7 @@ Each line has:
 
 Each gold article was picked by reading its text in `backend/data/laws/labor-14-2025.jsonl` and checking that it answers the follow-up. For example, article 90 says the probation period can't be set more than once with one employer. **No lawyer has checked them** (`lawyer_verified: false`).
 
-## How to measure (once SCRUM-573 is merged and Law 14/2025 is loaded)
+## How to measure
 
 For each case, retrieve the top 3 and top 5 articles for:
 
@@ -34,7 +34,36 @@ For each case, retrieve the top 3 and top 5 articles for:
 
 Report how often a gold article is found for each, overall and by category. The rewrite is working if 2 beats 1 clearly and isn't worse than 3, and the two `standalone` cases come back unchanged.
 
-Not done yet: SCRUM-573 is not merged into `main`, and the chat still searches Law 12/2003.
+Run it with `backend/scripts/eval_followup.py` (local database with Law 14/2025 loaded, Ollama running).
+
+## Results (2026-12-26)
+
+Measured on Noura's SCRUM-573 branch (`feat/scrum-573-followup-rewrite`, commit `9ffbefc`), because that code is not in `main` yet. Rewrite model: `qwen2.5:7b` on Ollama (CPU, timeout 600 s). Embeddings: `snowflake-arctic-embed2`. Top 5 from Law 14/2025 only. Full output: `backend/data/eval/results/followup_retrieval.json`.
+
+| Query searched | Gold in top 3 | Gold in top 5 |
+|---|---|---|
+| Follow-up alone (chat before 573) | 8/22 | 9/22 |
+| `rewrite_followup` | 21/22 | 21/22 |
+| Joined fallback | 20/22 | 21/22 |
+
+By category (gold in top 5, alone → rewrite):
+
+| Category | Cases | Alone | Rewrite | Joined |
+|---|---|---|---|---|
+| ellipsis | 12 | 2 | 11 | 12 |
+| condition | 6 | 4 | 6 | 5 |
+| chained | 1 | 0 | 1 | 1 |
+| topic_shift | 1 | 1 | 1 | 1 |
+| standalone | 2 | 2 | 2 | 2 |
+
+What this shows:
+
+- The rewrite works: 9/22 → 21/22 in the top 5. It passes both checks above: clearly better than the follow-up alone, and not worse than the joined fallback.
+- The follow-up detector agreed with the label in 22/22 cases, and both `standalone` questions came back unchanged.
+- The model's rewrite was used in 11 cases; in 9 the code fell back to the joined query (the model's output was not accepted), and 2 were standalone. The fallback is doing a lot of the work, so the result depends on it.
+- The one miss is FU-07 (model rewrite): the joined query found it at rank 1. FU-11 is the reverse: the model rewrite found article 121 at rank 1 and the joined query missed it.
+
+Limits of this run: one run, one model, 22 cases. The rewrite was slow on this CPU; a GPU or hosted model would change speed, not these hit counts, unless it changes which rewrites are accepted.
 
 ## Limits
 

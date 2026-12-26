@@ -1,0 +1,246 @@
+"""Follow-up retrieval with and without the rewrite (SCRUM-574).
+
+Runs the 22 chats of ``backend/data/eval/followup_test_set.jsonl`` against the
+chat's embedder and ``legal_chunks``. For each follow-up, three queries are
+searched, as ``docs/followup-test-set.md`` describes:
+
+1. ``alone``: the follow-up as the client wrote it (the chat before SCRUM-573);
+2. ``rewrite``: the query ``rewrite_followup`` produces (SCRUM-573);
+3. ``joined``: the earlier question joined with the follow-up (its fallback).
+
+Reported overall and by category: how often a gold article is in the top 3
+(what the chat reads, ``RAG_CHAT_TOP_K=3``) and in the top 5. Also whether
+``looks_like_followup`` agrees with ``expected_followup``, and how each
+rewrite was made (model, or the joined fallback after a timeout).
+
+Only Law 14/2025 chunks are scored: 50 chunks are fetched and the first 5 of
+that law kept, so another law in the database does not change the result.
+The run stops if Law 14/2025 is not loaded.
+
+Needs SCRUM-573 (``services/rag/followup.py``); the scoring below does not.
+
+Usage (from backend/, with .env loaded, Law 14/2025 loaded and Ollama running):
+    uv run python scripts/eval_followup.py --model qwen2.5:7b
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = BACKEND_DIR.parent
+for _path in (REPO_ROOT, BACKEND_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+DEFAULT_SET = BACKEND_DIR / "data" / "eval" / "followup_test_set.jsonl"
+DEFAULT_OUTPUT = BACKEND_DIR / "data" / "eval" / "results" / "followup_retrieval.json"
+LAW = "قانون العمل رقم 14 لسنة 2025"
+ISSUING_SUFFIX = " (مواد الإصدار)"
+QUERIES = ("alone", "rewrite", "joined")
+TOP_K = 5
+FETCH = 50
+CHAT_TOP_K = 3
+
+
+def load_cases(path: Path) -> list[dict[str, Any]]:
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def gold_keys(case: dict[str, Any]) -> set[tuple[str, str]]:
+    """(source_name, article) pairs that answer the follow-up."""
+    keys = set()
+    for gold in case["gold"]:
+        source = LAW + ISSUING_SUFFIX if gold["part"] == "promulgation" else LAW
+        keys.add((source, str(gold["article"])))
+    return keys
+
+
+def law_articles(chunks: Iterable[Any], top_k: int = TOP_K) -> list[tuple[str, str]]:
+    """The first ``top_k`` Law 14/2025 chunks as (source_name, article)."""
+    kept = []
+    for item in chunks:
+        chunk = item[0] if isinstance(item, tuple) else item
+        if chunk.source_name in (LAW, LAW + ISSUING_SUFFIX):
+            kept.append((chunk.source_name, str(chunk.article_number)))
+        if len(kept) == top_k:
+            break
+    return kept
+
+
+def rank_of_gold(
+    found: Sequence[tuple[str, str]], gold: set[tuple[str, str]]
+) -> int | None:
+    """1-based rank of the first gold article, or None."""
+    for rank, key in enumerate(found, start=1):
+        if key in gold:
+            return rank
+    return None
+
+
+def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
+    def rates(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {"cases": len(rows)}
+        for query in QUERIES:
+            ranks = [r["queries"][query]["rank"] for r in rows]
+            out[query] = {
+                f"hit_at_{CHAT_TOP_K}": sum(1 for x in ranks if x and x <= CHAT_TOP_K),
+                f"hit_at_{TOP_K}": sum(1 for x in ranks if x),
+            }
+        return out
+
+    categories = sorted({r["category"] for r in records})
+    methods: dict[str, int] = {}
+    for r in records:
+        methods[r["rewrite_method"]] = methods.get(r["rewrite_method"], 0) + 1
+    standalone = [r for r in records if r["category"] == "standalone"]
+    return {
+        "overall": rates(records),
+        "by_category": {
+            c: rates([r for r in records if r["category"] == c]) for c in categories
+        },
+        "detector_agrees": sum(1 for r in records if r["detector_agrees"]),
+        "rewrite_methods": dict(sorted(methods.items())),
+        "standalone_unchanged": sum(
+            1 for r in standalone if r["queries"]["rewrite"]["query"] == r["followup"]
+        ),
+        "standalone_cases": len(standalone),
+    }
+
+
+async def run(args: argparse.Namespace) -> dict[str, Any]:
+    from services.llm.providers.local import LocalLLMProvider
+    from services.rag.chain import MAX_QUESTION_CHARS
+    from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+    from services.rag.followup import (
+        Turn,
+        joined_query,
+        looks_like_followup,
+        rewrite_followup,
+    )
+    from services.rag.retrieval import PgVectorRetriever
+    from sqlalchemy import create_engine, func, select
+    from sqlalchemy.orm import Session
+
+    from app.core.config import get_settings
+    from app.db.models import LegalChunk
+
+    settings = get_settings()
+    base = settings.embedding_api_base or settings.llm_api_base or DEFAULT_API_BASE
+    embedder = OllamaEmbedder(
+        model=settings.embedding_model,
+        api_base=base,
+        timeout=settings.llm_timeout_seconds,
+    )
+    provider = LocalLLMProvider(
+        model_name=args.model,
+        api_base=args.api_base or settings.llm_api_base or DEFAULT_API_BASE,
+        timeout=args.timeout,
+    )
+    url = settings.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    engine = create_engine(url, pool_pre_ping=True)
+    records = []
+    try:
+        with Session(engine) as session:
+            body = session.scalar(
+                select(func.count(LegalChunk.id)).where(
+                    LegalChunk.source_name == LAW, LegalChunk.embedding.is_not(None)
+                )
+            )
+            if not body:
+                raise RuntimeError(f"No embedded chunks for {LAW}: load it first.")
+            retriever = PgVectorRetriever(session)
+            for case in load_cases(args.set):
+                history = [Turn(t["sender"], t["content"]) for t in case["turns"]]
+                followup = case["followup"]
+                result = await rewrite_followup(
+                    followup,
+                    history,
+                    provider=provider,
+                    timeout_seconds=args.timeout,
+                    max_chars=MAX_QUESTION_CHARS,
+                )
+                texts = {
+                    "alone": followup,
+                    "rewrite": result.query,
+                    "joined": joined_query(followup, history, MAX_QUESTION_CHARS),
+                }
+                gold = gold_keys(case)
+                queries = {}
+                for name, text in texts.items():
+                    session.rollback()
+                    vector = await embedder.embed_query(text)
+                    found = law_articles(await retriever.retrieve(vector, limit=FETCH))
+                    queries[name] = {
+                        "query": text,
+                        "found": [a for _, a in found],
+                        "rank": rank_of_gold(found, gold),
+                    }
+                detected = looks_like_followup(followup)
+                records.append(
+                    {
+                        "id": case["id"],
+                        "category": case["category"],
+                        "followup": followup,
+                        "gold": sorted(a for _, a in gold),
+                        "rewrite_method": str(result.method),
+                        "detector_agrees": detected == case["expected_followup"],
+                        "queries": queries,
+                    }
+                )
+                ranks = " ".join(f"{q}={queries[q]['rank']}" for q in QUERIES)
+                print(
+                    f"{case['id']} {case['category']}: {ranks} ({result.method})",
+                    flush=True,
+                )
+    finally:
+        engine.dispose()
+    return {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "model": args.model,
+        "rewrite_timeout_seconds": args.timeout,
+        "embedding_model": settings.embedding_model,
+        "summary": summarize(records),
+        "cases": records,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--set", type=Path, default=DEFAULT_SET)
+    parser.add_argument("--model", default="qwen2.5:7b")
+    parser.add_argument("--api-base", default=None)
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="rewrite timeout; the chat's is 20 s (RAG_FOLLOWUP_TIMEOUT_SECONDS)",
+    )
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    args = parser.parse_args(argv)
+    try:
+        report = asyncio.run(run(args))
+    except Exception as exc:  # setup errors: one line, no traceback
+        print(f"Run failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

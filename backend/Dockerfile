@@ -61,8 +61,9 @@ USER app
 EXPOSE 8000
 
 # Migrate first (SCRUM-599). If that fails the app does not start, so the host
-# keeps the previous version running. MIGRATE_ON_START=false skips it, e.g. to
-# run an older image on a newer database.
+# keeps the previous version running. An older image on a newer database (a
+# rollback) logs a warning and starts. MIGRATE_ON_START=false skips the step.
+# The app itself never sees MIGRATION_DATABASE_URL, which can change the schema.
 # uvicorn's own X-Forwarded-For handling stays off: TRUSTED_PROXY_HOPS decides
 # which entry is believed (app.core.client_ip, docs/configuration.md).
-CMD ["sh", "-c", "if [ \"$MIGRATE_ON_START\" != false ]; then alembic upgrade head || exit 1; fi; exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers"]
+CMD ["sh", "-c", "if [ \"$MIGRATE_ON_START\" != false ]; then alembic -x allow_unknown_revision=true upgrade head || exit 1; fi; unset MIGRATION_DATABASE_URL; exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers"]

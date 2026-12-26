@@ -1,8 +1,10 @@
 """Migrations can run from several starting containers at once (SCRUM-599)."""
 
 import os
+import shutil
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -40,23 +42,126 @@ def empty_database():
         admin.dispose()
 
 
-def test_migrations_started_together_all_succeed(empty_database) -> None:
-    plain_url = empty_database.set(drivername="postgresql")
+def _plain(url) -> str:
+    return url.set(drivername="postgresql").render_as_string(hide_password=False)
+
+
+def _start(url, *arguments: str, **extra_env: str) -> subprocess.Popen:
     env = os.environ | {
-        "DATABASE_URL": plain_url.render_as_string(hide_password=False),
+        "DATABASE_URL": _plain(url),
+        "MIGRATION_DATABASE_URL": "",
         "PYTHONPATH": str(BACKEND_DIR.parent),
     }
-    runs = [
-        subprocess.Popen(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=BACKEND_DIR,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
+    return subprocess.Popen(
+        [sys.executable, "-m", "alembic", *arguments],
+        cwd=BACKEND_DIR,
+        env=env | extra_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+def _finish(run: subprocess.Popen) -> tuple[int, str]:
+    output = run.communicate(timeout=120)[0]
+    return run.returncode, output
+
+
+# As in the Dockerfile's CMD.
+CONTAINER_UPGRADE = ("-x", "allow_unknown_revision=true", "upgrade", "head")
+
+
+def test_the_container_command_is_the_one_tested_here() -> None:
+    dockerfile = (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert " ".join(("alembic", *CONTAINER_UPGRADE)) in dockerfile
+
+
+def test_waiting_for_another_container_has_its_own_timeout(
+    empty_database, tmp_path
+) -> None:
+    """The table timeout must not apply while another container migrates."""
+    # The same env.py, with a table timeout far shorter than the wait below.
+    shutil.copytree(BACKEND_DIR / "alembic", tmp_path / "alembic")
+    env_py = tmp_path / "alembic" / "env.py"
+    source = env_py.read_text(encoding="utf-8")
+    assert 'TABLE_LOCK_TIMEOUT = "60s"' in source
+    env_py.write_text(
+        source.replace('TABLE_LOCK_TIMEOUT = "60s"', 'TABLE_LOCK_TIMEOUT = "200ms"'),
+        encoding="utf-8",
+    )
+    ini = (BACKEND_DIR / "alembic.ini").read_text(encoding="utf-8")
+    (tmp_path / "alembic.ini").write_text(
+        ini.replace("%(here)s/alembic", (tmp_path / "alembic").as_posix()),
+        encoding="utf-8",
+    )
+    engine = create_engine(empty_database)
+    waiting = text(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+        " AND database = (SELECT oid FROM pg_database"
+        " WHERE datname = current_database())"
+    )
+    with engine.connect() as other:
+        other.execute(text("SELECT pg_advisory_xact_lock(599599)"))
+        run = _start(
+            empty_database, "-c", str(tmp_path / "alembic.ini"), *CONTAINER_UPGRADE
         )
-        for _ in range(3)
-    ]
+        deadline = time.monotonic() + 60
+        while not other.scalar(waiting):
+            assert run.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+        time.sleep(1)
+        assert run.poll() is None, run.communicate()[0]  # still waiting
+        other.rollback()
+    code, output = _finish(run)
+    assert code == 0, output
+
+    # Once it has the lock, a busy table stops it instead.
+    with engine.connect() as other:
+        other.execute(text("UPDATE alembic_version SET version_num = version_num"))
+        previous = _start(
+            empty_database, "-c", str(tmp_path / "alembic.ini"), "downgrade", "-1"
+        )
+        code, output = _finish(previous)
+        other.rollback()
+    assert code != 0 and "LockNotAvailable" in output
+    engine.dispose()
+
+
+def test_an_older_image_starts_on_a_newer_database(empty_database) -> None:
+    code, output = _finish(_start(empty_database, *CONTAINER_UPGRADE))
+    assert code == 0, output
+    engine = create_engine(empty_database)
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE alembic_version SET version_num = 'newer'"))
+
+    code, output = _finish(_start(empty_database, *CONTAINER_UPGRADE))
+    assert code == 0, output
+    assert "WARN" in output and "at revision newer" in output
+    assert "Running upgrade" not in output
+    with engine.connect() as connection:
+        version = connection.scalar(text("SELECT version_num FROM alembic_version"))
+    engine.dispose()
+    assert version == "newer"
+
+    # Only the container asks for that: a developer still gets the error.
+    code, output = _finish(_start(empty_database, "upgrade", "head"))
+    assert code != 0 and "newer" in output
+
+
+def test_migration_database_url_is_used_when_set(empty_database) -> None:
+    unreachable = empty_database.set(database="no_such_database")
+    # A "%" in the URL must survive the ini file: %6D is "m".
+    encoded = _plain(empty_database).replace("/migrate_", "/%6Digrate_")
+    assert encoded != _plain(empty_database)
+    run = _start(unreachable, "current", MIGRATION_DATABASE_URL=encoded)
+    code, output = _finish(run)
+    assert code == 0, output
+    code, output = _finish(_start(unreachable, "current"))
+    assert code != 0 and "no_such_database" in output
+
+
+def test_migrations_started_together_all_succeed(empty_database) -> None:
+    runs = [_start(empty_database, *CONTAINER_UPGRADE) for _ in range(3)]
     outputs = [run.communicate(timeout=120)[0] for run in runs]
     assert [run.returncode for run in runs] == [0, 0, 0], "\n".join(outputs)
     # One run did the work; the others waited and found nothing to do.

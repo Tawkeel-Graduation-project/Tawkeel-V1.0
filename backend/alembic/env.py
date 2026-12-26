@@ -1,3 +1,4 @@
+import logging
 import os
 from logging.config import fileConfig
 
@@ -10,8 +11,12 @@ from app.db.base import Base
 # access to the values within the .ini file in use.
 config = context.config
 
-url = os.environ["DATABASE_URL"].replace("postgresql://", "postgresql+psycopg://", 1)
-config.set_main_option("sqlalchemy.url", url)
+# Migrations need the owner of the tables. MIGRATION_DATABASE_URL (optional)
+# connects as that user, so the app's own user can have fewer rights.
+url = os.environ.get("MIGRATION_DATABASE_URL") or os.environ["DATABASE_URL"]
+url = url.replace("postgresql://", "postgresql+psycopg://", 1)
+# "%" is special in an ini value, and common in a URL-encoded password.
+config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
@@ -23,6 +28,14 @@ target_metadata = Base.metadata
 # Containers migrate as they start (SCRUM-599), so two can try at once. The
 # second waits here, then finds nothing left to do. Any fixed number works.
 MIGRATION_LOCK_ID = 599_599
+# Longer than any migration should take, so a waiting container does not give up
+# while another one works, but not for ever if that one hangs.
+MIGRATION_LOCK_TIMEOUT = "10min"
+# For the migrations' own locks: fail rather than hang, and block the running
+# app, when a table it is using stays locked.
+TABLE_LOCK_TIMEOUT = "60s"
+
+logger = logging.getLogger("alembic.env")
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
@@ -54,6 +67,24 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def database_is_newer() -> bool:
+    """The database is at a revision this code does not have: a rollback to an
+    older image. Containers start anyway (``-x allow_unknown_revision=true``, see
+    the Dockerfile); anywhere else Alembic stops with its usual error."""
+    options = context.get_x_argument(as_dictionary=True)
+    if options.get("allow_unknown_revision") != "true":
+        return False
+    known = {script.revision for script in context.script.walk_revisions()}
+    unknown = set(context.get_context().get_current_heads()) - known
+    if unknown:
+        logger.warning(
+            "The database is at revision %s, which this version does not know "
+            "(a rollback?). No migrations were applied.",
+            ", ".join(sorted(unknown)),
+        )
+    return bool(unknown)
+
+
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
@@ -71,13 +102,17 @@ def run_migrations_online() -> None:
         context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
-            # Fail rather than hang when another migration, or a table the
-            # running app is using, stays locked. Both end with the transaction.
-            connection.execute(text("SET LOCAL lock_timeout = '60s'"))
+            # lock_timeout also applies to advisory locks, so the short one for
+            # tables is set after our turn has come. All end with the transaction.
+            connection.execute(
+                text(f"SET LOCAL lock_timeout = '{MIGRATION_LOCK_TIMEOUT}'")
+            )
             connection.execute(
                 text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID}
             )
-            context.run_migrations()
+            connection.execute(text(f"SET LOCAL lock_timeout = '{TABLE_LOCK_TIMEOUT}'"))
+            if not database_is_newer():  # read under the lock
+                context.run_migrations()
 
 
 if context.is_offline_mode():

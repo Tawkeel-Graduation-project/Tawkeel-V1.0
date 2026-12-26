@@ -70,7 +70,7 @@ curl -f http://localhost:8000/health
 docker compose down
 ```
 
-The container applies pending migrations before the app starts, on every host that runs the image. Containers starting together take turns, and if a migration fails the app does not start. Set `MIGRATE_ON_START=false` to skip this, for example to go back to an older image whose code does not know the database's newest migration. A host that overrides the image's start command must run `alembic upgrade head` itself.
+The container applies pending migrations before the app starts, on every host that runs the image. Containers starting together take turns: one waits up to 10 minutes for another to finish. If a migration fails, or a table stays locked for 60 seconds, the app does not start. After a rollback to an older image, whose code does not know the database's newest migration, the container logs a warning and starts without migrating; whether the old code works with the newer tables depends on that migration. Set `MIGRATE_ON_START=false` to skip the step altogether. A host that overrides the image's start command must run `alembic -x allow_unknown_revision=true upgrade head` itself.
 
 Compose stores PostgreSQL data in the named `postgres_data` volume. `docker compose down` preserves it; `docker compose down --volumes` deletes it.
 
@@ -87,6 +87,20 @@ uv run python -m scripts.seed
 ```
 
 The seed script is idempotent for existing users and should only be used with a development database. As in the setup steps above, load `.env` into the shell before running either command; Alembic and the seed script read `DATABASE_URL` from the shell environment only.
+
+### Database user for migrations
+
+Migrations create and change tables, so they need a user that **owns** them. By default that is the `DATABASE_URL` user: with nothing else set, the app's user must be the owner (in Compose it is).
+
+To give the app fewer rights, set `MIGRATION_DATABASE_URL` to the owner's URL and `DATABASE_URL` to a restricted user. Only Alembic reads it, and it wins over `DATABASE_URL` whenever it is set, also in your shell. The restricted user needs access to what the migrations create, so run this once as the owner, before the first migration (for tables that already exist, also `GRANT … ON ALL TABLES` and `ON ALL SEQUENCES`):
+
+```sql
+GRANT USAGE ON SCHEMA public TO tawkeel_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO tawkeel_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO tawkeel_app;
+```
 
 ## Local AI: legal assistant and intake agent
 

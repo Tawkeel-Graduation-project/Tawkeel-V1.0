@@ -28,6 +28,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:?Set LOG_LEVEL in .env}
       DATABASE_URL: postgresql://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
       MIGRATE_ON_START: ${MIGRATE_ON_START:-true}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
       VERIFICATION_ENCRYPTION_KEY: ${VERIFICATION_ENCRYPTION_KEY:?Set VERIFICATION_ENCRYPTION_KEY in .env}
       VERIFICATION_REJECTED_RETENTION_DAYS: ${VERIFICATION_REJECTED_RETENTION_DAYS:-14}
@@ -64,7 +65,8 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
-      start_period: 5s
+      # The app starts only after its migrations.
+      start_period: 120s
     depends_on:
       db:
         condition: service_healthy

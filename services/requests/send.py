@@ -22,6 +22,8 @@ from services.intake.fields import FieldStatus, IntakeField
 from services.intake.summary import SummaryNotApprovedError, get_approved_summary
 from services.legal.consent import record_consent
 from services.legal.registry import SHARE_SUMMARY, check_current
+from services.notifications.service import notify
+from services.notifications.types import NotificationType, TargetType
 from services.requests.states import RequestStatus
 from services.workflows.service import get_run
 
@@ -197,5 +199,14 @@ def send_request(
             "intake_id": str(run.id),
             "consent_id": str(consent.id),
         },
+    )
+    # SCRUM-571: the lawyer sees it in their notifications (no client name
+    # until they accept).
+    notify(
+        db,
+        lawyer.user_id,
+        NotificationType.REQUEST_RECEIVED,
+        TargetType.REQUEST,
+        request.id,
     )
     return request

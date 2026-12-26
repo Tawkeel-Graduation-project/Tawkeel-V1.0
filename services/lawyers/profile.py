@@ -19,6 +19,8 @@ from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.niches import SELECTABLE_NICHES
 from services.lawyers.verification_states import VerificationStatus
+from services.notifications.service import notify
+from services.notifications.types import NotificationType, TargetType
 from services.requests.service import decline_sent_requests
 from services.security.verification_storage import delete_verification_document_rows
 
@@ -211,4 +213,12 @@ def set_verified(
         # Which profile, never its contents.
         after={"lawyer_profile_id": str(profile.id)},
     )
+    if verified:  # SCRUM-571: queue approve and /verify both come here
+        notify(
+            db,
+            user.id,
+            NotificationType.VERIFICATION_APPROVED,
+            TargetType.VERIFICATION,
+            profile.id,
+        )
     return profile, user

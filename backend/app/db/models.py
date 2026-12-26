@@ -13,6 +13,10 @@ from services.lawyers.verification_states import (
     VERIFIED_MATCHES_STATUS_CHECK,
     VerificationStatus,
 )
+from services.notifications.types import (
+    NOTIFICATION_TARGET_TYPE_CHECK,
+    NOTIFICATION_TYPE_CHECK,
+)
 from services.requests.states import RequestStatus
 from sqlalchemy import (
     ARRAY,
@@ -383,14 +387,48 @@ class Consent(Base):
 
 
 class Notification(Base):
+    """One in-app notification (SCRUM-570). Written only by
+    ``services.notifications.service.notify``. No text is stored: the message
+    is rendered when read, from ``type`` and the current names, so deleting a
+    user's data also removes their name from other users' notifications."""
+
     __tablename__ = "notifications"
+    __table_args__ = (
+        CheckConstraint(NOTIFICATION_TYPE_CHECK, name="ck_notifications_type"),
+        CheckConstraint(
+            NOTIFICATION_TARGET_TYPE_CHECK, name="ck_notifications_target_type"
+        ),
+        CheckConstraint(
+            "jsonb_typeof(params) = 'object'", name="ck_notifications_params"
+        ),
+        # The list, newest first, with (created_at, id) as the cursor.
+        Index(
+            "ix_notifications_user_id_created_at",
+            "user_id",
+            text("created_at DESC"),
+            text("id DESC"),
+        ),
+        # The bell's unread count.
+        Index(
+            "ix_notifications_user_id_unread",
+            "user_id",
+            postgresql_where=text("read_at IS NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    # Set when the target is a request, so deleting a request's data finds it.
     request_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("requests.id"))
-    type: Mapped[str]
-    message: Mapped[str] = mapped_column(Text)
-    is_read: Mapped[bool] = mapped_column(default=False)
+    type: Mapped[str] = mapped_column(String(32))
+    target_type: Mapped[str] = mapped_column(String(16))
+    target_id: Mapped[uuid.UUID | None]
+    # Ids and statuses only (services.notifications.templates validates them).
+    params: Mapped[dict] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    # None = unread. Replaces the old is_read flag (SCRUM-570).
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

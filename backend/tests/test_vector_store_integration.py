@@ -15,6 +15,7 @@ from app.db.vector_store import (
     add_legal_chunk,
     search_legal_chunks,
 )
+from scripts.load_corpus import Article, replace
 
 test_db_url = os.environ.get("TEST_DATABASE_URL")
 if not test_db_url:
@@ -122,3 +123,41 @@ def test_migration_head_includes_vector_index(test_engine):
 
     assert revision == head_revision
     assert "9a0c317c9f11" in applied_revisions
+
+
+class FixedEmbedder:
+    def __init__(self, vectors: list[list[float]]) -> None:
+        self.vectors = vectors
+
+    def embed_passages(self, texts: list[str]) -> list[list[float]]:
+        return self.vectors
+
+
+def _law_articles(session: Session) -> list[tuple[str, str]]:
+    session.expire_all()
+    rows = session.execute(
+        text(
+            "SELECT source_name, article_number FROM legal_chunks "
+            "WHERE source_type = 'law' ORDER BY 1, 2"
+        )
+    )
+    return [tuple(row) for row in rows]
+
+
+def test_replace_swaps_all_law_articles_or_none(db_session: Session) -> None:
+    db_session.execute(text("DELETE FROM legal_chunks"))
+    old = make_chunk("old law")
+    old.article_number = "1"
+    add_legal_chunk(db_session, old, make_embedding(first=1.0))
+    db_session.commit()
+    new = [Article("new law", "1", "أ"), Article("new law", "2", "ب")]
+    good = make_embedding(first=0.5)
+
+    # The second article fails after the delete: everything rolls back.
+    with pytest.raises(ValueError):
+        replace(db_session, new, FixedEmbedder([good, [0.1]]))
+    assert _law_articles(db_session) == [("old law", "1")]
+    db_session.rollback()
+
+    assert replace(db_session, new, FixedEmbedder([good, good])) == 1
+    assert _law_articles(db_session) == [("new law", "1"), ("new law", "2")]

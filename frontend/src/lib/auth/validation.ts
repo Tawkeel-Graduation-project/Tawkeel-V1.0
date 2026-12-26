@@ -24,3 +24,18 @@ export function passwordError(password: string): string | undefined {
     return "يجب أن تحتوي كلمة المرور على حروف وأرقام.";
   return undefined;
 }
+
+/** Same limit as the API (MAX_PASSWORD_LENGTH in backend/app/auth/schemas.py). */
+export const PASSWORD_MAX = 128;
+
+/** Checks for the reset-password form (SCRUM-563): the sign-up rule, the API's maximum, and a matching confirmation. */
+export function resetPasswordErrors(password: string, confirm: string): { password?: string; confirm?: string } {
+  const e: { password?: string; confirm?: string } = {};
+  e.password =
+    password.length > PASSWORD_MAX ? `كلمة المرور يجب ألا تزيد على ${PASSWORD_MAX} حرفًا.` : passwordError(password);
+  if (!confirm) e.confirm = "أعد كتابة كلمة المرور.";
+  else if (confirm !== password) e.confirm = "كلمتا المرور غير متطابقتين.";
+  if (!e.password) delete e.password;
+  if (!e.confirm) delete e.confirm;
+  return e;
+}

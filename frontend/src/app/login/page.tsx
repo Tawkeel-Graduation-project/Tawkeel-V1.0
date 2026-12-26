@@ -6,6 +6,7 @@ import { LogIn } from "lucide-react";
 import { Alert, Button, PasswordField, TextField } from "@/components/ui";
 import { AuthLayout } from "@/components/auth/auth-layout";
 import { MOCK_AUTH_ENABLED } from "@/components/shell/role-switcher";
+import { consumePasswordReset } from "@/lib/auth/account-email";
 import { AuthError, login, MOCK_DEMO_PASSWORD } from "@/lib/auth/api";
 import { consumeSessionExpired, useAuth } from "@/lib/auth/auth-context";
 import { isEgyptianMobile, isEmail, normalizeDigits } from "@/lib/auth/validation";
@@ -25,11 +26,13 @@ export default function LoginPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [expired, setExpired] = useState(false);
+  const [passwordReset, setPasswordReset] = useState(false);
 
   useEffect(() => {
     // Read once on mount: sessionStorage is not available during server render.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (consumeSessionExpired()) setExpired(true);
+    if (consumePasswordReset()) setPasswordReset(true);
   }, []);
 
   function validate(): Errors {
@@ -93,6 +96,11 @@ export default function LoginPage() {
             انتهت صلاحية جلستك لحماية حسابك. سجّل الدخول مرة أخرى.
           </Alert>
         ) : null}
+        {passwordReset ? (
+          <Alert tone="success" title="تم تغيير كلمة المرور">
+            سجّل الدخول بكلمة المرور الجديدة.
+          </Alert>
+        ) : null}
         {formError ? <Alert tone="danger">{formError}</Alert> : null}
 
         <TextField
@@ -117,6 +125,11 @@ export default function LoginPage() {
           onChange={(e) => setPassword(e.target.value)}
           error={errors.password}
         />
+        <div className="-mt-2 text-end text-sm">
+          <Link href="/forgot-password" className="font-medium text-primary hover:underline">
+            نسيت كلمة المرور؟
+          </Link>
+        </div>
 
         <Button
           type="submit"

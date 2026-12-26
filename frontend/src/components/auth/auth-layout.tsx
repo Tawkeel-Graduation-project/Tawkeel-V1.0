@@ -19,27 +19,31 @@ const points = [
  * Frame shared by the login and register screens: the form on plain white on
  * the start side, and a solid teal brand panel on the end side that says what
  * Tawkeel is. The panel is hidden on small screens, where the logo sits above
- * the form instead. Signed-in users are sent straight to their role's home.
+ * the form instead. Signed-in users are sent straight to their role's home,
+ * unless `allowSignedIn` is set (the emailed-link pages: a signed-in user who
+ * opens a verify or reset link must still reach the page).
  */
 export function AuthLayout({
   title,
   description,
   children,
   footer,
+  allowSignedIn = false,
 }: {
   title: string;
   description?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  allowSignedIn?: boolean;
 }) {
   const { user, status } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
-    if (status === "authenticated" && user) router.replace(roleHome[user.role]);
-  }, [status, user, router]);
+    if (!allowSignedIn && status === "authenticated" && user) router.replace(roleHome[user.role]);
+  }, [allowSignedIn, status, user, router]);
 
-  if (status !== "unauthenticated") {
+  if (status === "loading" || (status === "authenticated" && !allowSignedIn)) {
     return (
       <main className="grid min-h-screen place-items-center">
         <LoadingState label={status === "loading" ? undefined : "جارٍ التحويل…"} />

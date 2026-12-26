@@ -493,7 +493,7 @@ def chat_stream_response(
     """NDJSON response for ``ask_stream`` events; shared with the guest chat
     (SCRUM-538). A failure after streaming started becomes one ``error``
     event instead of a cut stream. ``credit`` is the question's charge with
-    its ``remaining`` balance; without one (guests, for now) nothing is
+    its ``remaining`` balance; without one nothing is
     settled and ``credits_remaining`` is null."""
     if credit is None:
         credit = QuestionCharge(None, None, "")  # unlimited: settles nothing

@@ -192,7 +192,8 @@ docker compose -p tawkeel-restored run --rm --no-deps app python -m scripts.expi
    Many? The lawyers had no chance to answer during the outage. Set `REQUEST_EXPIRE_AFTER_HOURS` higher for a few days (at most 720), and run the dry run again.
 7. **Turn the cron jobs on again, one at a time, in this order:** the deletion list, a backup (run it once by hand), the image purge (`--dry-run` first), and **`expire_requests` last**. The lines need `-p tawkeel-restored` too.
 8. **Tell people.** What was written after the backup is gone: sign-ups, requests, messages, and credits used or granted. Anyone who changed their password since must use the old one, then change it again.
-9. Keep the old volumes until everyone agrees the restore is good. Then delete them, because they hold personal data.
+9. **Create the read-only analytics user again,** if you use one ([analytics.md](analytics.md#the-read-only-user)): database users are not in a backup.
+10. Keep the old volumes until everyone agrees the restore is good. Then delete them, because they hold personal data.
 
 ## Deletions
 

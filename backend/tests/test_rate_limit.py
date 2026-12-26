@@ -1,11 +1,14 @@
 """Unit tests for the bounded sliding-window login limiter."""
 
+import math
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import HTTPException, Request, Response
 
 from app.auth import router
+from app.auth.ai_rate_limit import AIRateLimiter
+from app.auth.guest_abuse import GuestAbuseLimiter
 from app.auth.rate_limit import InMemoryRateLimiter
 from app.auth.schemas import UserLogin
 
@@ -203,6 +206,59 @@ def test_exception_completion_keeps_reservation_as_failure() -> None:
     blocked = limiter.reserve_attempt("ip:127.0.0.1", "email:fail@example.com")
     assert blocked.reservation is None
     assert blocked.retry_after == 900
+
+
+def _login_reservation(clock: FakeClock) -> int | None:
+    limiter = InMemoryRateLimiter(
+        max_failures_per_ip=1, max_failures_per_email=1, clock=clock
+    )
+    limiter.reserve_attempt("ip:1.2.3.4", "email:a@example.com")
+    return limiter.reserve_attempt("ip:1.2.3.4", "email:a@example.com").retry_after
+
+
+def _login_failure(clock: FakeClock) -> int | None:
+    limiter = InMemoryRateLimiter(max_failures_per_ip=1, clock=clock)
+    limiter.record_failure("ip:1.2.3.4")
+    return limiter.retry_after("ip:1.2.3.4")
+
+
+def _login_full_store(clock: FakeClock) -> int | None:
+    limiter = InMemoryRateLimiter(
+        max_failures_per_ip=1,
+        max_failures_per_email=1,
+        max_tracked_keys=2,
+        clock=clock,
+    )
+    limiter.reserve_attempt("ip:1.2.3.4", "email:a@example.com")
+    return limiter.reserve_attempt("ip:5.6.7.8", "email:b@example.com").retry_after
+
+
+def _ai(clock: FakeClock) -> int | None:
+    limiter = AIRateLimiter(max_requests=1, window_seconds=900, clock=clock)
+    limiter.check("user")
+    return limiter.check("user")
+
+
+def _guest(clock: FakeClock) -> int | None:
+    limiter = GuestAbuseLimiter(session_ip_limit=1, clock=clock)
+    limiter.check_session_start(ip="1.2.3.4", device_id="a")
+    return limiter.check_session_start(ip="1.2.3.4", device_id="b")
+
+
+@pytest.mark.parametrize(
+    "blocked_at_once",
+    [_login_reservation, _login_failure, _login_full_store, _ai, _guest],
+)
+def test_retry_after_is_never_more_than_the_window(blocked_at_once) -> None:
+    # Clock values where start + 900 - start is slightly more than 900.
+    starts = [n / 1000 for n in range(16_000_000, 16_010_000)]
+    starts = [t for t in starts if math.ceil(t + 900 - t) == 901][:20]
+    assert starts
+
+    for start in starts:
+        clock = FakeClock()
+        clock.now = start
+        assert blocked_at_once(clock) == 900
 
 
 def test_blocked_reservations_do_not_change_original_expiry() -> None:

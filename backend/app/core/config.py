@@ -1,10 +1,12 @@
 """Environment-backed application settings."""
 
 import sys
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -16,6 +18,8 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.versioning import UNVERSIONED_DEPRECATED_ON
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 # backend/ locally, /app in the image: both hold data/eval/results.
@@ -60,10 +64,25 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret_key: SecretStr
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
+    # Refresh tokens (SCRUM-567). A token expires after this many days without a
+    # refresh; a session ends this many days after its login at the latest.
+    refresh_token_expire_days: int = Field(default=14, ge=1, le=90)
+    refresh_token_max_family_days: int = Field(default=30, ge=1, le=365)
+    # Presenting a used token again within this time, while its replacement is
+    # unused, is refused but does not revoke the session. 0 = always revoke.
+    refresh_reuse_grace_seconds: int = Field(default=30, ge=0, le=300)
+    # /auth/refresh, per process (in memory): refused requests per client IP,
+    # and successful ones per session (token family).
+    refresh_rate_limit_ip_max_failures: int = Field(default=60, ge=1, le=10_000)
+    refresh_rate_limit_per_family: int = Field(default=10, ge=1, le=1000)
+    refresh_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_ip_max_failures: int = Field(default=20, ge=1, le=100)
     login_rate_limit_email_max_failures: int = Field(default=5, ge=1, le=100)
     login_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_max_tracked_keys: int = Field(default=10_000, ge=1, le=10_000)
+    # Proxies in front of the app that append to X-Forwarded-For. The client IP is
+    # the Nth entry from the right; 0 ignores the header (app.core.client_ip).
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=10)
 
     # Email (SCRUM-562). "console" logs each email instead of sending it (local
     # development and tests only; refused when APP_ENV=production). "resend"
@@ -99,6 +118,13 @@ class Settings(BaseSettings):
     # SCRUM-541 deletes sessions past either limit.
     guest_session_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
     guest_session_idle_minutes: int = Field(default=30, ge=5, le=1440)
+    # Cleanup job (SCRUM-541, scripts.cleanup_guests): a session is
+    # deleted only this grace margin after it expires or reaches the idle
+    # limit, so a session still in use is never caught mid-request. At least 5:
+    # last_active_at can be 60 s old, and a slow answer can stream for minutes.
+    guest_cleanup_grace_minutes: int = Field(default=5, ge=5, le=120)
+    # Due sessions looked up at a time (each is deleted in its own transaction).
+    guest_cleanup_batch_size: int = Field(default=100, ge=1, le=5000)
 
     # AI endpoint rate limiting (SCRUM-520)
     ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)
@@ -122,7 +148,12 @@ class Settings(BaseSettings):
     # registered redaction filter (services.llm.outbound); the override below
     # sends it unredacted and is for local development only.
     openai_api_key: SecretStr | None = Field(default=None)
-    openai_model: str | None = Field(default=None)  # required for openai
+    # OpenAI retires models: check its deprecations page before a release
+    # (gpt-4o-mini stops on 14 January 2027). LLM_PRICES needs the same name.
+    openai_model: str | None = Field(default="gpt-6-luna")
+    # Sent as reasoning_effort, and temperature is then left out: reasoning
+    # models can refuse it. Empty for a model without reasoning.
+    openai_reasoning_effort: str | None = Field(default="none")
     openai_api_base: str = Field(default="https://api.openai.com")
     # Per attempt, and for the whole call across all attempts and waits.
     openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
@@ -189,6 +220,11 @@ class Settings(BaseSettings):
     rag_answer_cache_path: str = Field(default=".cache/rag_answers.json")
     rag_answer_cache_similarity: float = Field(default=0.95, gt=0.0, le=1.0)
 
+    # Who embeds questions and articles: ollama or openai (OPENAI_API_KEY and
+    # OPENAI_API_BASE; the question is redacted first). After changing it,
+    # re-embed the law: scripts.load_corpus --replace.
+    embedding_provider: Literal["ollama", "openai"] = Field(default="ollama")
+    openai_embedding_model: str = Field(default="text-embedding-3-small", min_length=1)
     # Embedding model for the legal RAG chain (SCRUM-459), served by Ollama.
     # None for the base URL means LLM_API_BASE, else http://localhost:11434.
     embedding_model: str = Field(default="snowflake-arctic-embed2")
@@ -198,6 +234,12 @@ class Settings(BaseSettings):
     # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
     cors_origins: list[str] = Field(
         default=["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    # The unversioned API paths announce this removal date in the Sunset header
+    # (SCRUM-568). Nothing is switched off automatically on that day.
+    api_unversioned_sunset: date = Field(
+        default=date(2027, 2, 15), ge=UNVERSIONED_DEPRECATED_ON
     )
 
     # Intake agent (SCRUM-336/337). The cap must leave room for the 10 fields.
@@ -258,6 +300,16 @@ class Settings(BaseSettings):
         if not provider:
             raise ValueError("llm_provider must not be empty")
         return provider
+
+    @field_validator("openai_reasoning_effort")
+    @classmethod
+    def validate_openai_reasoning_effort(cls, v: str | None) -> str | None:
+        return (v or "").strip().lower() or None
+
+    @field_validator("embedding_provider", mode="before")
+    @classmethod
+    def normalize_embedding_provider(cls, v: object) -> object:
+        return (v.strip().lower() or "ollama") if isinstance(v, str) else v
 
     @field_validator("llm_model")
     @classmethod

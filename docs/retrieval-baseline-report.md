@@ -64,12 +64,26 @@ From the `backend/` directory:
 # Evaluate all questions in the evaluation set
 uv run python scripts/eval_retrieval.py
 
-# Evaluate only lawyer-verified questions
+# Evaluate only lawyer-verified questions (written to *_verified.json)
 uv run python scripts/eval_retrieval.py --verified-only
 
 # Write custom output location
 uv run python scripts/eval_retrieval.py --output data/eval/results/my_run.json
 ```
+
+For Labour Law 14/2025 (SCRUM-583), load it first with `scripts/load_corpus.py`, then:
+
+```bash
+uv run python scripts/eval_retrieval.py \
+  --dataset data/eval/retrieval_eval_set_law14_2025.jsonl \
+  --output data/eval/results/retrieval_law14_2025.json
+```
+
+The live run uses the same embedder (`OllamaEmbedder`) and retriever (`PgVectorRetriever`) as the chat, so `DATABASE_URL` and Ollama must be set up.
+
+- **The law must be loaded.** The run stops unless the body articles of each question's law are in `legal_chunks`. Issuing articles alone don't count. Questions that name no law (the original set) are Law 12/2003 questions, so that set needs Law 12/2003 loaded.
+- **Only that law is scored.** The search fetches 50 chunks, keeps those from the question's law, and scores the first 5. Another law in the same database can't take top-5 places, so the scores don't depend on what else is loaded.
+- **Separate output files.** `--verified-only` writes to its own `*_verified.json` file, so it never overwrites the full baseline.
 
 ---
 
@@ -90,6 +104,29 @@ uv run python scripts/eval_retrieval.py --output data/eval/results/my_run.json
 > and update this section with the real output.
 
 ---
+
+### First run: Labour Law 14/2025 (SCRUM-583, 12 Dec 2026)
+
+The Law 12/2003 baseline above was never run. The first real run is on Law 14/2025:
+
+- **Corpus:** `backend/data/laws/labor-14-2025.jsonl` with the OCR fixes from #466, loaded with `scripts/load_corpus.py` (#540): 311 articles, 298 body and 13 issuing.
+- **Database:** a local `pgvector/pgvector:pg17` container holding only this law. The shared database was not used.
+- **Embedder:** `snowflake-arctic-embed2` in Ollama, on a laptop CPU.
+- **Questions:** `retrieval_eval_set_law14_2025.jsonl`, the 35 questions above mapped to Law 14/2025. **Not lawyer-checked.**
+- **Raw output:** `backend/data/eval/results/retrieval_law14_2025.json`.
+
+| Metric | Result |
+|---|---|
+| Hit@1 | 28 / 35 (0.800) |
+| Hit@3 | 32 / 35 (0.914) |
+| Hit@5 | 34 / 35 (0.971) |
+| MRR | 0.862 |
+
+- **Missed (ret-004):** «لو وقعت على إقرار بالتنازل عن جزء من مستحقاتي…». The answer is art. 6 (a waiver of the worker's rights is void). The top 5 were wage-deduction articles: the colloquial question shares few words with the formal article («انتقاصاً… إبراء»).
+- **In the top 5 but not the top 3:** ret-032 (art. 165, unfair dismissal) came 4th, and ret-002 (art. 89) came 4th. The chat reads only 3 articles (`RAG_CHAT_TOP_K=3`), so in these cases the answer would miss the article.
+- **ret-007** (a private driver) found issuing art. 1 first, so issuing and body articles are told apart correctly.
+
+One question is about 3 points, so treat these as a first reading, not a final score.
 
 ## 6. Known Limitations
 

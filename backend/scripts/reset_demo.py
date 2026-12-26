@@ -24,7 +24,7 @@ import sys
 from dataclasses import dataclass, field
 
 from services.security.deletion import SCRUBBED, TEXT_BEARING_ACTIONS
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -39,7 +39,9 @@ from app.db.models import (
     Message,
     Notification,
     RedactionPlaceholder,
+    RefreshToken,
     Request,
+    User,
     Workflow,
 )
 from scripts.demo_data import (
@@ -71,6 +73,7 @@ RESET_RULES: dict[str, str] = {
     "notifications": "deleted",
     "redaction_placeholders": "deleted with their conversation or case",
     "email_tokens": "deleted",
+    "refresh_tokens": "deleted; the demo accounts are signed out everywhere",
     "consents": "kept (append-only); the link to a deleted request is cleared",
     "audit_events": (
         "kept (append-only); links to deleted rows are cleared and case-note "
@@ -169,6 +172,20 @@ def reset_demo(session: Session, password: str) -> ResetResult:
     # 2. Leaves first. Only rows owned by demo accounts: a real person's row
     # pointing at them would stop the transaction, not be deleted.
     run("email_tokens", delete(EmailToken).where(EmailToken.user_id.in_(DEMO_USER_IDS)))
+    # An ended session is recognised by its refresh-token rows, so deleting them
+    # would revive its access tokens. The new stamp ends those too (SCRUM-567).
+    session.execute(
+        update(User)
+        .where(
+            User.id.in_(DEMO_USER_IDS),
+            User.id.in_(select(RefreshToken.user_id)),
+        )
+        .values(password_changed_at=func.clock_timestamp())
+    )
+    run(
+        "refresh_tokens",
+        delete(RefreshToken).where(RefreshToken.user_id.in_(DEMO_USER_IDS)),
+    )
     run(
         "notifications",
         delete(Notification).where(Notification.user_id.in_(DEMO_USER_IDS)),

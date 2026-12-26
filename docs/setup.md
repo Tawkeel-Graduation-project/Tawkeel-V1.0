@@ -38,7 +38,7 @@ uv run uvicorn app.main:app --reload --reload-dir . --reload-dir ../services
 
 Run `set -a; . ../.env; set +a` in the same shell after changing to `backend/`. It works in bash and zsh, exports the assignments, and ignores the comments and blank lines in `.env`. Alembic and the seed script read `DATABASE_URL` from the shell environment only; they do not load `.env` themselves. `export PYTHONPATH=..` puts the repository root on the import path, because the app, the seed script and the models import the shared `services/` package that sits next to `backend/` (the Docker image sets `PYTHONPATH=/app` for the same reason).
 
-The seed command is for development only, and refuses a database that is not local. For a deployed database use `scripts.seed --demo` (see [demo-scenario.md](demo-scenario.md)). The plain command creates synthetic client, lawyer, and admin accounts with `.test` email addresses. Login accepts these reserved addresses; registration still validates email addresses with `EmailStr`.
+The seed command is for development only, and refuses a database that is not local. For a deployed database use `scripts.seed --demo` (see [demo-scenario.md](demo-scenario.md)). The plain command creates synthetic client, lawyer, and admin accounts with `.test` email addresses. Login accepts these reserved addresses; registration still validates email addresses with `EmailStr`. Seeded lawyers are only shown to seeded clients: a client you register yourself is treated as real and doesn't see any `.test` lawyer (`services/accounts/demo.py`).
 
 Check health from another terminal:
 

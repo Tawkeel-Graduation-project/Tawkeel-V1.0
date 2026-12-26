@@ -2,18 +2,17 @@
 
 Only the approved snapshot is read (the client checked it), and only two of
 its fields: the niche and the budget. Lawyers who already declined this intake
-are left out, because the send step would refuse them anyway. So are demo
-lawyers for a real client, and real lawyers for a demo client (SCRUM-443).
+are left out, because the send step would refuse them anyway. So are invented
+(``.test``) lawyers for a real client, and the reverse (SCRUM-443).
 """
 
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Conversation, LawyerProfile, User, Workflow
+from app.db.models import LawyerProfile, User, Workflow
 from services.availability.service import (
     upcoming_blocks_by_lawyer,
     weekly_slots_by_lawyer,
@@ -41,8 +40,11 @@ def _provided(fields: dict, key: IntakeField) -> str | None:
     return value
 
 
-def match_intake(db: Session, run: Workflow, *, now: datetime) -> IntakeMatches:
-    """Raises SummaryNotApprovedError if the intake is not approved."""
+def match_intake(
+    db: Session, run: Workflow, *, client_id: uuid.UUID, now: datetime
+) -> IntakeMatches:
+    """``client_id`` is the signed-in client; the caller has checked that the
+    intake is theirs. Raises SummaryNotApprovedError if it is not approved."""
     fields = get_approved_summary(run)["fields"]
     criteria = Criteria(
         niche=_provided(fields, IntakeField.NICHE),
@@ -53,9 +55,6 @@ def match_intake(db: Session, run: Workflow, *, now: datetime) -> IntakeMatches:
         for r in intake_requests(db, run.id)
         if r.status == RequestStatus.DECLINED
     }
-    client_id = db.scalar(
-        select(Conversation.user_id).where(Conversation.id == run.conversation_id)
-    )
     lawyers = [
         (p, u) for p, u in list_verified_lawyers(db, client_id) if p.id not in declined
     ]

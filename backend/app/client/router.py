@@ -642,7 +642,7 @@ def match_client_intake_lawyers(
     "why suggested" line from profile data only (SCRUM-353)."""
     run = _owned_intake(db, intake_id, current_user)
     try:
-        found = match_intake(db, run, now=datetime.now(UTC))
+        found = match_intake(db, run, client_id=current_user.id, now=datetime.now(UTC))
     except SummaryNotApprovedError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

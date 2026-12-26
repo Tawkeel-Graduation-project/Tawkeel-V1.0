@@ -110,7 +110,7 @@ needs those added, or set some other way.
 **Data, with no manual database edits.** Run these once on the deployed database, in order:
 
 1. `uv run alembic upgrade head`: creates the tables.
-2. `uv run python -m scripts.seed --demo`, with `DEMO_PASSWORD` set: creates the demo client, three **verified** lawyers and an admin (see [demo-scenario.md](demo-scenario.md)). Never plain `scripts.seed`: its password is published in this repository, so it refuses a database that isn't local.
+2. `uv run python -m scripts.seed --demo`, with `DEMO_PASSWORD` set: creates the demo client and three **verified** lawyers, but no admin (see [demo-scenario.md](demo-scenario.md)). Never plain `scripts.seed`: its password is published in this repository, so it refuses a database that isn't local.
 3. `uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl`: loads Labour Law 14/2025 with its embeddings. The default file is still the repealed Law 12/2003; if that is already loaded, remove it as [demo-scenario.md](demo-scenario.md) says.
 4. Optional: `uv run python -m scripts.warm_answer_cache` pre-answers the suggested questions, so the demo doesn't wait 25–30 s on a CPU.
 

@@ -1,6 +1,7 @@
 """The demo accounts of docs/demo-scenario.md (SCRUM-443).
 
-One client, three verified lawyers and an admin, all invented. Each account has
+One client and three verified lawyers, all invented. There is no demo admin: an
+admin can act on real users, so the script uses a real one. Each account has
 a fixed id *and* a fixed ``.test`` email: the seed and the reset act on a row
 only when both match, so they can never pick up a real user. Phone numbers stay
 empty, because any valid Egyptian mobile number could belong to someone.
@@ -115,9 +116,8 @@ LAWYER_OTHER = DemoAccount(
         "bar_card_number": "DEMO-0003",
     },
 )
-ADMIN = DemoAccount("admin", "مدير العرض التجريبي", "admin")
 
-DEMO_ACCOUNTS = (CLIENT, LAWYER_FIRST, LAWYER_SECOND, LAWYER_OTHER, ADMIN)
+DEMO_ACCOUNTS = (CLIENT, LAWYER_FIRST, LAWYER_SECOND, LAWYER_OTHER)
 DEMO_USER_IDS = tuple(a.user_id for a in DEMO_ACCOUNTS)
 DEMO_PROFILE_IDS = tuple(a.profile_id for a in DEMO_ACCOUNTS if a.role == "lawyer")
 

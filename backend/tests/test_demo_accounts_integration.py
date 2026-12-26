@@ -26,7 +26,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.email import normalize_email
-from app.auth.security import hash_password, verify_password
+from app.auth.refresh_tokens import revoke_all, start_family
+from app.auth.security import create_access_token, hash_password, verify_password
+from app.core.config import get_settings
 from app.db.models import (
     AuditEvent,
     AvailabilityBlock,
@@ -43,6 +45,7 @@ from app.db.models import (
     Message,
     Notification,
     RedactionPlaceholder,
+    RefreshToken,
     Request,
     User,
     Workflow,
@@ -50,7 +53,6 @@ from app.db.models import (
 from scripts import reset_demo as reset_module
 from scripts import seed as seed_module
 from scripts.demo_data import (
-    ADMIN,
     CLIENT,
     DEMO_ACCOUNTS,
     DEMO_PROFILE_IDS,
@@ -246,6 +248,13 @@ def _play(
                 token_hash=uuid.uuid4().hex,
                 expires_at=datetime(2027, 1, 1, tzinfo=UTC),
             ),
+            RefreshToken(
+                user_id=client_id,
+                family_id=uuid.uuid4(),
+                token_hash=uuid.uuid4().hex,
+                family_started_at=datetime(2026, 12, 25, tzinfo=UTC),
+                expires_at=datetime(2027, 1, 8, tzinfo=UTC),
+            ),
             LlmUsage(
                 user_id=client_id,
                 provider="mock",
@@ -279,6 +288,9 @@ def _demo_leftovers(db: Session) -> dict[str, int]:
             db, Notification, Notification.user_id.in_(DEMO_USER_IDS)
         ),
         "email_tokens": _count(db, EmailToken, EmailToken.user_id.in_(DEMO_USER_IDS)),
+        "refresh_tokens": _count(
+            db, RefreshToken, RefreshToken.user_id.in_(DEMO_USER_IDS)
+        ),
         "usage": _count(db, LlmUsage, LlmUsage.user_id.in_(DEMO_USER_IDS)),
         "time off": _count(
             db, AvailabilityBlock, AvailabilityBlock.lawyer_id.in_(DEMO_PROFILE_IDS)
@@ -289,16 +301,16 @@ def _demo_leftovers(db: Session) -> dict[str, int]:
 # --- seed -----
 
 
-def test_demo_seed_creates_only_the_five_accounts(db) -> None:
+def test_demo_seed_creates_only_the_four_accounts(db) -> None:
     before = _snapshot(db)
-    assert ensure_demo_accounts(db, PASSWORD) == 5
+    assert ensure_demo_accounts(db, PASSWORD) == 4
     after = _snapshot(db)
 
     changed = {name for name in after if after[name] != before[name]}
     assert changed == {"users", "lawyer_profiles", "availability_slots", "consents"}
     new = [u for u in after["users"] if u not in before["users"]]
+    # No admin: its password is shared, and it could act on real users.
     assert sorted(u["role"] for u in new) == [
-        "admin",
         "client",
         "lawyer",
         "lawyer",
@@ -364,20 +376,23 @@ def test_an_account_that_only_looks_like_ours_is_refused(db, command) -> None:
 
 @pytest.mark.parametrize("command", [ensure_demo_accounts, reset_demo])
 def test_our_id_with_another_email_or_role_is_refused(demo, command) -> None:
-    admin = demo.get(User, ADMIN.user_id)
-    admin.email = "real.person@example.com"
+    client = demo.get(User, CLIENT.user_id)
+    client.email = "real.person@example.com"
     demo.commit()
     with pytest.raises(DemoSetupError, match="different account"):
         command(demo, PASSWORD)
-    admin.email, admin.role = ADMIN.email, "client"
+    client.email, client.role = CLIENT.email, "admin"
     demo.commit()
-    with pytest.raises(DemoSetupError, match="expected role admin"):
+    with pytest.raises(DemoSetupError, match="expected role client"):
         command(demo, PASSWORD)
 
 
 def _matched(db: Session, client_id: uuid.UUID) -> list[uuid.UUID]:
     found = match_intake(
-        db, _intake(db, client_id), now=datetime(2027, 1, 4, 9, tzinfo=UTC)
+        db,
+        _intake(db, client_id),
+        client_id=client_id,
+        now=datetime(2027, 1, 4, 9, tzinfo=UTC),
     )
     return [m.candidate.id for m in found.result.matches]
 
@@ -404,8 +419,42 @@ def test_a_real_client_never_gets_a_demo_lawyer(demo) -> None:
         )
 
 
+def _test_lawyer(db: Session, email: str) -> LawyerProfile:
+    profile = _real_lawyer(db)
+    db.get(User, profile.user_id).email = email
+    db.flush()
+    return profile
+
+
+@pytest.mark.parametrize(
+    "email", ["old_seed.lawyer@tawkeel.test", "Someone@Other.TEST"]
+)
+def test_no_test_address_is_a_real_lawyer(demo, email) -> None:
+    fake, real = _test_lawyer(demo, email), _real_lawyer(demo)
+    client = _real_user(demo, "client")
+
+    for lawyers in (_matched(demo, client.id), _listed(demo, client.id)):
+        assert real.id in lawyers and fake.id not in lawyers
+    with pytest.raises(LawyerUnavailableError):
+        send_request(demo, _intake(demo, client.id).id, fake.id, actor_id=client.id)
+
+    # A development client still gets the development lawyers, and only those.
+    client.email = "dev.client@tawkeel.test"
+    demo.flush()
+    listed = _listed(demo, client.id)
+    assert fake.id in listed
+    assert not listed & {real.id, *DEMO_PROFILE_IDS}
+
+
+@pytest.mark.parametrize("domain", ["latest", "test.example.com", "contest"])
+def test_a_domain_that_only_resembles_test_is_real(demo, domain) -> None:
+    lawyer = _test_lawyer(demo, f"lawyer@{domain}")
+    assert lawyer.id in _listed(demo, _real_user(demo, "client").id)
+
+
 def test_the_demo_client_gets_only_demo_lawyers(demo) -> None:
     real = _real_lawyer(demo)
+    _test_lawyer(demo, "old_seed.lawyer@tawkeel.test")
 
     assert _matched(demo, CLIENT.user_id) == [
         LAWYER_FIRST.profile_id,
@@ -425,7 +474,10 @@ def test_nobody_can_register_a_demo_address() -> None:
 
 def test_ranking_shows_two_labour_lawyers_and_hides_the_best_rated(demo) -> None:
     matches = match_intake(
-        demo, _intake(demo, CLIENT.user_id), now=datetime(2027, 1, 4, 9, tzinfo=UTC)
+        demo,
+        _intake(demo, CLIENT.user_id),
+        client_id=CLIENT.user_id,
+        now=datetime(2027, 1, 4, 9, tzinfo=UTC),
     )
     ranked = [m.candidate.id for m in matches.result.matches]
     assert ranked == [LAWYER_FIRST.profile_id, LAWYER_SECOND.profile_id]
@@ -462,6 +514,50 @@ def test_reset_removes_everything_the_demo_produced(demo) -> None:
     assert SECRET_NOTE not in repr(_snapshot(demo)["audit_events"])
 
 
+def test_reset_ends_every_demo_session_and_no_other(demo) -> None:
+    """Deleting the refresh tokens alone would revive a logged-out session."""
+    from fastapi.testclient import TestClient
+
+    from app.db.session import get_db
+    from app.main import app
+
+    real = _real_user(demo, "client")
+    headers = {}
+    for name, user_id in (
+        ("live", CLIENT.user_id),
+        ("logged out", LAWYER_FIRST.user_id),
+        ("real", real.id),
+    ):
+        user = demo.get(User, user_id)
+        family = start_family(demo, user, get_settings()).family_id
+        token = create_access_token(
+            str(user.id),
+            password_changed_at=user.password_changed_at,
+            session_id=family,
+        )
+        headers[name] = {"Authorization": f"Bearer {token}"}
+    revoke_all(demo, LAWYER_FIRST.user_id)
+    demo.commit()
+
+    app.dependency_overrides[get_db] = lambda: demo
+    try:
+        api = TestClient(app)
+
+        def status() -> dict[str, int]:
+            return {
+                name: api.get("/auth/me", headers=value).status_code
+                for name, value in headers.items()
+            }
+
+        assert status() == {"live": 200, "logged out": 401, "real": 200}
+        reset_demo(demo, PASSWORD)
+        demo.commit()
+        assert status() == {"live": 401, "logged out": 401, "real": 200}
+    finally:
+        app.dependency_overrides.clear()
+    assert _count(demo, RefreshToken, RefreshToken.user_id == real.id) == 1
+
+
 def test_reset_twice_and_the_demo_can_be_played_again(demo) -> None:
     _play_demo(demo)
     reset_demo(demo, PASSWORD)
@@ -495,6 +591,9 @@ def test_reset_leaves_real_users_untouched(db) -> None:
     reset_demo(db, PASSWORD)
     db.commit()
     after = _snapshot(db)
+    for row in before["users"] + after["users"]:
+        if row["id"] in DEMO_USER_IDS:  # the reset ends the demo sessions
+            row["password_changed_at"] = None
     for name, rows in before.items():
         if name in ("audit_events", "consents", "llm_usage"):  # demo rows stay
             assert all(row in after[name] for row in rows), name
@@ -628,7 +727,7 @@ def test_a_missing_weak_or_published_password_is_refused(
 def test_commands_seed_dry_run_and_reset(commands, capsys) -> None:
     assert seed_module.main(["--demo"]) == 0
     out = capsys.readouterr().out
-    assert "5 new users" in out and PASSWORD not in out
+    assert "4 new users" in out and PASSWORD not in out
     _play_demo(commands)
 
     before = _snapshot(commands)
@@ -692,5 +791,6 @@ def test_a_connection_service_is_never_local(
 
 
 def test_accounts_are_distinct_and_the_database_label_has_no_secret() -> None:
-    assert len(set(DEMO_USER_IDS)) == len(DEMO_ACCOUNTS) == 5
+    assert len(set(DEMO_USER_IDS)) == len(DEMO_ACCOUNTS) == 4
+    assert "admin" not in {account.role for account in DEMO_ACCOUNTS}
     assert "s3cret-pw" not in describe_database(REMOTE)

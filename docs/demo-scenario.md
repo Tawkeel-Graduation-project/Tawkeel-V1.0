@@ -33,7 +33,7 @@ Part of SCRUM-289. The fallback plan (SCRUM-444) and the dry run (SCRUM-445) are
 
 ## The accounts
 
-All people are invented. `python -m scripts.seed --demo` creates these five and nothing else; the password is whatever `DEMO_PASSWORD` was set to.
+All people are invented. `python -m scripts.seed --demo` creates these four and nothing else; the password is whatever `DEMO_PASSWORD` was set to.
 
 | Email | Who | Role in the demo |
 |---|---|---|
@@ -41,9 +41,10 @@ All people are invented. `python -m scripts.seed --demo` creates these five and 
 | `lawyer1@demo.tawkeel.test` | شيرين البنهاوي | Labour and civil, rating 4.7: listed first, accepts the case |
 | `lawyer2@demo.tawkeel.test` | مازن الشرنوبي | Labour and commercial, rating 4.4: listed second |
 | `lawyer3@demo.tawkeel.test` | رحاب السنهوتي | Family law, rating 4.9: **not** listed, although rated highest |
-| `admin@demo.tawkeel.test` | مدير العرض التجريبي | Evaluation screens |
 
-**Kept apart from real users.** The email domain `@demo.tawkeel.test` marks a demo account; nobody can register one. Demo lawyers are never listed, matched or reachable for a real client, and the demo client sees only demo lawyers (`services/accounts/demo.py`).
+**There is no demo admin.** An admin can verify lawyers and read the audit log of real users, so step 8 uses a team member's own admin account, never one with the shared demo password.
+
+**Kept apart from real users.** Nobody can register a `.test` address, so every account with one is invented: the demo ones (`@demo.tawkeel.test`) and the old development seed (`@tawkeel.test`). Their lawyers are never listed, matched or reachable for a real client, and the demo client sees only demo lawyers (`services/accounts/demo.py`).
 
 Phone numbers are empty on purpose. `.test` addresses receive no email, so don't show "forgot password" with them.
 
@@ -134,7 +135,7 @@ Open «طلباتي» and press «تحديث»: the request is «مقبول». T
 
 ### 8. How we measure quality, 8:30–9:30 (admin)
 
-Log in as `admin@demo.tawkeel.test`. «التقييم» opens: the saved evaluation runs, and one run's results. The saved prompt runs are on Law 12/2003; say so if asked.
+In the client's window, log out and log in with a real admin account. «التقييم» opens: the saved evaluation runs, and one run's results. The saved prompt runs are on Law 12/2003; say so if asked.
 
 ### If time is short
 
@@ -142,12 +143,11 @@ Drop step 8, then the note in step 6. Don't drop step 4: approval before sharing
 
 ## Steps that depend on open pull requests
 
-**None of the steps above needs an open pull request.** None of these four changes a screen, so there is nothing to click for them:
+**None of the steps above needs an open pull request.** None of these three changes a screen, so there is nothing to click for them:
 
 | PR | What it adds | If merged before the demo |
 |---|---|---|
 | #569 guest chat claim | A guest's chat moves to their new account (backend only) | Mention only |
-| #570 refresh tokens | Longer sessions (the frontend doesn't use it yet) | Mention only; add its table to the reset |
 | #571 `/v1` | Versioned API paths; the old ones still work | Mention only; keep `NEXT_PUBLIC_API_URL` without `/v1` |
 | #557 credits | Credit balance (backend only) | Check the demo client has enough credits; add its tables to the reset |
 
@@ -158,7 +158,7 @@ Drop step 8, then the note in step 6. Don't drop step 4: approval before sharing
 From `backend/`, in a shell with `DATABASE_URL` and `DEMO_PASSWORD` set and `PYTHONPATH=..`:
 
 ```sh
-uv run python -m scripts.seed --demo             # create or restore the five accounts
+uv run python -m scripts.seed --demo             # create or restore the four accounts
 uv run python -m scripts.reset_demo --dry-run    # show what a reset would delete
 uv run python -m scripts.reset_demo              # clean up after a rehearsal
 uv run python -m scripts.reset_demo --yes        # the same, on a remote database
@@ -167,7 +167,7 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 - `DEMO_PASSWORD`: 12 characters or more, chosen by the team and shared privately. Never commit it. The passwords already published in this repository are refused.
 - Both commands print the database's host and name first. Read it.
 - Both can be run again safely. They only touch accounts whose id **and** email are the demo ones, and stop without changing anything if another account uses either.
-- The reset deletes the demo accounts' chats, intakes, requests, cases, notes, meetings, documents and notifications. Audit events and consents stay, unlinked, with note text removed; a new run still starts with an empty timeline.
+- The reset deletes the demo accounts' chats, intakes, requests, cases, notes, meetings, documents and notifications, and signs them out everywhere: log in again afterwards. Audit events and consents stay, unlinked, with note text removed; a new run still starts with an empty timeline.
 - A request between a demo account and a real person (possible only before the two were kept apart) is kept and reported.
 - "Remote" means anything not certainly local: `PGHOST`, `PGHOSTADDR` and `?hostaddr=` count, and a connection service (`?service=`, `PGSERVICE`, `PGSERVICEFILE`) is never treated as local.
 - Plain `scripts.seed` is for local development and refuses a remote database: its password is published in this repository.
@@ -182,8 +182,8 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 - [ ] **Frontend:** built with `NEXT_PUBLIC_API_URL`. If the login page shows «وضع تجريبي», it is in practice mode and nothing reaches the backend.
 - [ ] **Migrations:** `uv run alembic upgrade head`.
 - [ ] **Law:** only 14/2025 is loaded (see the top of this page).
-- [ ] **Old seed accounts are gone or locked.** The SCRUM-609 steps ran the development seed on the deployed database. Its password is public, and one of its accounts is an **admin**. From `backend/`, with `DATABASE_URL` set to the deployed database, run `uv run python -m scripts.lock_seed_accounts --yes` (without `--yes` it only lists the accounts). It gives each one that still has the public password a random one and ends its sessions; the demo accounts (`…@demo.tawkeel.test`) are not touched.
-- [ ] **Old seed lawyers are unverified.** Locking an account doesn't hide its lawyer: as the demo admin (created by the next step), `POST /admin/lawyers/{id}/unverify` for each `…@tawkeel.test` lawyer, or real clients can still be matched with them.
+- [ ] **Old seed accounts are gone or locked.** The SCRUM-609 steps ran the development seed on the deployed database. Its password is public, and one of its accounts is an **admin**. From `backend/`, with `DATABASE_URL` set to the deployed database, run `uv run python -m scripts.lock_seed_accounts --yes` (without `--yes` it only lists the accounts). It gives each one that still has the public password a random one and ends its sessions, and it unverifies every `…@tawkeel.test` lawyer. The demo accounts (`…@demo.tawkeel.test`) are not touched.
+- [ ] **A real admin account for step 8.** The previous step locks `admin@tawkeel.test`. Check that a team member's own admin account can log in and open «التقييم». If there is none, register a normal account first; the app has no way to make it an admin, so someone with database access must set its `role` to `admin`.
 - [ ] `scripts.seed --demo`, then one full rehearsal with a timer.
 
 ### 30 minutes before

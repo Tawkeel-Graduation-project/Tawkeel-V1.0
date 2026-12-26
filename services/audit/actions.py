@@ -88,6 +88,7 @@ SYSTEM_ACTIONS = frozenset(
         AuditAction.REQUEST_EXPIRED,
         AuditAction.LLM_PII_REDACTED,
         AuditAction.VERIFICATION_DOCUMENTS_PURGED,
+        AuditAction.LAWYER_UNVERIFIED,  # scripts.lock_seed_accounts
     }
 )
 

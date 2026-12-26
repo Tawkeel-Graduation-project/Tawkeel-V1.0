@@ -45,10 +45,10 @@ def list_verified_lawyers(
     db: Session, client_id: uuid.UUID
 ) -> list[tuple[LawyerProfile, User]]:
     """The verified lawyers this client may choose, with their user rows, by
-    name. Demo clients see only demo lawyers and other clients never see them
-    (SCRUM-443). Unverified and deleted
-    accounts are never listed (deletion also clears ``verified``; the
-    ``deleted_at`` check does not rely on that)."""
+    name. Real clients never see an invented (``.test``) lawyer, and demo
+    clients see only demo lawyers (SCRUM-443). Unverified and deleted accounts
+    are never listed (deletion also clears ``verified``; the ``deleted_at``
+    check does not rely on that)."""
     stmt = (
         select(LawyerProfile, User)
         .join(User, LawyerProfile.user_id == User.id)
@@ -104,8 +104,8 @@ def send_request(
     Raises:
         SendConflictError: summary not approved, the latest request is still
             sent/accepted, or this lawyer already declined this intake.
-        LawyerUnavailableError: unknown or unverified lawyer, or a demo lawyer
-            for a real client or the reverse (never listed for them).
+        LawyerUnavailableError: unknown or unverified lawyer, or an invented
+            lawyer for a real client or the reverse (never listed for them).
         StaleVersionError: ``share_summary_version`` is not the current one
             (None means the current one).
     """

@@ -143,6 +143,7 @@ def list_client_lawyers(db: Session = Depends(get_db)) -> list[ClientLawyerRespo
             fee_max=profile.fee_max,
             years_experience=profile.years_experience,
             bio=profile.bio,
+            verified=profile.verified,
             availability=[WeeklySlotBody.of(s) for s in slots.get(profile.id, [])],
         )
         for profile, user in lawyers
@@ -657,6 +658,7 @@ def match_client_intake_lawyers(
                 fee_max=profile.fee_max,
                 years_experience=profile.years_experience,
                 bio=profile.bio,
+                verified=profile.verified,
                 availability=[WeeklySlotBody.of(s) for s in match.candidate.slots],
                 rating=match.candidate.rating,
                 within_budget=match.within_budget,

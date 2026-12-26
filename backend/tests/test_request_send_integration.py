@@ -228,6 +228,7 @@ def test_lawyers_list_shows_only_verified_lawyers(api, db) -> None:
         "fee_max": 1500,
         "years_experience": 7,
         "bio": "محامٍ عمالي",
+        "verified": True,  # SCRUM-551: the card's verified badge
         "availability": [],  # SCRUM-378: weekly slots, none set here
     }
 

@@ -77,22 +77,31 @@ export async function toEmailFlowError(res: Response): Promise<EmailFlowError> {
   return new EmailFlowError("unknown");
 }
 
+/** Same limit as the API (MAX_EMAILED_TOKEN_LENGTH in backend/app/auth/schemas.py). */
+export const MAX_TOKEN_LENGTH = 512;
+
 /**
  * Read `token` from the current address once and remove it from the address
  * bar and history, so it doesn't stay in the URL, history or a shared link.
- * Returns null when there is none.
+ * Returns null when there is none, or when it can't be a real token (too
+ * long: a broken link).
+ *
+ * `replaceState` gets `null` on purpose: Next's patched replaceState only
+ * updates its router (useSearchParams, later navigations) when the state has
+ * no Next internals; it copies those itself.
  */
 export function takeTokenFromLocation(
   location: Pick<Location, "search" | "pathname" | "hash">,
-  history: Pick<History, "replaceState" | "state">,
+  history: Pick<History, "replaceState">,
 ): string | null {
   const params = new URLSearchParams(location.search);
   const token = params.get("token");
   if (token === null) return null;
   params.delete("token");
   const query = params.toString();
-  history.replaceState(history.state, "", location.pathname + (query ? `?${query}` : "") + location.hash);
-  return token.trim() || null;
+  history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash);
+  const trimmed = token.trim();
+  return trimmed && trimmed.length <= MAX_TOKEN_LENGTH ? trimmed : null;
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");

@@ -5,6 +5,7 @@ import {
   EmailFlowError,
   emailFlowErrorMessage,
   forgotPassword,
+  MAX_TOKEN_LENGTH,
   resendVerification,
   takeTokenFromLocation,
   toEmailFlowError,
@@ -54,7 +55,7 @@ describe("toEmailFlowError", () => {
 
 describe("takeTokenFromLocation (token leaves the address bar)", () => {
   function fakeHistory() {
-    return { state: { k: 1 }, replaceState: vi.fn() };
+    return { replaceState: vi.fn() };
   }
 
   it("returns the token and removes only it from the URL", () => {
@@ -64,19 +65,35 @@ describe("takeTokenFromLocation (token leaves the address bar)", () => {
       history,
     );
     expect(token).toBe("abc.DEF_123");
-    expect(history.replaceState).toHaveBeenCalledWith({ k: 1 }, "", "/reset-password?x=1");
+    expect(history.replaceState).toHaveBeenCalledWith(null, "", "/reset-password?x=1");
   });
 
   it("leaves a clean path when the token was the only parameter", () => {
     const history = fakeHistory();
     takeTokenFromLocation({ pathname: "/verify-email", search: "?token=t", hash: "" }, history);
-    expect(history.replaceState).toHaveBeenCalledWith({ k: 1 }, "", "/verify-email");
+    expect(history.replaceState).toHaveBeenCalledWith(null, "", "/verify-email");
   });
 
   it("no token: returns null and doesn't touch history", () => {
     const history = fakeHistory();
     expect(takeTokenFromLocation({ pathname: "/verify-email", search: "", hash: "" }, history)).toBeNull();
     expect(history.replaceState).not.toHaveBeenCalled();
+  });
+
+  it("passes null state so Next's router also drops the token", () => {
+    const history = fakeHistory();
+    takeTokenFromLocation({ pathname: "/verify-email", search: "?token=t", hash: "" }, history);
+    expect(history.replaceState.mock.calls[0][0]).toBeNull();
+  });
+
+  it("a token longer than the API allows is a broken link: null, and still removed", () => {
+    const history = fakeHistory();
+    const long = "a".repeat(MAX_TOKEN_LENGTH + 1);
+    expect(takeTokenFromLocation({ pathname: "/reset-password", search: `?token=${long}`, hash: "" }, history)).toBeNull();
+    expect(history.replaceState).toHaveBeenCalledWith(null, "", "/reset-password");
+    expect(
+      takeTokenFromLocation({ pathname: "/reset-password", search: `?token=${"a".repeat(MAX_TOKEN_LENGTH)}`, hash: "" }, fakeHistory()),
+    ).toHaveLength(MAX_TOKEN_LENGTH);
   });
 
   it("an empty token is null but is still removed from the URL", () => {

@@ -60,7 +60,8 @@ export default function ResetPasswordPage() {
       markPasswordReset();
       router.replace("/login");
     } catch (err) {
-      if (err instanceof EmailFlowError && err.code === "invalid_token") {
+      // The form already checks the password, so a 422 means the token is bad.
+      if (err instanceof EmailFlowError && (err.code === "invalid_token" || err.code === "invalid")) {
         tokenRef.current = null;
         setLinkState("invalid");
       } else {

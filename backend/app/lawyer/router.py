@@ -308,7 +308,6 @@ def accept_lawyer_request(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     db.commit()
-    db.refresh(req)
     return LawyerRequestResponse.model_validate(req).model_copy(
         update={"case_id": case.id}
     )
@@ -333,7 +332,6 @@ def decline_lawyer_request(
     except InvalidRequestTransitionError as exc:
         raise _not_sent(exc) from exc
     db.commit()
-    db.refresh(req)
     return LawyerRequestResponse.model_validate(req)
 
 

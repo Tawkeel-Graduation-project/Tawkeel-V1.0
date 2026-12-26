@@ -201,10 +201,13 @@ def retire_repealed(
     if not old:
         return 0
     required = full_text_of(articles) if full_text is None else full_text
+    # Search skips rows without an embedding, so those don't count as stored.
     stored = {
         (name, number)
         for name, number in session.execute(
-            select(LegalChunk.source_name, LegalChunk.article_number)
+            select(LegalChunk.source_name, LegalChunk.article_number).where(
+                LegalChunk.embedding.is_not(None)
+            )
         )
     }
     missing = [a for a in required if (a.source_name, a.article_number) not in stored]
@@ -222,11 +225,18 @@ def retire_or_warn(session: Session, articles: list[Article]) -> tuple[int, str 
     """``retire_repealed``, but a law that can't be retired yet is a warning.
 
     The new articles are already stored by then, so the load itself worked.
+    Reading the full text can also fail (missing file, bad JSON, bad line):
+    then nothing is deleted either.
     """
     try:
         return retire_repealed(session, articles), None
     except RuntimeError as exc:
         return 0, str(exc)
+    except (OSError, ValueError, KeyError) as exc:
+        return 0, (
+            f"the new law's full text could not be read "
+            f"({type(exc).__name__}: {exc}); the repealed law was kept."
+        )
 
 
 def main(argv: list[str] | None = None) -> None:

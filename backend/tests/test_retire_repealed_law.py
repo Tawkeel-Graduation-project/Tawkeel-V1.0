@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+import scripts.load_corpus as load_corpus
 from scripts.load_corpus import (
     DEFAULT_CORPUS,
     FULL_TEXT,
@@ -132,8 +133,6 @@ def test_the_whole_law_stored_deletes_the_old_one_even_from_a_part() -> None:
 def test_a_repealing_law_with_no_full_text_listed_keeps_the_old_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import scripts.load_corpus as load_corpus
-
     monkeypatch.setattr(load_corpus, "FULL_TEXT", {})
     session = session_with(stored_pairs(new_law()))
     with pytest.raises(RuntimeError, match="No full text listed"):
@@ -150,3 +149,29 @@ def test_a_partial_load_warns_instead_of_failing() -> None:
         warning is not None and "301 articles of the new law are not stored" in warning
     )
     session.commit.assert_not_called()
+
+
+def test_an_unreadable_full_text_warns_and_keeps_the_old_law(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Noura's example: the full-text file is missing or has a bad line."""
+    session = session_with(stored_pairs(new_law()))
+    monkeypatch.setitem(load_corpus.FULL_TEXT, NEW, tmp_path / "missing.jsonl")
+    retired, warning = retire_or_warn(session, new_law())
+    assert retired == 0 and warning is not None
+    assert "FileNotFoundError" in warning and "the repealed law was kept" in warning
+
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("{not json\n", encoding="utf-8")
+    monkeypatch.setitem(load_corpus.FULL_TEXT, NEW, bad)
+    retired, warning = retire_or_warn(session, new_law())
+    assert retired == 0 and warning is not None and "not valid JSON" in warning
+    session.execute.assert_not_called()
+    session.commit.assert_not_called()
+
+
+def test_only_rows_with_an_embedding_count_as_stored() -> None:
+    session = session_with(stored_pairs(new_law()), deleted=1)
+    retire_repealed(session, new_law(), full_text=new_law())
+    select_sql = str(session.execute.call_args_list[0].args[0])
+    assert "legal_chunks.embedding IS NOT NULL" in select_sql

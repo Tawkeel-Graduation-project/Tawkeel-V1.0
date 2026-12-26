@@ -47,7 +47,7 @@ uv sync --locked
 set -a; . ../.env; set +a
 export PYTHONPATH=..
 uv run alembic upgrade head
-uv run python -m scripts.seed          # local development accounts
+ALLOW_DEV_SEED=1 uv run python -m scripts.seed   # local development accounts
 uv run python -m scripts.load_corpus   # labour-law articles, once
 uv run uvicorn app.main:app --reload --reload-dir . --reload-dir ../services
 ```

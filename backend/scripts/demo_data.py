@@ -13,6 +13,7 @@ from ``DEMO_PASSWORD``; it is never written here.
 from __future__ import annotations
 
 import os
+import sys
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
@@ -23,6 +24,7 @@ from services.lawyers.verification_states import VerificationStatus
 from services.legal.consent import missing_account_consents, record_consent
 from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.auth.schemas import MAX_PASSWORD_LENGTH
@@ -149,7 +151,19 @@ def database_url() -> str:
     url = os.environ.get("DATABASE_URL", "")
     if not url:
         raise DemoSetupError("DATABASE_URL is not set.")
+    try:
+        make_url(url)
+    except (ValueError, SQLAlchemyError):
+        # Never echo it, nor the error: both can hold the database password.
+        raise DemoSetupError("DATABASE_URL is not a valid URL.") from None
     return url
+
+
+def database_name(url: str) -> str:
+    """The database this URL opens; empty when the URL doesn't name it."""
+    parsed = make_url(url)
+    name = parsed.query.get("dbname") or parsed.database or ""
+    return name if isinstance(name, str) else name[-1]
 
 
 def database_hosts(url: str) -> list[str]:
@@ -178,6 +192,8 @@ def uses_service(url: str) -> bool:
 
 
 def is_local_database(url: str) -> bool:
+    """By host name only. A tunnel (``ssh -L``, a cloud proxy) to a deployed
+    database looks local too, so never rely on this alone."""
     return not uses_service(url) and all(
         h.lower() in LOCAL_HOSTS for h in database_hosts(url)
     )
@@ -185,12 +201,22 @@ def is_local_database(url: str) -> bool:
 
 def describe_database(url: str) -> str:
     """Host and database name only: never the user or the password."""
-    label = f"{', '.join(database_hosts(url))}/{make_url(url).database}"
+    label = f"{', '.join(database_hosts(url))}/{database_name(url)}"
     return f"{label} (or what the service file says)" if uses_service(url) else label
 
 
 def make_engine(url: str):
     return create_engine(make_url(url).set(drivername="postgresql+psycopg"))
+
+
+def report_failure(command: str, exc: SQLAlchemyError) -> int:
+    """Exit code 1 and the class name only: driver messages can quote values."""
+    print(
+        f"{command} failed ({type(exc).__name__}); nothing was changed. Check that "
+        "the database is reachable and its migrations are up to date.",
+        file=sys.stderr,
+    )
+    return 1
 
 
 # --- accounts ---------------------------------------------------------------

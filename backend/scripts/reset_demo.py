@@ -4,7 +4,8 @@ Run from backend/, with DATABASE_URL and DEMO_PASSWORD set:
 
     uv run python -m scripts.reset_demo --dry-run   # count, change nothing
     uv run python -m scripts.reset_demo
-    uv run python -m scripts.reset_demo --yes       # needed for a remote database
+    uv run python -m scripts.reset_demo --yes       # a remote database: also asks
+                                                    # you to type its name
 
 Deletes what the demo accounts produced (chats, intakes, requests, cases and
 their notes, meetings, documents, notifications), then restores the accounts as
@@ -25,6 +26,7 @@ from dataclasses import dataclass, field
 
 from services.security.deletion import SCRUBBED, TEXT_BEARING_ACTIONS
 from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -48,6 +50,7 @@ from scripts.demo_data import (
     DEMO_PROFILE_IDS,
     DEMO_USER_IDS,
     DemoSetupError,
+    database_name,
     database_url,
     demo_password,
     describe_database,
@@ -55,6 +58,7 @@ from scripts.demo_data import (
     find_demo_users,
     is_local_database,
     make_engine,
+    report_failure,
 )
 
 # Every table linked to a user (services.security.deletion.user_linked_tables).
@@ -248,6 +252,19 @@ def reset_demo(session: Session, password: str) -> ResetResult:
     return result
 
 
+def _confirm_remote(url: str) -> None:
+    """Someone at a keyboard types the database's name, or nothing happens."""
+    name = database_name(url)
+    if not name:
+        raise DemoSetupError("DATABASE_URL must name the database.")
+    try:
+        typed = input("Type the name of the database to reset it: ")
+    except EOFError:
+        typed = ""
+    if typed.strip() != name:
+        raise DemoSetupError("The name does not match.")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m scripts.reset_demo",
@@ -257,18 +274,22 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", help="count the rows, change nothing"
     )
     parser.add_argument(
-        "--yes", action="store_true", help="allow a database that is not local"
+        "--yes",
+        action="store_true",
+        help="allow a database that is not local, after typing its name",
     )
     args = parser.parse_args(argv)
     try:
         password = demo_password()
         url = database_url()
         print(f"Database: {describe_database(url)}")
-        if not (args.dry_run or args.yes or is_local_database(url)):
-            raise DemoSetupError(
-                "This database is not local. Check the name above, then run again "
-                "with --yes."
-            )
+        if not (args.dry_run or is_local_database(url)):
+            if not args.yes:
+                raise DemoSetupError(
+                    "This database is not local. Check the name above, then run "
+                    "again with --yes."
+                )
+            _confirm_remote(url)
         with Session(make_engine(url)) as session:
             result = reset_demo(session, password)
             if args.dry_run:
@@ -278,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     except DemoSetupError as exc:
         print(f"Demo reset refused: {exc}", file=sys.stderr)
         return 2
+    except SQLAlchemyError as exc:
+        return report_failure("Demo reset", exc)
 
     for name, count in result.counts.items():
         print(f"  {name}: {count}")

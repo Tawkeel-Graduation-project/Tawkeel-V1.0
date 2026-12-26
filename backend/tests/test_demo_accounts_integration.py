@@ -22,7 +22,7 @@ from services.requests.send import (
 from services.requests.service import accept_request, decline_request
 from services.security.deletion import delete_user_personal_data, user_linked_tables
 from sqlalchemy import create_engine, func, select, true
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.auth.email import normalize_email
@@ -62,6 +62,7 @@ from scripts.demo_data import (
     LAWYER_SECOND,
     DemoSetupError,
     database_hosts,
+    database_name,
     demo_password,
     describe_database,
     ensure_demo_accounts,
@@ -691,10 +692,106 @@ def test_the_development_seed_refuses_a_remote_database(
     monkeypatch, capsys, no_engine
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", REMOTE)
+    monkeypatch.setenv("ALLOW_DEV_SEED", "1")  # not enough for a remote one
     assert seed_module.main([]) == 2
     out = "".join(capsys.readouterr())
     assert "--demo" in out and "dpg-example.render.com" in out
     assert "s3cret-pw" not in out
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "true"])
+def test_the_development_seed_needs_an_opt_in(
+    monkeypatch, capsys, no_engine, value
+) -> None:
+    """A tunnel to a deployed database looks local."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost:5433/tawkeel")
+    if value is None:
+        monkeypatch.delenv("ALLOW_DEV_SEED", raising=False)
+    else:
+        monkeypatch.setenv("ALLOW_DEV_SEED", value)
+    assert seed_module.main([]) == 2
+    captured = capsys.readouterr()
+    assert "localhost/tawkeel" in captured.out
+    assert "ALLOW_DEV_SEED=1" in captured.err and "tunnel" in captured.err
+
+
+def test_the_development_seed_runs_when_allowed(commands, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("ALLOW_DEV_SEED", "1")
+    assert seed_module.main([]) == 0
+    assert "Seed finished" in capsys.readouterr().out
+
+
+def _type(monkeypatch, answer: str | None) -> None:
+    def typed(_prompt: str) -> str:
+        if answer is None:
+            raise EOFError  # no keyboard: a script or a scheduled job
+        return answer
+
+    monkeypatch.setattr("builtins.input", typed)
+
+
+@pytest.mark.parametrize("answer", [None, "", "yes", "Tawkeel", "tawkeel2"])
+def test_the_remote_reset_needs_the_name_typed(
+    monkeypatch, capsys, no_engine, answer
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", REMOTE)
+    monkeypatch.setenv("DEMO_PASSWORD", PASSWORD)
+    _type(monkeypatch, answer)
+    assert reset_module.main(["--yes"]) == 2
+    assert "does not match" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        (REMOTE, "tawkeel"),
+        ("postgresql://u:p@h/shown?dbname=opened", "opened"),
+        ("postgresql://u:p@h", ""),
+    ],
+)
+def test_the_name_to_type_is_the_database_that_opens(url, name) -> None:
+    assert database_name(url) == name
+
+
+def test_a_remote_url_without_a_name_is_refused(monkeypatch, no_engine) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@dpg-example.render.com")
+    monkeypatch.setenv("DEMO_PASSWORD", PASSWORD)
+    _type(monkeypatch, "")
+    assert reset_module.main(["--yes"]) == 2
+
+
+COMMANDS = [(seed_module, []), (seed_module, ["--demo"]), (reset_module, [])]
+
+
+@pytest.mark.parametrize(("module", "argv"), COMMANDS)
+def test_database_errors_show_only_their_class(
+    monkeypatch, capsys, module, argv
+) -> None:
+    def fail(_url):
+        raise OperationalError("SELECT s3cret-sql", {}, Exception("s3cret-pw"))
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/t")
+    monkeypatch.setenv("DEMO_PASSWORD", PASSWORD)
+    monkeypatch.setenv("ALLOW_DEV_SEED", "1")
+    monkeypatch.setattr(module, "make_engine", fail)
+    assert module.main(argv) == 1
+    captured = capsys.readouterr()
+    assert "failed (OperationalError); nothing was changed" in captured.err
+    assert "s3cret" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(("module", "argv"), COMMANDS)
+@pytest.mark.parametrize("url", ["not a url", "postgresql://u:p@h:s3cret/t"])
+def test_a_bad_database_url_is_never_echoed(
+    monkeypatch, capsys, no_engine, module, argv, url
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("DEMO_PASSWORD", PASSWORD)
+    monkeypatch.setenv("ALLOW_DEV_SEED", "1")
+    assert module.main(argv) == 2
+    captured = capsys.readouterr()
+    assert "not a valid URL" in captured.err
+    assert "s3cret" not in captured.out + captured.err
 
 
 def test_the_reset_needs_yes_on_a_remote_database(
@@ -704,6 +801,7 @@ def test_the_reset_needs_yes_on_a_remote_database(
     monkeypatch.setenv("DEMO_PASSWORD", PASSWORD)
     assert reset_module.main([]) == 2
     assert "--yes" in capsys.readouterr().err
+    _type(monkeypatch, "tawkeel")
     with pytest.raises(AssertionError, match="connected"):
         reset_module.main(["--yes"])
 

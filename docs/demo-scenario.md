@@ -161,7 +161,7 @@ From `backend/`, in a shell with `DATABASE_URL` and `DEMO_PASSWORD` set and `PYT
 uv run python -m scripts.seed --demo             # create or restore the four accounts
 uv run python -m scripts.reset_demo --dry-run    # show what a reset would delete
 uv run python -m scripts.reset_demo              # clean up after a rehearsal
-uv run python -m scripts.reset_demo --yes        # the same, on a remote database
+uv run python -m scripts.reset_demo --yes        # the same, on a remote database: asks you to type its name
 ```
 
 - `DEMO_PASSWORD`: 12 characters or more, chosen by the team and shared privately. Never commit it. The passwords already published in this repository are refused.
@@ -169,8 +169,10 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 - Both can be run again safely. They only touch accounts whose id **and** email are the demo ones, and stop without changing anything if another account uses either.
 - The reset deletes the demo accounts' chats, intakes, requests, cases, notes, meetings, documents and notifications, and signs them out everywhere: log in again afterwards. Audit events and consents stay, unlinked, with note text removed; a new run still starts with an empty timeline.
 - A request between a demo account and a real person (possible only before the two were kept apart) is kept and reported.
+- With `--yes` on a remote database, the reset asks you to type the database's name. Without a keyboard (a script, a scheduled job) it is refused.
+- **A tunnel looks local.** Through `ssh -L` or a cloud proxy a deployed database is at `localhost`, so the reset runs without `--yes` and without asking. It still touches only the demo accounts, but read the printed name first, or use `--dry-run`.
 - "Remote" means anything not certainly local: `PGHOST`, `PGHOSTADDR` and `?hostaddr=` count, and a connection service (`?service=`, `PGSERVICE`, `PGSERVICEFILE`) is never treated as local.
-- Plain `scripts.seed` is for local development and refuses a remote database: its password is published in this repository.
+- Plain `scripts.seed` is for local development refuses a remote database, and needs `ALLOW_DEV_SEED=1` even on a local one: its password is published in this repository.
 - The backend image doesn't include these scripts. Run them from a laptop, with the deployed database's external URL. Never paste that URL in chat, tickets or screenshots (SCRUM-609).
 
 ## Pre-demo checklist
@@ -195,7 +197,7 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 
 ### 5 minutes before
 
-- [ ] `scripts.reset_demo --yes`, last. It clears the warm-up chat and keeps the saved answer.
+- [ ] `scripts.reset_demo --yes`, last; type the database's name when asked. It clears the warm-up chat and keeps the saved answer.
 - [ ] Log in to both windows. The client home shows «لا توجد طلبات بعد», the lawyer's inbox is empty.
 - [ ] The question and the intake message are in a text file, ready to paste.
 - [ ] No wrong password attempts: five failures lock an email for 15 minutes.

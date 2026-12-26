@@ -2,21 +2,27 @@
 
 Run from backend/:
 
-    uv run python -m scripts.seed           # development accounts, local only
-    uv run python -m scripts.seed --demo    # the demo accounts (SCRUM-443)
+    ALLOW_DEV_SEED=1 uv run python -m scripts.seed    # development accounts
+    uv run python -m scripts.seed --demo              # the demo accounts (SCRUM-443)
 
 The development accounts below use a password published in this file, so that
-mode refuses any database that is not local. A deployed database gets ``--demo``
-only: its password comes from ``DEMO_PASSWORD`` (``scripts.demo_data``).
+mode refuses any database that is not local. A tunnel to a deployed database
+looks local, so it also needs ALLOW_DEV_SEED=1: set it for the one command, after
+checking what DATABASE_URL points at, never in .env or a shell profile.
+
+A deployed database gets ``--demo`` only: its password comes from ``DEMO_PASSWORD``
+(``scripts.demo_data``).
 """
 
 import argparse
+import os
 import sys
 from datetime import UTC, datetime, time
 
 from argon2 import PasswordHasher
 from services.legal.consent import missing_account_consents, record_consent
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -34,8 +40,10 @@ from scripts.demo_data import (
     ensure_demo_accounts,
     is_local_database,
     make_engine,
+    report_failure,
 )
 
+ALLOW_ENV = "ALLOW_DEV_SEED"
 DEMO_PASSWORD = "Demo12345!"  # published: development databases only
 
 # weekday: 0 = Monday ... 6 = Sunday (SCRUM-378); local Africa/Cairo times
@@ -205,6 +213,12 @@ def main(argv: list[str] | None = None) -> int:
                 "the development accounts have a published password and this "
                 "database is not local. Use: python -m scripts.seed --demo"
             )
+        if password is None and os.environ.get(ALLOW_ENV) != "1":
+            raise DemoSetupError(
+                "the development accounts have a published password. If the "
+                "database above is your own development one, and not a tunnel to "
+                f"a deployed one, run again with {ALLOW_ENV}=1."
+            )
         with Session(make_engine(url)) as session:
             if password is None:
                 created = seed(session)
@@ -214,6 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     except DemoSetupError as exc:
         print(f"Seed refused: {exc}", file=sys.stderr)
         return 2
+    except SQLAlchemyError as exc:
+        return report_failure("Seed", exc)
     print(f"Seed finished: {created} new users created.")
     if password is not None:
         for account in DEMO_ACCOUNTS:

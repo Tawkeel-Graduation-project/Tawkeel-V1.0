@@ -78,7 +78,8 @@ docs/       Setup, configuration and design documents, evaluation reports
 |---|---|
 | [docs/setup.md](docs/setup.md) | Running locally, the local AI, tests and lint, troubleshooting |
 | [docs/configuration.md](docs/configuration.md) | Every environment setting and its default |
-| [docs/ai.md](docs/ai.md) | How the legal assistant and the intake agent work, the request flow, known limitations |
+| [docs/ai-features.md](docs/ai-features.md) | Each core AI feature: what it does, how it is tested, known limits |
+| [docs/ai.md](docs/ai.md) | Running, tuning and evaluating the legal assistant and the intake agent |
 | [docs/auth.md](docs/auth.md) | Authentication API, tokens, login rate limiting |
 | [docs/integration-plan.md](docs/integration-plan.md) | End-to-end flow from question to case, deployment settings, frontend–backend contract tests |
 | [docs/embedding-model-comparison.md](docs/embedding-model-comparison.md) | Choice of the Arabic embedding model |
@@ -87,4 +88,4 @@ docs/       Setup, configuration and design documents, evaluation reports
 
 ## Status
 
-Graduation project, in development. Known limitations: the law corpus is Labour Law No. 12 of 2003, which was replaced by Law No. 14 of 2025; on a CPU-only machine an answer takes 25–30 seconds; uploaded documents are not stored yet. See [docs/ai.md](docs/ai.md#known-limitations).
+Graduation project, in development. Known limitations: the law corpus is Labour Law No. 12 of 2003, which was replaced by Law No. 14 of 2025; on a CPU-only machine an answer takes 25–30 seconds; uploaded documents are not stored yet. See [docs/ai-features.md](docs/ai-features.md).

@@ -357,15 +357,17 @@ async def test_local_provider_health_needs_the_configured_model(
     monkeypatch, model, answer, healthy
 ) -> None:
     """One request to /v1/models; the bare URL answering is not enough."""
-    urls = []
+    calls = []
 
     def urlopen(request, timeout):
-        urls.append(request.full_url)
+        calls.append((request.full_url, timeout))
         if isinstance(answer, Exception):
             raise answer
         return io.BytesIO(answer)
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    provider = LocalLLMProvider(model_name=model, api_base="http://h:11434/v1")
+    provider = LocalLLMProvider(
+        model_name=model, api_base="http://h:11434/v1", timeout=7
+    )
     assert await provider.health_check() is healthy
-    assert urls == ["http://h:11434/v1/models"]
+    assert calls == [("http://h:11434/v1/models", 7)]  # the provider's own timeout

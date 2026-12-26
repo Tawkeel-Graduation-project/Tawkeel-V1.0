@@ -612,6 +612,19 @@ async def test_health_check_is_false_on_any_error(net, error) -> None:
 
 
 @pytest.mark.anyio
+async def test_health_check_uses_the_provider_timeout(monkeypatch) -> None:
+    timeouts = []
+
+    def urlopen(_request, timeout):
+        timeouts.append(timeout)
+        raise OSError
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    await _provider(timeout=7).health_check()
+    assert timeouts == [7]
+
+
+@pytest.mark.anyio
 async def test_health_check_is_false_when_the_base_is_not_a_url() -> None:
     assert await _provider(api_base="api.openai.com").health_check() is False
 

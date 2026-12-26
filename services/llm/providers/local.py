@@ -413,7 +413,7 @@ class LocalLLMProvider(BaseLLMProvider):
                 req = urllib.request.Request(
                     self._api_url("models"), headers=self._auth_headers()
                 )
-                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     listed = {model["id"] for model in json.load(resp)["data"]}
             except Exception:
                 return False

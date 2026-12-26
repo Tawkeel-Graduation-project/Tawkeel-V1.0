@@ -17,6 +17,7 @@ import app as app_package
 from app import health
 from app.auth.dependencies import get_current_user
 from app.core import readiness as ready
+from app.core.config import Settings
 from app.db.models import User
 from app.db.vector_store import EMBEDDING_DIMENSIONS
 from app.health import get_readiness_probes
@@ -210,6 +211,29 @@ def test_probes_are_quick() -> None:
     assert build_embedder().timeout == 5.0
 
 
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"llm_provider": "local"},
+        {"llm_provider": "openai", "openai_api_key": "sk-1", "openai_model": "m"},
+    ],
+)
+def test_the_model_health_check_is_quick(monkeypatch, settings) -> None:
+    """The provider's own timeout, which readiness lowers to 5 seconds."""
+    configured = Settings(**settings)
+    monkeypatch.setattr(health, "get_settings", lambda: configured)
+    timeouts = []
+
+    def urlopen(_request, timeout):
+        timeouts.append(timeout)
+        raise OSError
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    _build_embedder, build_provider = get_readiness_probes()
+    assert asyncio.run(build_provider().health_check()) is False
+    assert timeouts == [5.0]
+
+
 @pytest.mark.parametrize("name", ["embeddings", "llm"])
 def test_a_probe_that_cannot_be_built_is_a_failed_check(monkeypatch, name) -> None:
     """Wrong settings: 503 with the part's name, not a 500."""
@@ -263,7 +287,77 @@ async def test_no_second_database_probe_while_one_is_running(monkeypatch) -> Non
         assert len(started) == 1
     finally:
         release.set()
-    checker._probe.result(timeout=5)
+    checker._database_probe.running.result(timeout=5)
     monkeypatch.setattr(ready, "CHECK_TIMEOUT_SECONDS", 5)
     assert await database() == "ok"  # it recovers, with a new probe
     assert len(started) == 2
+
+
+class Hanging:
+    """An embedder and a model in one: every call hangs until ``release``."""
+
+    def __init__(self, how: str) -> None:
+        self.how, self.calls, self.release = how, 0, threading.Event()
+
+    async def _hang(self) -> None:
+        self.calls += 1
+        if self.how == "in to_thread":  # like the real ones: urllib in a thread
+            await asyncio.to_thread(self.release.wait, 10)
+        elif self.how == "blocking the loop":
+            self.release.wait(10)
+
+    async def embed_query(self, _text: str) -> list[float]:
+        await self._hang()
+        return [0.1] * EMBEDDING_DIMENSIONS
+
+    async def health_check(self) -> bool:
+        await self._hang()
+        return True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["in to_thread", "blocking the loop"])
+@pytest.mark.parametrize("name", ["embeddings", "llm"])
+async def test_a_hung_probe_leaks_no_threads_and_is_not_repeated(
+    monkeypatch, name, how
+) -> None:
+    monkeypatch.setattr(ready, "check_database", lambda _factory: dict(DATABASE_OK))
+    monkeypatch.setattr(ready, "CHECK_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(ready, "CACHE_SECONDS", 0)
+    checker, hanging = ready.Readiness(), Hanging(how)
+    parts = {"embeddings": Embedder(), "llm": MockLLMProvider(), name: hanging}
+    probe = getattr(checker, f"_{name}_probe")
+
+    async def failed() -> list[str]:
+        result = await checker.check(
+            Mock(), lambda: parts["embeddings"], lambda: parts["llm"]
+        )
+        return [part for part, status in result.checks.items() if status == "failed"]
+
+    try:
+        assert await failed() == [name]  # the other parts still answer
+        assert await failed() == [name]
+        # Counted now: asyncio.run adds one thread to wait for the hung call.
+        threads = threading.active_count()
+        for _ in range(4):
+            assert await failed() == [name]
+        assert hanging.calls == 1
+        assert threading.active_count() <= threads
+    finally:
+        hanging.release.set()
+    await asyncio.to_thread(probe.running.exception, 5)
+    monkeypatch.setattr(ready, "CHECK_TIMEOUT_SECONDS", 5)
+    assert await failed() == []  # it recovers, with a new probe
+    assert hanging.calls == 2
+
+
+@pytest.mark.anyio
+async def test_an_await_that_never_ends_is_cancelled(monkeypatch) -> None:
+    """Nothing blocks the thread here, so the probe itself must end."""
+    monkeypatch.setattr(ready, "check_database", lambda _factory: dict(DATABASE_OK))
+    monkeypatch.setattr(ready, "CHECK_TIMEOUT_SECONDS", 0.2)
+    checker = ready.Readiness()
+    result = await checker.check(Mock(), lambda: Embedder(delay=60), MockLLMProvider)
+    assert result.checks["embeddings"] == "failed"
+    error = await asyncio.to_thread(checker._embeddings_probe.running.exception, 5)
+    assert isinstance(error, TimeoutError)

@@ -93,7 +93,7 @@ class OpenAIProvider(LocalLLMProvider):
                 req = urllib.request.Request(
                     self._api_url(f"models/{model}"), headers=self._auth_headers()
                 )
-                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     return resp.status == 200
             except Exception:  # like the local check: any error is a "no"
                 return False

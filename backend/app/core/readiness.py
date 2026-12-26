@@ -13,10 +13,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Literal
+from typing import Any, Generic, Literal, TypeVar
 
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
@@ -38,6 +38,7 @@ CHECK_TIMEOUT_SECONDS = 10.0
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "alembic"
 
 CheckStatus = Literal["ok", "failed", "skipped"]
+T = TypeVar("T")
 SessionFactory = Callable[[], Session]
 # Builders, not instances: wrong settings make the constructors raise, and that
 # must be reported as a failed check too.
@@ -128,12 +129,32 @@ async def _llm(build: Callable[[], BaseLLMProvider]) -> None:
         raise CheckFailed("the model did not answer its health check")
 
 
-async def _run(name: str, check: Awaitable[None]) -> CheckStatus:
-    try:
+def _in_thread(check: Coroutine[Any, Any, None]) -> None:
+    """Run an async check in the probe's own thread. The time limit ends a hung
+    await; ``asyncio.run`` then waits for any blocking call the check started
+    with ``to_thread``, so the probe counts as running until that ends too."""
+
+    async def limited() -> None:
         await asyncio.wait_for(check, CHECK_TIMEOUT_SECONDS)
-    except Exception as exc:
-        return _failed(name, exc)
-    return "ok"
+
+    asyncio.run(limited())
+
+
+class _Probe(Generic[T]):
+    """One check in its own thread, never twice at the same time. A thread can't
+    be stopped, so one that timed out may still be running: the next call waits
+    for that one instead of starting another next to it."""
+
+    def __init__(self, name: str) -> None:
+        self._executor = ThreadPoolExecutor(1, thread_name_prefix=f"readiness-{name}")
+        self.running: Future[T] | None = None
+
+    async def run(self, check: Callable[[], T]) -> T:
+        if self.running is None or self.running.done():
+            self.running = self._executor.submit(check)
+        return await asyncio.wait_for(
+            asyncio.wrap_future(self.running), CHECK_TIMEOUT_SECONDS
+        )
 
 
 class Readiness:
@@ -142,22 +163,28 @@ class Readiness:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._last: tuple[float, ReadinessDetails] | None = None
-        self._executor = ThreadPoolExecutor(1, thread_name_prefix="readiness-db")
-        self._probe: Future[dict[str, CheckStatus]] | None = None
+        self._database_probe = _Probe[dict[str, CheckStatus]]("database")
+        self._embeddings_probe = _Probe[None]("embeddings")
+        self._llm_probe = _Probe[None]("llm")
 
     async def _database(
         self, session_factory: SessionFactory
     ) -> dict[str, CheckStatus]:
-        """A thread can't be stopped, so one that timed out may still be running.
-        Wait for that one instead of starting another next to it."""
-        if self._probe is None or self._probe.done():
-            self._probe = self._executor.submit(check_database, session_factory)
         try:
-            return await asyncio.wait_for(
-                asyncio.wrap_future(self._probe), CHECK_TIMEOUT_SECONDS
+            return await self._database_probe.run(
+                lambda: check_database(session_factory)
             )
         except Exception as exc:
             return dict.fromkeys(DATABASE_CHECKS, _failed("database", exc))
+
+    async def _part(
+        self, name: str, probe: _Probe[None], check: Callable[[], None]
+    ) -> CheckStatus:
+        try:
+            await probe.run(check)
+        except Exception as exc:
+            return _failed(name, exc)
+        return "ok"
 
     async def check(
         self,
@@ -170,8 +197,16 @@ class Readiness:
                 return self._last[1]
             database, embeddings, llm = await asyncio.gather(
                 self._database(session_factory),
-                _run("embeddings", _embeddings(build_embedder)),
-                _run("llm", _llm(build_provider)),
+                self._part(
+                    "embeddings",
+                    self._embeddings_probe,
+                    lambda: _in_thread(_embeddings(build_embedder)),
+                ),
+                self._part(
+                    "llm",
+                    self._llm_probe,
+                    lambda: _in_thread(_llm(build_provider)),
+                ),
             )
             checks = {**database, "embeddings": embeddings, "llm": llm}
             result = ReadinessDetails(

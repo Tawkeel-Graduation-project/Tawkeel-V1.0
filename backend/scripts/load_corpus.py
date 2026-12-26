@@ -335,7 +335,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--keep-repealed",
         action="store_true",
-        help="don't remove laws these files repeal; needed to load a repealed law",
+        help=(
+            "don't remove laws these files repeal; needed to load a repealed law. "
+            "With --replace, a repealed law stays only if its file is listed too"
+        ),
     )
     args = parser.parse_args(argv)
     if args.replace and not args.paths:

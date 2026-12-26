@@ -101,7 +101,7 @@ if missed, breaks the demo without an obvious error:
 | `TRUSTED_PROXY_HOPS` | backend | `1` on Render, and on a VPS behind one nginx. If missed, every visitor counts as the proxy's IP and shares one login and guest limit. Check it after deploying ([how](configuration.md#client-ip-behind-a-proxy)). |
 | `LLM_PROVIDER=ollama`, `LLM_MODEL`, `LLM_API_BASE` | backend | The default provider is `mock`: the assistant and intake agent give canned answers. |
 | `EMBEDDING_MODEL`, `EMBEDDING_API_BASE` | backend | Needed for search; without it every question ends in "no reliable source". |
-| `RETRIEVAL_MIN_SCORE` | backend | Calibrated value (`.env.example` suggests `0.40`; use `scripts.measure_retrieval`). |
+| `RETRIEVAL_MIN_SCORE` | backend | Calibrated value (`.env.example` suggests `0.43`, measured on Law 14/2025; use `scripts.measure_retrieval`). |
 | `JWT_SECRET_KEY`, `DATABASE_URL` | backend | Required to start at all. |
 
 `docker-compose.yml` currently only passes the database, JWT and rate-limit

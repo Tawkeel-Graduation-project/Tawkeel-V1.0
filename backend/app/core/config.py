@@ -231,6 +231,9 @@ class Settings(BaseSettings):
     intake_abandon_after_hours: float = Field(default=24.0, gt=0, le=720)
     # scripts.expire_requests closes a request no lawyer answered for this long.
     request_expire_after_hours: int = Field(default=48, ge=1, le=720)
+    # Requests a client can send in 24 hours: to one lawyer, and in all.
+    request_limit_per_lawyer: int = Field(default=3, ge=1, le=1000)
+    request_limit_per_client: int = Field(default=10, ge=1, le=1000)
 
     model_config = SettingsConfigDict(
         env_file=REPOSITORY_ROOT / ".env",

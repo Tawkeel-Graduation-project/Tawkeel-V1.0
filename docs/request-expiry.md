@@ -21,6 +21,33 @@ A request a lawyer has not answered (`sent`) can end in two more ways: the clien
 | 404 | No such request |
 | 409 | No longer `sent`: `{"detail": "This request is already accepted"}` (or `declined`, `expired`, `cancelled`). Reload it: the lawyer may have just answered |
 
+## Send limits
+
+`POST /client/intakes/{id}/send` refuses a client who sent too many requests in the last 24 hours. Otherwise sending and cancelling could be repeated to flood a lawyer with notifications.
+
+| Limit | Setting | Default |
+|---|---|---|
+| To the same lawyer | `REQUEST_LIMIT_PER_LAWYER` | 3 |
+| To all lawyers | `REQUEST_LIMIT_PER_CLIENT` | 10 |
+
+- Every request counts, however it ended: cancelled, declined and expired too. A refused send does not count.
+- The count comes from the `requests` table, so a restart does not reset it, and two sends at once cannot both take the last place.
+- After a cancel, a decline or an expiry the client can still send to another lawyer, up to the second limit.
+
+The answer is 429, with `Retry-After` in seconds:
+
+```json
+{"detail": {"code": "lawyer_request_limit", "message_ar": "…", "retryable": false, "retry_after_seconds": 81234}}
+```
+
+- `code`: `lawyer_request_limit` (another lawyer still works) or `client_request_limit` (no lawyer works for now).
+- `retry_after_seconds`: the same as `Retry-After`, which a browser on another origin can't read. It is when this same send can go through, so with both limits reached it is the longer wait.
+- `retryable: false`: don't retry automatically or show a retry button; show `message_ar`.
+
+## When someone deletes their account at the same moment
+
+Sending, cancelling, accepting, declining, unverifying a lawyer and deleting an account take their database locks in one order: lawyer profile, users, intake, requests. So they wait for each other, the deletion always completes, and the other call gets a 409 with the final state (`deleted` if the client's data is gone), or a 404 for a send. New code that changes a request must go through `transition_request`, which does this. The expiry job locks the request first, but gives up after half a second and tries again on its next run.
+
 ## The expiry job
 
 **On any database that already holds old requests, run it with `--dry-run` first.** The first real run closes every overdue request at once and notifies both sides, and that cannot be undone.

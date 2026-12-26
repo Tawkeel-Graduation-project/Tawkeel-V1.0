@@ -43,10 +43,11 @@ from app.client.router import (
 from app.client.schemas import ChatRequest, ChatResponse
 from app.core.config import Settings, get_settings
 from app.core.timestamps import UTCDateTime
+from app.credits.charging import QuestionCharge
 from app.db.models import Conversation, GuestSession
 from app.db.session import get_db
-from app.guest.dependencies import get_guest_session
-from app.guest.quota import enforce_guest_question_quota
+from app.guest.dependencies import get_guest_session, require_guest_notice
+from app.guest.quota import get_guest_question_charge
 
 router = APIRouter()
 
@@ -254,30 +255,38 @@ def _chat_conversation(
 async def ask_legal_assistant_as_guest(
     payload: ChatRequest,
     db: Session = Depends(get_db),
-    session: GuestSession = Depends(enforce_guest_question_quota),
+    session: GuestSession = Depends(require_guest_notice),
     settings: Settings = Depends(get_settings),
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_guest_question_charge),
 ) -> ChatResponse:
-    """Same as ``POST /client/chat``, for a guest who accepted the notice."""
+    """Same as ``POST /client/chat``, for a guest who accepted the notice. Costs
+    one of the session's free questions (SCRUM-542)."""
     conversation = _chat_conversation(db, session, payload)
     usage_id = str(session.id)
     check_budget(guest_session_id=usage_id, purpose=CHAT)
-    with track_degraded() as degraded:  # SCRUM-487
-        conversation_id, reply = await ask(
-            db,
-            guest_session_id=session.id,
-            conversation=conversation,
-            question=payload.question.strip(),
-            embedder=embedder,
-            provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
-            rag=_rag_settings(settings),
-            cache=cache,
-        )
+    credit.charge(conversation.id if conversation else None)
+    try:
+        with track_degraded() as degraded:  # SCRUM-487
+            conversation_id, reply = await ask(
+                db,
+                guest_session_id=session.id,
+                conversation=conversation,
+                question=payload.question.strip(),
+                embedder=embedder,
+                provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+                rag=_rag_settings(settings),
+                cache=cache,
+            )
+    except BaseException:
+        credit.settle(None)
+        raise
     return ChatResponse(
         conversation_id=conversation_id,
         reply=reply,
+        credits_remaining=credit.settle(reply.kind, conversation_id),
         **degraded_fields(degraded.used),
     )
 
@@ -286,11 +295,12 @@ async def ask_legal_assistant_as_guest(
 async def ask_legal_assistant_stream_as_guest(
     payload: ChatRequest,
     db: Session = Depends(get_db),
-    session: GuestSession = Depends(enforce_guest_question_quota),
+    session: GuestSession = Depends(require_guest_notice),
     settings: Settings = Depends(get_settings),
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_guest_question_charge),
 ):
     """Same as ``POST /client/chat/stream``, for a guest who accepted the notice."""
     conversation = _chat_conversation(db, session, payload)
@@ -299,6 +309,8 @@ async def ask_legal_assistant_stream_as_guest(
         check_budget(guest_session_id=usage_id, purpose=CHAT)
     except BudgetExceededError as exc:
         return chat_stream_error(exc)
+    # Before the stream starts, so a refusal is plain JSON with its status.
+    remaining = credit.charge(conversation.id if conversation else None)
     bound = bind_usage(provider, guest_session_id=usage_id, purpose=CHAT)
     events = ask_stream(
         db,
@@ -310,7 +322,7 @@ async def ask_legal_assistant_stream_as_guest(
         rag=_rag_settings(settings),
         cache=cache,
     )
-    return chat_stream_response(events, bound)
+    return chat_stream_response(events, bound, credit, remaining)
 
 
 @router.get("/conversations", response_model=list[GuestConversationResponse])

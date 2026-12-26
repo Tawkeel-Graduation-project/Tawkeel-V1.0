@@ -1,0 +1,497 @@
+"""Send limits, and requests against a data deletion (SCRUM-575).
+
+Everything here is really committed, each API call on its own connection, as in
+production. ``Calls.meet`` stops one call in the middle until another one waits
+for its locks, so each race happens every time.
+"""
+
+import os
+import threading
+import time
+import uuid
+from datetime import timedelta
+
+import pytest
+from fastapi import Depends, Header
+from fastapi import Request as HttpRequest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, func, select, text
+from sqlalchemy.orm import Session
+
+from app.auth.dependencies import get_current_user
+from app.auth.security import hash_password
+from app.core.config import get_settings
+from app.db.models import LawyerProfile, Notification, Request, User
+from app.db.session import get_db
+from app.main import app
+
+if not os.environ.get("TEST_DATABASE_URL"):
+    if os.environ.get("CI"):
+        pytest.fail(
+            "TEST_DATABASE_URL is required in CI but was not set.", pytrace=False
+        )
+    pytest.skip(
+        "TEST_DATABASE_URL is not set; skipping database integration tests.",
+        allow_module_level=True,
+    )
+
+from test_request_send_integration import (  # noqa: E402
+    _cleanup,
+    _intake,
+    _lawyer,
+    _user,
+)
+
+DAY = 24 * 3600
+PASSWORD = "correct horse battery"
+WAITING = text(
+    "SELECT count(*) FROM pg_stat_activity "
+    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+)
+
+
+@pytest.fixture(scope="module")
+def engine():
+    url = os.environ["TEST_DATABASE_URL"].replace(
+        "postgresql://", "postgresql+psycopg://", 1
+    )
+    engine = create_engine(url, connect_args={"options": "-c timezone=UTC"})
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def people(engine):
+    """make(role) -> user id; make.intake(owner id) -> intake id. All committed,
+    and removed afterwards."""
+    users, intakes = set(), set()
+    password_hash = hash_password(PASSWORD)
+
+    class Make:
+        def __call__(self, role: str) -> uuid.UUID:
+            with Session(engine) as db:
+                user = (
+                    db.get(User, _lawyer(db).user_id)
+                    if role == "lawyer"
+                    else _user(db, role=role)
+                )
+                user.password_hash = password_hash
+                db.commit()
+                users.add(user.id)
+                return user.id
+
+        def intake(self, owner: uuid.UUID) -> uuid.UUID:
+            with Session(engine) as db:
+                intakes.add(wf_id := _intake(db, db.get(User, owner)).id)
+                return wf_id
+
+    yield Make()
+    _cleanup(engine, users, intakes)
+
+
+class Calls:
+    """The real routes, for a client, a lawyer and an admin."""
+
+    def __init__(self, engine, http: TestClient, people) -> None:
+        self.engine, self.http, self.people = engine, http, people
+        self.pauses: dict[str, tuple[tuple[str, ...], object]] = {}
+        self.after_commit: dict[str, object] = {}
+        self.blocked = True  # did the second call of ``meet`` really wait?
+        self.client, self.admin = people("client"), people("admin")
+        self.lawyer, self.profile = self.new_lawyer()
+        self.intake = people.intake(self.client)
+
+    def new_lawyer(self) -> tuple[uuid.UUID, uuid.UUID]:
+        """(user id, profile id)"""
+        user_id = self.people("lawyer")
+        with Session(self.engine) as db:
+            profile_id = db.scalar(
+                select(LawyerProfile.id).where(LawyerProfile.user_id == user_id)
+            )
+        return user_id, profile_id
+
+    # --- What the app's dependencies are replaced with
+
+    def session(self, request: HttpRequest):
+        name = request.url.path.rsplit("/", 1)[1]
+        with (
+            self.engine.connect() as conn,
+            Session(conn, autoflush=False, expire_on_commit=False) as db,
+        ):
+            conn.info["call"] = name
+            event.listen(
+                db, "after_commit", lambda _: self.after_commit.pop(name, int)()
+            )
+            yield db
+            conn.info.pop("call", None)
+
+    def on_statement(self, conn, _cursor, statement, *_) -> None:
+        call = conn.info.get("call")
+        at, then = self.pauses.get(call, ((), None))
+        if then and all(part in statement for part in at):
+            del self.pauses[call]
+            then()
+
+    # --- Calls
+
+    def post(self, who, path: str, body=None):
+        return self.http.post(path, json=body, headers={"who": str(who)})
+
+    def delete(self, who):
+        return self.post(
+            who, "/me/delete-data", {"password": PASSWORD, "confirm": "DELETE"}
+        )
+
+    def send(self, intake=None, profile=None):
+        return self.post(
+            self.client,
+            f"/client/intakes/{intake or self.intake}/send",
+            {"lawyer_id": str(profile or self.profile)},
+        )
+
+    def sent(self, **where) -> uuid.UUID:
+        resp = self.send(**where)
+        assert resp.status_code == 201, resp.text
+        return uuid.UUID(resp.json()["id"])
+
+    def act(self, action: str, request_id: uuid.UUID):
+        who, side = (
+            (self.client, "client") if action == "cancel" else (self.lawyer, "lawyer")
+        )
+        return self.post(who, f"/{side}/requests/{request_id}/{action}")
+
+    def unverify(self):
+        return self.post(self.admin, f"/admin/lawyers/{self.profile}/unverify")
+
+    def status(self, request_id) -> str | None:
+        with Session(self.engine) as db:
+            return db.scalar(select(Request.status).where(Request.id == request_id))
+
+    def meet(self, name: str, first, second, *, at: tuple[str, ...], hold=0.0):
+        """Run ``first`` (the call whose path ends in ``name``) up to the
+        statement ``at``, then ``second`` until it waits for a lock, then both
+        to the end. Returns both responses."""
+        results = {}
+        other = threading.Thread(
+            target=lambda: results.update(second=second()), daemon=True
+        )
+
+        def start_the_other() -> None:
+            other.start()
+            self.blocked = False
+            with self.engine.connect() as conn:
+                while other.is_alive() and not self.blocked:
+                    self.blocked = bool(conn.scalar(WAITING))
+                    conn.rollback()
+                    time.sleep(0.01)
+            time.sleep(hold)
+
+        self.pauses[name] = (at, start_the_other)
+        # Whatever the first call reads after its commit may be gone by then.
+        self.after_commit[name] = lambda: other.join(timeout=15)
+        results["first"] = first()
+        assert not self.pauses, f"{name} never ran {at}"
+        other.join(timeout=15)
+        assert not other.is_alive()
+        return results["first"], results["second"]
+
+
+@pytest.fixture
+def calls(engine, people):
+    def user(who: str = Header(), db: Session = Depends(get_db)) -> User:
+        return db.get(User, uuid.UUID(who))
+
+    with TestClient(app, raise_server_exceptions=False) as http:
+        calls = Calls(engine, http, people)
+        app.dependency_overrides[get_db] = calls.session
+        app.dependency_overrides[get_current_user] = user
+        event.listen(engine, "after_cursor_execute", calls.on_statement)
+        yield calls
+        event.remove(engine, "after_cursor_execute", calls.on_statement)
+        app.dependency_overrides.clear()
+    assert calls.blocked, "the two calls did not meet"
+
+
+# --- How often a client can send ----------------------------------------------------
+
+
+def _earlier(calls, *ages: timedelta, profile=None, status="cancelled") -> None:
+    """Requests this client already sent, ``ages`` ago by the database's clock."""
+    with Session(calls.engine) as db:
+        now = db.scalar(select(func.now())).replace(tzinfo=None)
+        db.add_all(
+            Request(
+                client_id=calls.client,
+                lawyer_id=profile or calls.profile,
+                status=status,
+                created_at=now - age,
+            )
+            for age in ages
+        )
+        db.commit()
+
+
+def _refused(resp, code: str) -> int:
+    """It is the documented 429. Returns the seconds to wait."""
+    assert resp.status_code == 429, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == code
+    assert detail["message_ar"].strip()
+    assert detail["retryable"] is False
+    assert resp.headers["Retry-After"] == str(detail["retry_after_seconds"])
+    return detail["retry_after_seconds"]
+
+
+def _sent_to(calls, lawyer) -> tuple[int, int]:
+    """(requests of this client, notifications of this lawyer)"""
+    with Session(calls.engine) as db:
+        return (
+            db.scalar(
+                select(func.count())
+                .select_from(Request)
+                .where(Request.client_id == calls.client)
+            ),
+            db.scalar(
+                select(func.count())
+                .select_from(Notification)
+                .where(Notification.user_id == lawyer)
+            ),
+        )
+
+
+def test_scrum_575_send_and_cancel_cannot_be_looped(calls) -> None:
+    for _ in range(3):
+        assert calls.act("cancel", calls.sent()).status_code == 200
+    before = _sent_to(calls, calls.lawyer)
+
+    wait = _refused(calls.send(), "lawyer_request_limit")
+
+    assert DAY - 60 < wait <= DAY
+    assert _sent_to(calls, calls.lawyer) == before == (3, 6)
+    # Another lawyer is still fine.
+    calls.sent(profile=calls.new_lawyer()[1])
+
+
+@pytest.mark.parametrize("status", ["accepted", "declined", "expired", "cancelled"])
+def test_scrum_575_every_request_counts_however_it_ended(calls, status) -> None:
+    _earlier(calls, *[timedelta(hours=1)] * 2, status=status)
+    calls.sent()  # the third
+
+    second_intake = calls.people.intake(calls.client)
+
+    _refused(calls.send(intake=second_intake), "lawyer_request_limit")
+
+
+def test_scrum_575_ten_requests_a_day_to_any_lawyers(calls) -> None:
+    others = [calls.new_lawyer()[1] for _ in range(4)]
+    for profile in others[:3]:
+        _earlier(calls, *[timedelta(hours=2)] * 3, profile=profile)
+    calls.sent()  # the tenth
+
+    wait = _refused(
+        calls.send(intake=calls.people.intake(calls.client), profile=others[3]),
+        "client_request_limit",
+    )
+
+    assert abs(wait - 22 * 3600) < 60
+
+
+@pytest.mark.parametrize(
+    "ages, wait_hours",
+    [
+        ([23, 5, 1], 1),  # the oldest one leaves first
+        ([23, 22, 5, 1], 2),  # one over the limit: two have to leave
+        ([25, 5, 1], None),
+        ([24, 5, 1], None),
+    ],
+)
+def test_scrum_575_the_day_moves_with_the_clock(calls, ages, wait_hours) -> None:
+    _earlier(calls, *[timedelta(hours=h) for h in ages])
+    resp = calls.send()
+    if wait_hours is None:
+        assert resp.status_code == 201, resp.text
+    else:
+        wait = _refused(resp, "lawyer_request_limit")
+        assert abs(wait - wait_hours * 3600) < 60
+
+
+def test_scrum_575_waits_for_both_limits(calls) -> None:
+    """Retry-After is when this same request can go through."""
+    _earlier(calls, *[timedelta(hours=1)] * 3)
+    _earlier(calls, *[timedelta(hours=20)] * 7, profile=calls.new_lawyer()[1])
+
+    wait = _refused(calls.send(), "client_request_limit")
+
+    assert abs(wait - 23 * 3600) < 60
+
+
+def test_scrum_575_another_client_has_their_own_limit(calls) -> None:
+    _earlier(calls, *[timedelta(hours=1)] * 3)
+    calls.client = calls.people("client")
+    calls.sent(intake=calls.people.intake(calls.client))
+
+
+def test_scrum_575_a_conflict_is_reported_before_the_limit(calls) -> None:
+    _earlier(calls, *[timedelta(hours=1)] * 2)
+    calls.sent()
+    assert calls.send().status_code == 409  # it is already with this lawyer
+
+
+@pytest.mark.parametrize(
+    "name, code",
+    [
+        ("REQUEST_LIMIT_PER_LAWYER", "lawyer_request_limit"),
+        ("REQUEST_LIMIT_PER_CLIENT", "client_request_limit"),
+    ],
+)
+def test_scrum_575_limits_come_from_the_settings(calls, monkeypatch, name, code):
+    monkeypatch.setenv(name, "1")
+    get_settings.cache_clear()
+    try:
+        calls.act("cancel", calls.sent())
+        _refused(calls.send(), code)
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("limit", ["lawyer", "client"])
+def test_scrum_575_two_sends_at_once_cannot_both_take_the_last_place(
+    calls, limit
+) -> None:
+    """Different intakes, so nothing else makes one wait for the other."""
+    _earlier(calls, *[timedelta(hours=1)] * 2)
+    if limit == "client":
+        for _ in range(2):
+            _earlier(calls, *[timedelta(hours=1)] * 3, profile=calls.new_lawyer()[1])
+        _earlier(calls, timedelta(hours=1), profile=calls.new_lawyer()[1])
+    other_intake = calls.people.intake(calls.client)
+    other_lawyer = calls.profile if limit == "lawyer" else calls.new_lawyer()[1]
+
+    first, second = calls.meet(
+        "send",
+        calls.send,
+        lambda: calls.send(intake=other_intake, profile=other_lawyer),
+        at=("INSERT INTO requests",),
+    )
+
+    assert first.status_code == 201, first.text
+    _refused(second, f"{limit}_request_limit")
+
+
+# --- A request changes while one side deletes their data ------------------------------
+
+ACTIONS = {"cancel": "cancelled", "accept": "accepted", "decline": "declined"}
+SIDES = ["lawyer", "client"]
+LOCKS_USER = ("FROM users", "FOR UPDATE")
+LOCKS_REQUEST = ("FROM requests", "FOR UPDATE")
+LOCKS_INTAKE = ("FROM workflows", "FOR UPDATE")
+
+
+# Whoever waits first is the one PostgreSQL fails in a deadlock: with a hold that
+# was the deletion, without it the other call.
+@pytest.mark.parametrize("hold", [0, 1.3])
+@pytest.mark.parametrize("deletes", SIDES)
+@pytest.mark.parametrize("action", ACTIONS)
+def test_scrum_575_deletion_first(calls, action, deletes, hold) -> None:
+    request_id = calls.sent()
+    user_id = getattr(calls, deletes)
+
+    deletion, answer = calls.meet(
+        "delete-data",
+        lambda: calls.delete(user_id),
+        lambda: calls.act(action, request_id),
+        at=LOCKS_USER,
+        hold=hold,
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    final = "declined" if deletes == "lawyer" else None  # a client's are deleted
+    assert calls.status(request_id) == final
+    assert answer.status_code == 409, answer.text
+    detail = answer.json()["detail"]
+    if (action, deletes) == ("accept", "lawyer"):  # they are no longer verified
+        assert detail["code"] == "lawyer_not_verified"
+    else:
+        assert detail == f"This request is already {final or 'deleted'}"
+    with Session(calls.engine) as db:
+        assert db.get(User, user_id).deleted_at is not None
+
+
+@pytest.mark.parametrize("deletes", SIDES)
+@pytest.mark.parametrize("action", ACTIONS)
+def test_scrum_575_action_first(calls, action, deletes) -> None:
+    request_id = calls.sent()
+
+    answer, deletion = calls.meet(
+        action,
+        lambda: calls.act(action, request_id),
+        lambda: calls.delete(getattr(calls, deletes)),
+        at=LOCKS_REQUEST,
+    )
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["status"] == ACTIONS[action]
+    if (action, deletes) == ("accept", "lawyer"):  # a rule, not a clash
+        assert deletion.status_code == 409
+        assert deletion.json()["detail"]["code"] == "open_cases"
+    else:
+        assert deletion.status_code == 200, deletion.text
+
+
+@pytest.mark.parametrize("deletes", SIDES)
+def test_scrum_575_send_during_a_deletion(calls, deletes) -> None:
+    deletion, sent = calls.meet(
+        "delete-data",
+        lambda: calls.delete(getattr(calls, deletes)),
+        calls.send,
+        at=LOCKS_USER,
+    )
+    assert deletion.status_code == 200, deletion.text
+    assert sent.status_code == 404, sent.text
+
+
+@pytest.mark.parametrize("deletes", SIDES)
+def test_scrum_575_deletion_during_a_send(calls, deletes) -> None:
+    sent, deletion = calls.meet(
+        "send",
+        calls.send,
+        lambda: calls.delete(getattr(calls, deletes)),
+        at=LOCKS_INTAKE,
+    )
+    assert sent.status_code == 201, sent.text
+    assert deletion.status_code == 200, deletion.text
+    # The deletion saw the new request.
+    assert calls.status(uuid.UUID(sent.json()["id"])) == (
+        "declined" if deletes == "lawyer" else None
+    )
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("first, at", [(0, LOCKS_USER), (1, LOCKS_REQUEST)])
+def test_scrum_575_both_sides_delete_at_once(calls, first, at, closed) -> None:
+    """They share the lawyer's notifications too, also of a closed request."""
+    request_id = calls.sent()
+    if closed:
+        calls.act("cancel", request_id)
+    both = [calls.client, calls.lawyer]
+    answers = calls.meet(
+        "delete-data",
+        lambda: calls.delete(both[first]),
+        lambda: calls.delete(both[1 - first]),
+        at=at,
+    )
+    assert [a.status_code for a in answers] == [200, 200]
+
+
+@pytest.mark.parametrize("deletes", SIDES)
+@pytest.mark.parametrize("first", ["unverify", "delete-data"])
+def test_scrum_575_unverify_during_a_deletion(calls, first, deletes) -> None:
+    calls.sent()
+    both = [calls.unverify, lambda: calls.delete(getattr(calls, deletes))]
+    if first == "delete-data":
+        both.reverse()
+    answers = calls.meet(
+        first, *both, at=LOCKS_REQUEST if first == "unverify" else LOCKS_USER
+    )
+    assert [a.status_code for a in answers] == [200, 200]

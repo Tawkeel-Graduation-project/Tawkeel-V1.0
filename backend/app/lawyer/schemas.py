@@ -4,7 +4,7 @@ import unicodedata
 import uuid
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from services.lawyers.profile import (
     BAR_CARD_MAX,
     BIO_MAX,
@@ -32,6 +32,8 @@ class LawyerRequestResponse(BaseModel):
     Privacy (SCRUM-358): a lawyer sees only the approved summary snapshot
     (``summary``), never the intake transcript, chat messages, edit history or
     anything from before approval. Don't add conversation_id or similar here.
+    Once the client cancelled or the request expired, not even the summary
+    (SCRUM-575).
     """
 
     id: uuid.UUID
@@ -48,6 +50,12 @@ class LawyerRequestResponse(BaseModel):
     case_id: uuid.UUID | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def _hide_summary_once_withdrawn(self) -> Self:
+        if self.status in (RequestStatus.CANCELLED, RequestStatus.EXPIRED):
+            self.summary = None
+        return self
 
 
 class DeclineRequestBody(BaseModel):

@@ -241,3 +241,34 @@ def test_settings_loader_caches_instances(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert first_settings is second_settings
     get_settings.cache_clear()
+
+
+def test_scrum_575_request_expiry_defaults_to_48_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost/test")
+    monkeypatch.setenv("JWT_SECRET_KEY", _valid_secret())
+    monkeypatch.delenv("REQUEST_EXPIRE_AFTER_HOURS", raising=False)
+    assert Settings(_env_file=None).request_expire_after_hours == 48
+
+    monkeypatch.setenv("REQUEST_EXPIRE_AFTER_HOURS", "0")  # would expire everything
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_scrum_575_send_limits_default_to_3_and_10(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost/test")
+    monkeypatch.setenv("JWT_SECRET_KEY", _valid_secret())
+    for name in ("REQUEST_LIMIT_PER_LAWYER", "REQUEST_LIMIT_PER_CLIENT"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.request_limit_per_lawyer == 3
+    assert settings.request_limit_per_client == 10
+
+    for name in ("REQUEST_LIMIT_PER_LAWYER", "REQUEST_LIMIT_PER_CLIENT"):
+        monkeypatch.setenv(name, "0")  # nobody could send
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)
+        monkeypatch.delenv(name)

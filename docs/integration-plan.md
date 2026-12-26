@@ -161,8 +161,10 @@ instance type). Render waits for a run to finish before starting the next
 one, so no lock is needed there.
 
 **Linux VPS (crontab).** Use `flock -n` so a run that is still going makes the
-next one skip instead of piling up. With the repository's `docker compose`
-setup, which passes the backend's environment from `.env`:
+next one skip instead of piling up. This uses the repository's `docker compose`
+setup. The container gets only the variables listed under the `app` service in
+`docker-compose.yml` (the four `GUEST_*` settings are there), with their values
+from `.env`; anything else in `.env` is not passed on:
 
 ```cron
 */15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1

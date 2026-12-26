@@ -17,6 +17,7 @@ from services.llm.redaction.outbound_filter import (
     build_default_outbound_filter,
 )
 from services.llm.usage import configure_meter, get_meter
+from services.rag.embedder import build_embedder, uses_openai_embeddings
 from services.security.verification_storage import require_verification_key
 
 from app.account.router import router as account_router
@@ -55,11 +56,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     ):
         register_outbound_filter(None)
     if (
-        settings.llm_provider == "openai"
+        (settings.llm_provider == "openai" or uses_openai_embeddings(settings))
         and not settings.llm_allow_unredacted
         and isinstance(get_outbound_filter(), AuditingOutboundFilter)
     ):
         require_redaction_keys(settings)
+    if uses_openai_embeddings(settings):
+        build_embedder(settings)  # no key: fail now, not at the first question
     provider = get_llm_provider(settings)
     configure_meter(build_meter(settings))
     get_meter().require_configured(provider.name, provider.model_name)

@@ -123,7 +123,7 @@ From `backend/`, with the database up, migrated, and the shell set up as above:
 uv run python -m scripts.load_corpus
 ```
 
-It embeds and stores the 208 articles of Labour Law No. 12 of 2003 (`backend/data/labor_law.jsonl`) and skips articles already loaded. Note: that law was replaced by Labour Law No. 14 of 2025 (in force since 1 September 2025); loading the new law is open work.
+It embeds and stores the 208 articles of Labour Law No. 12 of 2003 (`backend/data/labor_law.jsonl`) and skips articles already loaded. Note: that law was replaced by Labour Law No. 14 of 2025 (in force since 1 September 2025); pass its file to load it (`data/laws/labor-14-2025.jsonl`). After changing the embedding model, add `--replace` ([ai.md](ai.md#online-model-openai)).
 
 ### 4. Optional: prepare the suggested questions
 

@@ -27,8 +27,9 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |
 | `LLM_TIMEOUT_SECONDS` | `120` | Per call to a local model |
 | `LLM_MAX_ATTEMPTS` / `LLM_RETRY_BACKOFF_SECONDS` | `3` / `0.5` | `openai` only: tries on 429, 5xx, network errors and timeouts (never on 400/401), waiting 0.5 s, 1 s, … or the server's `Retry-After` |
-| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` (the app refuses to start without it). Never logged or returned |
-| `OPENAI_MODEL` | Required with `openai` | OpenAI model name; the app refuses to start without it |
+| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` or `EMBEDDING_PROVIDER=openai` (the app refuses to start without it). Never logged or returned |
+| `OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name; `LLM_PRICES` needs a price for it. Empty: the app refuses to start with `openai`. OpenAI retires models (`gpt-4o-mini` stops on 14 January 2027), so check its [deprecations page](https://developers.openai.com/api/docs/deprecations) before a release |
+| `OPENAI_REASONING_EFFORT` | `none` | Sent as `reasoning_effort`; `temperature` is then left out, because reasoning models can refuse it. Set it empty for a model without reasoning (temperature is sent again) |
 | `OPENAI_API_BASE` | `https://api.openai.com` | OpenAI URL |
 | `OPENAI_TIMEOUT_SECONDS` | `30` | Per attempt |
 | `OPENAI_TOTAL_DEADLINE_SECONDS` | `60` | Whole call, all attempts and waits. An attempt that can't finish in time is not started (timeout), and a `Retry-After` that doesn't fit fails at once (rate limited) |
@@ -39,6 +40,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | `VERIFICATION_STORAGE_DIR` | `.verification_docs` | Directory outside web roots where encrypted lawyer verification documents are stored |
 | `VERIFICATION_REJECTED_RETENTION_DAYS` | `14` | 1–90. Days a rejected lawyer's images are kept so they can replace only the bad one; then `scripts.purge_verification_documents` deletes them (see `docs/verification.md`) |
 | `EVAL_RESULTS_DIR` | `backend/data/eval/results` (`/app/data/eval/results` in the image) | Saved evaluation runs (`*.json` from the eval scripts) shown on the admin evaluation screens. A missing folder shows no runs |
+| `EMBEDDING_PROVIDER` | `ollama` | `ollama`, or `openai` with `OPENAI_API_KEY` and `OPENAI_API_BASE` (the question is redacted first, so the redaction keys are required too). After changing it, run `load_corpus --replace` ([ai.md](ai.md#online-model-openai)) |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | With `EMBEDDING_PROVIDER=openai`. Must support the `dimensions` parameter: vectors are requested with 1024 values |
 | `EMBEDDING_MODEL` | `snowflake-arctic-embed2` | Ollama embedding model (1024 dimensions) |
 | `EMBEDDING_API_BASE` | `LLM_API_BASE` | Embedding server URL |
 | `RAG_CHAT_TOP_K` | `3` | Articles the chat reads per question |

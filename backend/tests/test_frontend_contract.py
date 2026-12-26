@@ -32,7 +32,9 @@ from services.availability.slots import GRANULARITY_MINUTES, MAX_SLOTS, TIMEZONE
 from services.intake.fields import ALL_FIELDS, SUMMARY_MAX_LENGTH, Urgency
 from services.intake.niches import Niche
 from services.lawyers import profile as lawyer_profile
+from services.lawyers.verification_states import REJECTION_NOTE_MAX, RejectionReason
 from services.requests.states import RequestStatus
+from services.security.verification_storage import DOC_KINDS
 
 from app.account.router import DeleteDataRequest
 from app.auth.schemas import MAX_PASSWORD_LENGTH, UserRegister
@@ -536,6 +538,46 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "security.by_severity.*.defense_block_rate",
         ),
     ),
+    # --- admin verification review (lib/verification/api.ts, SCRUM-549) -----
+    Call(
+        "verification/api.ts",
+        "GET",
+        "/admin/verification/queue",
+        200,
+        query=("limit", "offset"),
+        reads=(
+            "profile_id",
+            "full_name",
+            "email",
+            "bar_card_number",
+            "city",
+            "niches",
+            "submitted_at",
+            "documents.bar_card",
+            "documents.id_front",
+            "documents.id_back",
+            "documents.selfie",
+        ),
+    ),
+    Call(
+        "verification/api.ts",
+        "GET",
+        "/admin/lawyers/{profile_id}/verification-docs/{doc_kind}",
+        200,
+    ),
+    Call(
+        "verification/api.ts",
+        "POST",
+        "/admin/lawyers/{profile_id}/verification/approve",
+        200,
+    ),
+    Call(
+        "verification/api.ts",
+        "POST",
+        "/admin/lawyers/{profile_id}/verification/reject",
+        200,
+        sends=("reason_code", "note"),
+    ),
     # --- audit trail (lib/audit/timeline.ts) ---------------------------------
     Call(
         "audit/timeline.ts",
@@ -829,3 +871,17 @@ def test_availability_limits_match() -> None:
     assert f"GRANULARITY_MINUTES = {GRANULARITY_MINUTES};" in slots
     blocks = _frontend("lawyer/availability.ts")
     assert f"BLOCK_REASON_MAX = {BLOCK_REASON_MAX};" in blocks
+
+
+@needs_frontend
+def test_verification_review_values_match() -> None:
+    """SCRUM-549: the review screen offers the backend's reasons, documents and
+    note limit."""
+    source = _frontend("verification/api.ts")
+    reasons = _ts_strings(_ts_block(source, "REJECTION_REASONS"))
+    assert reasons == [r.value for r in RejectionReason]
+    labels = _ts_keys(_ts_block(source, "REJECTION_LABELS"))
+    assert set(labels) == {r.value for r in RejectionReason}
+    assert _ts_strings(_ts_block(source, "DOC_KINDS")) == list(DOC_KINDS)
+    assert f"REJECTION_NOTE_MAX = {REJECTION_NOTE_MAX};" in source
+    assert f"QUEUE_PAGE_SIZE = {lawyer_profile.ADMIN_LIST_MAX_LIMIT};" in source

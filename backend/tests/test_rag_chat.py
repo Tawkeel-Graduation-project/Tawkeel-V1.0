@@ -333,6 +333,56 @@ class TestAskStream:
                 await pending
         assert stopped.is_set()
 
+    async def test_a_cancelled_stream_waits_without_spinning(self) -> None:
+        """SCRUM-542 review: under Starlette's task group anyio cancels the
+        waiting task again on every tick; the wait for the answer must not
+        turn that into a busy loop."""
+        import asyncio
+
+        import anyio
+
+        stopped = asyncio.Event()
+
+        async def fake_answer(question, **kwargs):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.1)  # the retrieval thread finishing
+                stopped.set()
+                raise
+
+        real_wait, waits = asyncio.wait, 0
+
+        async def counting_wait(*args, **kwargs):
+            nonlocal waits
+            waits += 1
+            return await real_wait(*args, **kwargs)
+
+        with (
+            patch.object(chat_svc, "answer_question", fake_answer),
+            patch.object(chat_svc.asyncio, "wait", counting_wait),
+        ):
+            events = ask_stream(
+                Mock(spec=Session),
+                user_id=uuid.uuid4(),
+                conversation=None,
+                question="ما مهلة الإخطار؟",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+            )
+
+            async def consume():
+                async for _ in events:
+                    pass
+
+            async with anyio.create_task_group() as group:
+                group.start_soon(consume)
+                await anyio.sleep(0.01)
+                group.cancel_scope.cancel()  # the client went away
+        assert stopped.is_set()
+        assert waits < 10
+
     async def test_sentences_arrive_before_the_reply(self) -> None:
         import asyncio
 

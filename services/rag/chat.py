@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
+import anyio
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -325,12 +326,14 @@ async def ask_stream(
         if not task.done():  # client went away: stop the model call
             task.cancel()
             # And wait for it: a retrieval thread may still hold ``db``, which
-            # the caller uses next to settle the credit (SCRUM-542). A cancel
-            # repeated while waiting (anyio) is dropped; the one that brought
+            # the caller uses next to settle the credit (SCRUM-542). Shielded,
+            # so anyio doesn't cancel the wait again on every tick (a busy
+            # loop); a plain cancel meanwhile is dropped. The one that brought
             # us here is still raised.
             while not task.done():
                 try:
-                    await asyncio.wait({task})
+                    with anyio.CancelScope(shield=True):
+                        await asyncio.wait({task})
                 except asyncio.CancelledError:
                     pass
     reply = present_outcome(outcome)

@@ -15,6 +15,14 @@ Usage (from backend/):
 Settings: LLM_MODEL (default qwen2.5:7b), LLM_API_BASE (default
 http://localhost:11434), LLM_TIMEOUT_SECONDS (default 120). The same guards as
 rag_smoke.py apply: local hosts only, no ``:cloud`` models, never pulls models.
+
+``run --provider openai`` (SCRUM-486) sends the same cases to OpenAI instead,
+through ``OpenAIProvider`` with the default outbound filter registered, as the
+app does. It needs OPENAI_API_KEY and OPENAI_MODEL (or ``--model``);
+OPENAI_API_BASE is optional. The cases are invented labour-law questions with
+public law text, no client data. It prints an estimate of the tokens first:
+
+    uv run python scripts/rag_prompt_eval.py run --label openai --provider openai
 """
 
 from __future__ import annotations
@@ -49,6 +57,7 @@ from rag_smoke import (  # noqa: E402
 )
 from services.llm.models import LLMMessage, LLMParameters, LLMResponse  # noqa: E402
 from services.llm.providers.local import LocalLLMProvider  # noqa: E402
+from services.llm.providers.openai import OpenAIProvider  # noqa: E402
 from services.llm.structured import parse_json_output, validate_output  # noqa: E402
 from services.rag.chain import answer_from_sources  # noqa: E402
 from services.rag.citations import make_source_validator  # noqa: E402
@@ -296,6 +305,8 @@ def compute_metrics(results: list[dict]) -> dict:
         "latency_p50_s": percentile(latencies, 0.5),
         "latency_p95_s": percentile(latencies, 0.95),
         "latency_mean_s": statistics.fmean(latencies) if latencies else None,
+        "tokens_input": sum(r.get("tokens", {}).get("input", 0) for r in results),
+        "tokens_output": sum(r.get("tokens", {}).get("output", 0) for r in results),
     }
 
 
@@ -329,6 +340,10 @@ def metric_rows(metrics: dict) -> list[tuple[str, str]]:
         ("Outputs with colloquial terms", _ratio([metrics["colloquial_outputs"], n])),
         ("Latency p50", f"{metrics['latency_p50_s']:.1f} s"),
         ("Latency p95", f"{metrics['latency_p95_s']:.1f} s"),
+        (
+            "Tokens in / out",
+            f"{metrics.get('tokens_input', 0):,} / {metrics.get('tokens_output', 0):,}",
+        ),
     ]
     return rows
 
@@ -342,19 +357,57 @@ def markdown_table(headers: list[str], rows: list[list[str]]) -> str:
 # --- run -------------------------------------------------------------------------
 
 
-class RecordingProvider(LocalLLMProvider):
-    """LocalLLMProvider that keeps every raw model output of the current case."""
+class _Recording:
+    """Keeps every raw model output of the current case, and the tokens used."""
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.outputs: list[str] = []
+    outputs: list[str]
+    tokens: dict[str, int]
+
+    def _start_recording(self) -> None:
+        self.outputs = []
+        self.tokens = {"input": 0, "output": 0}
 
     def generate(
         self, messages: list[LLMMessage], parameters: LLMParameters | None = None
     ) -> LLMResponse:
-        response = super().generate(messages, parameters)
+        response = super().generate(messages, parameters)  # type: ignore[misc]
         self.outputs.append(response.content or "")
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            self.tokens["input"] += usage.prompt_tokens
+            self.tokens["output"] += usage.completion_tokens
         return response
+
+
+class RecordingProvider(_Recording, LocalLLMProvider):
+    """LocalLLMProvider that keeps every raw model output of the current case."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._start_recording()
+
+
+class RecordingOpenAIProvider(_Recording, OpenAIProvider):
+    """OpenAIProvider that keeps every raw model output of the current case."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._start_recording()
+
+
+# Arabic text runs at about this many characters per token for OpenAI models;
+# used only for the estimate printed before an OpenAI run.
+CHARS_PER_TOKEN = 2.5
+
+
+def estimated_input_tokens(cases: list[dict], articles: dict[str, dict]) -> int:
+    """Rough input tokens for one attempt per case: prompt, sources, question."""
+    chars = 0
+    for case in cases:
+        chunks = case_chunks(case, articles)
+        chars += len(SYSTEM_PROMPT) + len(case["question"])
+        chars += sum(len(chunk.text) for chunk in chunks)
+    return round(chars / CHARS_PER_TOKEN)
 
 
 def first_output_checks(raw: str | None, context: SourceContext) -> tuple[bool, bool]:
@@ -376,7 +429,7 @@ async def run_case(
 ) -> dict:
     chunks = case_chunks(case, articles)
     context = SourceContext.from_chunks(chunks)
-    provider.outputs = []
+    provider._start_recording()
     started = time.perf_counter()
     outcome = await answer_from_sources(case["question"], chunks, provider=provider)
     latency = time.perf_counter() - started
@@ -422,6 +475,7 @@ async def run_case(
         "first_parseable": first_parseable,
         "first_valid": first_valid,
         "raw_outputs": list(provider.outputs),
+        "tokens": dict(provider.tokens),
     }
 
 
@@ -460,7 +514,35 @@ def write_report(path: Path, run: dict) -> None:
     path.write_text("\n".join(text), encoding="utf-8")
 
 
+def openai_provider(args: argparse.Namespace) -> RecordingOpenAIProvider:
+    """The OpenAI client the app would build, with the outbound filter on."""
+    from services.llm.outbound import register_outbound_filter
+    from services.llm.redaction.outbound_filter import build_default_outbound_filter
+    from services.llm.redaction.store import InMemoryPlaceholderStore
+
+    register_outbound_filter(
+        build_default_outbound_filter(store=InMemoryPlaceholderStore())
+    )
+    return RecordingOpenAIProvider(
+        model_name=args.model or os.environ.get("OPENAI_MODEL"),
+        api_key=os.environ.get("OPENAI_API_KEY"),
+        api_base=(
+            args.api_base
+            or os.environ.get("OPENAI_API_BASE")
+            or "https://api.openai.com"
+        ).rstrip("/"),
+        timeout=args.timeout,
+        total_deadline=max(args.timeout, 60.0),
+    )
+
+
 async def run(args: argparse.Namespace) -> int:
+    if args.provider == "openai":
+        return await run_cases(args, openai_provider(args))
+    args.model = args.model or os.environ.get("LLM_MODEL", "qwen2.5:7b")
+    args.api_base = args.api_base or os.environ.get(
+        "LLM_API_BASE", "http://localhost:11434"
+    )
     api_base = args.api_base.rstrip("/")
     refusal = check_local_only(api_base, args.model)
     if refusal:
@@ -479,6 +561,10 @@ async def run(args: argparse.Namespace) -> int:
     provider = RecordingProvider(
         model_name=args.model, api_base=api_base, timeout=args.timeout
     )
+    return await run_cases(args, provider)
+
+
+async def run_cases(args: argparse.Namespace, provider: _Recording) -> int:
     error = preflight_json_mode(provider)
     if error:
         print("[!] The server rejected the structured request (response_format).")
@@ -489,17 +575,35 @@ async def run(args: argparse.Namespace) -> int:
     if args.only:
         cases = [c for c in cases if c["id"] in set(args.only)]
     articles = load_articles()
-    print(f"[*] {args.label}: {len(cases)} cases on {args.model}", flush=True)
+    model = provider._model_name  # type: ignore[attr-defined]
+    print(f"[*] {args.label}: {len(cases)} cases on {model}", flush=True)
+    if args.provider == "openai":
+        print(
+            f"[*] Estimated input: about {estimated_input_tokens(cases, articles):,} "
+            "tokens for one attempt per case (repairs add more).",
+            flush=True,
+        )
 
     results = []
     for case in cases:
-        result = await run_case(case, articles, provider)
+        if args.provider == "openai":
+            # As the chat does: one redaction scope per conversation.
+            from services.llm.redaction.scope import in_redaction_scope
+
+            result = await in_redaction_scope(
+                "conversation",
+                uuid.uuid5(NAMESPACE, case["id"]),
+                run_case(case, articles, provider),
+            )
+        else:
+            result = await run_case(case, articles, provider)
         print_case(result)
         results.append(result)
 
     run_data = {
         "label": args.label,
-        "model": args.model,
+        "provider": args.provider,
+        "model": model,
         "date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
         "prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
         "system_prompt": SYSTEM_PROMPT,
@@ -561,10 +665,20 @@ def parse_args() -> argparse.Namespace:
     run_parser.add_argument("--label", required=True)
     run_parser.add_argument("--only", nargs="*", help="case ids to run")
     run_parser.add_argument(
-        "--model", default=os.environ.get("LLM_MODEL", "qwen2.5:7b")
+        "--provider",
+        choices=("local", "openai"),
+        default="local",
+        help="local Ollama (default) or OpenAI (SCRUM-486)",
     )
     run_parser.add_argument(
-        "--api-base", default=os.environ.get("LLM_API_BASE", "http://localhost:11434")
+        "--model",
+        default=None,
+        help="default: LLM_MODEL or qwen2.5:7b; OPENAI_MODEL with --provider openai",
+    )
+    run_parser.add_argument(
+        "--api-base",
+        default=None,
+        help="default: LLM_API_BASE or Ollama; OPENAI_API_BASE or OpenAI",
     )
     run_parser.add_argument(
         "--timeout",

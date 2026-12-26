@@ -27,6 +27,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.auth.refresh_tokens import revoke_all
 from app.auth.schemas import MAX_PASSWORD_LENGTH
 from app.auth.security import hash_password, verify_password
 from app.db.models import AvailabilityBlock, AvailabilitySlot, LawyerProfile, User
@@ -269,7 +270,9 @@ def find_demo_users(session: Session) -> dict[str, User | None]:
     return found
 
 
-def _restore_user(user: User, account: DemoAccount, password: str) -> None:
+def _restore_user(
+    session: Session, user: User, account: DemoAccount, password: str
+) -> None:
     now = datetime.now(UTC)
     user.email = account.email
     user.full_name = account.full_name
@@ -277,7 +280,10 @@ def _restore_user(user: User, account: DemoAccount, password: str) -> None:
     user.deleted_at = None
     if not verify_password(password, user.password_hash)[0]:
         user.password_hash = hash_password(password)
-        user.password_changed_at = now  # signs out the old password's sessions
+        user.password_changed_at = now  # ends the old password's access tokens
+        # And its refresh tokens, as in services.accounts.service.set_password.
+        session.flush()
+        revoke_all(session, user.id)
     # The .test address cannot receive the verification email (SCRUM-562).
     user.email_verified_at = user.email_verified_at or now
 
@@ -337,7 +343,7 @@ def ensure_demo_accounts(session: Session, password: str) -> int:
             )
             session.add(user)
             created += 1
-        _restore_user(user, account, password)
+        _restore_user(session, user, account, password)
         session.flush()
         if account.role == "lawyer":
             _restore_profile(session, account)

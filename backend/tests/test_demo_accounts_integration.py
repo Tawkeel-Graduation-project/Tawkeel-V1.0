@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.auth.email import normalize_email
-from app.auth.refresh_tokens import revoke_all, start_family
+from app.auth.refresh_tokens import revoke_all, rotate, start_family
 from app.auth.security import create_access_token, hash_password, verify_password
 from app.core.config import get_settings
 from app.db.models import (
@@ -353,6 +353,30 @@ def test_demo_seed_restores_a_changed_account(demo) -> None:
     slots = AvailabilitySlot.lawyer_id == profile.id
     assert _count(demo, AvailabilitySlot, slots) == len(LAWYER_FIRST.slots)
     assert _demo_leftovers(demo)["time off"] == 0
+
+
+def test_a_new_demo_password_ends_the_old_refresh_tokens(demo) -> None:
+    settings, real = get_settings(), _real_user(demo, "client")
+    old = {
+        user_id: start_family(demo, demo.get(User, user_id), settings).raw_token
+        for user_id in (*DEMO_USER_IDS, real.id)
+    }
+    demo.commit()
+
+    ensure_demo_accounts(demo, PASSWORD)  # the same password: still signed in
+    demo.commit()
+    old = {
+        user_id: rotate(demo, token, settings).raw_token
+        for user_id, token in old.items()
+    }
+
+    ensure_demo_accounts(demo, "another-Rehearsal-52")
+    demo.commit()
+    for user_id in DEMO_USER_IDS:
+        assert rotate(demo, old[user_id], settings) is None
+    assert rotate(demo, old[real.id], settings) is not None
+    # Signing in with the new password works.
+    assert start_family(demo, demo.get(User, CLIENT.user_id), settings) is not None
 
 
 def test_demo_account_deleted_in_the_app_comes_back(demo) -> None:

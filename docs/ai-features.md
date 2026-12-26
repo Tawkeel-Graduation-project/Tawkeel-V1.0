@@ -126,8 +126,6 @@ The model is the one set by `LLM_PROVIDER`.
 
 ### Known limits
 
-- **«خلاص» always gives the fallback summary.** When the client ends with «خلاص», «كفاية» or the "nothing to add" button, the code skips the model for that message, then treats it as if the model had failed. The summary has no overview and no tidied values, even with a healthy model, and the log says `model_unavailable`.
-- **The evaluation can hit the same path:** it sends «خلاص» when a test conversation runs out, so those summaries don't show what the model can do.
 - **«شركة» can turn a labour case into a commercial one.** If the model gives no case type, the code counts everyday words. «شغال في شركة ورفدوني» is read as commercial: «شركة» is a commercial word, and «ورفدوني» isn't recognized because of its leading و. The client can correct the type in the review, and should, because it decides which lawyers appear.
 - **With the mock model** the agent stores each reply under the question just asked and always uses the fallback summary, so details given early (names, dates, papers) are lost.
 - **Warnings miss meaning errors.** A wrong name without a number or month isn't flagged, and warnings never block approval.

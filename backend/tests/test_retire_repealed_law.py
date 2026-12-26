@@ -19,7 +19,10 @@ from scripts.load_corpus import (
     REPEALED_BY,
     Article,
     full_text_of,
+    load,
+    main,
     read_corpus,
+    repealed_laws_in,
     repealed_sources,
     retire_or_warn,
     retire_repealed,
@@ -175,3 +178,61 @@ def test_only_rows_with_an_embedding_count_as_stored() -> None:
     retire_repealed(session, new_law(), full_text=new_law())
     select_sql = str(session.execute.call_args_list[0].args[0])
     assert "legal_chunks.embedding IS NOT NULL" in select_sql
+
+
+# --- second review (#567) ---------------------------------------------------
+
+
+class _Embedder:
+    model = "test"
+
+    def embed_passages(self, texts: list[str]) -> list[list[float]]:
+        return [[0.0] for _ in texts]
+
+
+def test_load_embeds_again_an_article_stored_without_embedding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Noura's example: (14/2025, '57') exists with a NULL embedding."""
+    stored: list[tuple[str, str]] = []  # the select only returns embedded rows
+    session = Mock()
+    session.execute.side_effect = [stored] + [SimpleNamespace(rowcount=1)] * 3
+    added: list[str | None] = []
+    monkeypatch.setattr(
+        load_corpus,
+        "add_legal_chunk",
+        lambda s, chunk, v: added.append(chunk.article_number),
+    )
+    articles = [Article(NEW, "57", "نص")]
+    assert load(session, articles, _Embedder()) == 1
+    select_sql = str(session.execute.call_args_list[0].args[0])
+    assert "legal_chunks.embedding IS NOT NULL" in select_sql
+    delete_sql = str(session.execute.call_args_list[1].args[0])
+    assert delete_sql.startswith("DELETE FROM legal_chunks")
+    assert "legal_chunks.embedding IS NULL" in delete_sql
+    assert added == ["57"]
+    session.commit.assert_called_once()
+
+
+def test_repealed_law_is_recognised_with_its_issuing_articles() -> None:
+    assert repealed_laws_in([Article(OLD + ISSUING_SUFFIX, "1", "نص")]) == [
+        OLD + ISSUING_SUFFIX
+    ]
+    assert repealed_laws_in(new_law()) == []
+
+
+def test_loading_the_repealed_law_needs_keep_repealed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        load_corpus, "read_corpus", lambda path: [Article(OLD, "1", "نص")]
+    )
+    monkeypatch.setattr(
+        load_corpus,
+        "embedder_from_env",
+        lambda: pytest.fail("refused before any embedding"),
+    )
+    with pytest.raises(SystemExit) as exc:
+        main(["data/labor_law.jsonl"])
+    assert exc.value.code == 2
+    assert "--keep-repealed" in capsys.readouterr().err

@@ -24,7 +24,7 @@ DOCS = (TERMS, PRIVACY, SHARE_SUMMARY, GUEST_NOTICE)
 ACCOUNT_DOCS = (TERMS, PRIVACY)
 
 CURRENT: dict[str, str] = {
-    TERMS: "terms-2026-12-v2",
+    TERMS: "terms-2026-12-v1",
     PRIVACY: "privacy-2026-12-v1",
     SHARE_SUMMARY: "share-summary-2026-12-v1",
     GUEST_NOTICE: "guest-notice-2026-12-v1",

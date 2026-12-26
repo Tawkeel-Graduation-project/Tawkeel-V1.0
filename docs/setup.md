@@ -60,7 +60,7 @@ The frontend talks to the backend only when `frontend/.env.local` sets the API U
 echo 'NEXT_PUBLIC_API_URL=http://localhost:8000' > frontend/.env.local
 ```
 
-Restart `npm run dev` after changing it. Visit [http://localhost:3000](http://localhost:3000) for the landing page and the application, and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
+Restart `npm run dev` after changing it. (The API is also served under `/v1`; the frontend moves there after the demo, see [api-versioning.md](api-versioning.md).) Visit [http://localhost:3000](http://localhost:3000) for the landing page and the application, and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
 
 To run the app in Compose instead of uvicorn, first apply migrations from `backend/` as above, stop the local uvicorn process, and start the app service from the repository root:
 
@@ -123,9 +123,11 @@ From `backend/`, with the database up, migrated, and the shell set up as above:
 uv run python -m scripts.load_corpus
 ```
 
-It embeds and stores the 311 articles of Labour Law No. 14 of 2025 (`backend/data/laws/labor-14-2025.jsonl`: 298 articles and 13 issuing articles) and skips articles already loaded. Law 14/2025 repealed Labour Law No. 12 of 2003 (issuing article 12), so once all 311 articles are stored, the old law's articles are deleted from the database. All 311 means the whole law from that file, even when a smaller file is loaded; if any article is missing, nothing is deleted: the load still succeeds and prints a warning saying how many articles are missing. Pass `--keep-repealed` to keep them (SCRUM-508).
+It embeds and stores the 311 articles of Labour Law No. 14 of 2025 (`backend/data/laws/labor-14-2025.jsonl`: 298 articles and 13 issuing articles) and skips articles already stored with an embedding (a row without one is embedded again). Law 14/2025 repealed Labour Law No. 12 of 2003 (issuing article 12), so once all 311 articles are stored, the old law's articles are deleted from the database. All 311 means the whole law from that file, even when a smaller file is loaded; if any article is missing, nothing is deleted: the load still succeeds and prints a warning saying how many articles are missing. Pass `--keep-repealed` to keep them (SCRUM-508).
 
-After this, measure retrieval with the Law 14/2025 questions (`--dataset data/eval/retrieval_eval_set_law14_2025.jsonl`). The original question set expects Law 12/2003 article numbers: with #546, `scripts/eval_retrieval.py` refuses to run it unless Law 12/2003 is loaded (`--keep-repealed`), instead of reporting a wrong score.
+The repealed law itself is loaded only on purpose: `uv run python -m scripts.load_corpus data/labor_law.jsonl --keep-repealed` puts Law 12/2003 back (for the old evaluations); without `--keep-repealed` the script refuses. After changing the embedding model, add `--replace` ([ai.md](ai.md#online-model-openai)).
+
+After this, measure retrieval with the Law 14/2025 questions (`--dataset data/eval/retrieval_eval_set_law14_2025.jsonl`). The original question set expects Law 12/2003 article numbers: `scripts/eval_retrieval.py` refuses to run it unless Law 12/2003 is loaded, instead of reporting a wrong score.
 
 ### 4. Optional: prepare the suggested questions
 

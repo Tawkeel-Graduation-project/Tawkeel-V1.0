@@ -318,6 +318,7 @@ def test_only_verified_profiles_reach_clients(api, db) -> None:
         "fee_max": 900,
         "years_experience": 4,
         "bio": None,
+        "verified": True,  # SCRUM-551: the card's verified badge
         "availability": [],  # SCRUM-378: weekly slots, none set here
     }
     resp = client.post(

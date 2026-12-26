@@ -197,6 +197,8 @@ def test_scrum_352_owner_gets_the_ranked_list(api, db) -> None:
     assert ours[2]["rating"] is None
     assert all(item["within_budget"] is True for item in ours)
     assert all(item["nearest"] is False for item in ours)
+    # SCRUM-551: every suggested lawyer carries the verified badge flag.
+    assert all(item["verified"] is True for item in resp.json()["lawyers"])
     # SCRUM-353: the "why suggested" line, from profile data only.
     assert ours[0]["explanation"] == (
         "تخصص عمل وعمال، الأتعاب 300–600 ج.م وتبدأ في حدود ميزانيتك، "

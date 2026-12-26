@@ -32,8 +32,21 @@ from services.availability.slots import GRANULARITY_MINUTES, MAX_SLOTS, TIMEZONE
 from services.intake.fields import ALL_FIELDS, SUMMARY_MAX_LENGTH, Urgency
 from services.intake.niches import Niche
 from services.lawyers import profile as lawyer_profile
+from services.lawyers.verification_states import (
+    REJECTION_NOTE_MAX,
+    RejectionReason,
+    VerificationStatus,
+)
 from services.requests.states import RequestStatus
+from services.security.verification_storage import (
+    DOC_KINDS,
+    MAX_VERIFICATION_DOC_BYTES,
+)
 
+from app.account.router import DeleteDataRequest
+from app.auth.schemas import MAX_PASSWORD_LENGTH, UserRegister
+from app.core.versioning import without_version
+from app.lawyer.router import UPLOAD_TYPES
 from app.main import app
 
 FRONTEND_LIB = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib"
@@ -48,7 +61,7 @@ class Call:
 
     source: str  # frontend file (under frontend/src/lib) that makes the call
     method: str
-    path: str  # OpenAPI path template
+    path: str  # path template, without the /v1 prefix
     status: int  # success status the frontend expects
     sends: tuple[str, ...] = ()  # JSON body fields
     query: tuple[str, ...] = ()  # query parameters
@@ -56,6 +69,8 @@ class Call:
     # "*" means "each value of a dict" (e.g. intake ``fields``).
     reads: tuple[str, ...] = ()
 
+
+_ACCOUNT_READS = ("id", "email", "full_name", "phone", "role", "created_at")
 
 _EVAL_RUN_READS = ("id", "kind", "label", "model", "ran_at", "cases", "score")
 
@@ -69,6 +84,19 @@ _LAWYER_PROFILE = (
     "years_experience",
     "bio",
     "verified",
+    "bar_card_number",
+)
+_VERIFICATION_STATE = (
+    "status",
+    "submitted_at",
+    "decided_at",
+    "rejection_reason_code",
+    "rejection_note",
+    "documents.bar_card",
+    "documents.id_front",
+    "documents.id_back",
+    "documents.selfie",
+    "documents_expire_at",
 )
 
 _INTAKE_REQUEST = (
@@ -192,6 +220,27 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         200,
         reads=("id", "email", "full_name", "role"),
     ),
+    # --- email verification and password reset (lib/auth/account-email.ts,
+    # SCRUM-563). The screens show their own Arabic text, so no response
+    # field is read; a 400 carries detail.code "invalid_or_expired_token".
+    Call("auth/account-email.ts", "POST", "/auth/verify-email", 200, sends=("token",)),
+    Call(
+        "auth/account-email.ts",
+        "POST",
+        "/auth/resend-verification",
+        202,
+        sends=("email",),
+    ),
+    Call(
+        "auth/account-email.ts", "POST", "/auth/forgot-password", 202, sends=("email",)
+    ),
+    Call(
+        "auth/account-email.ts",
+        "POST",
+        "/auth/reset-password",
+        200,
+        sends=("token", "new_password"),
+    ),
     # --- legal texts and consents (lib/legal/api.ts, SCRUM-559) -------------
     Call(
         "legal/api.ts",
@@ -213,6 +262,44 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "/me/consents",
         201,
         sends=("type", "version"),
+    ),
+    # --- account settings (lib/account/api.ts, SCRUM-566) --------------------
+    Call(
+        "account/api.ts",
+        "GET",
+        "/me/account",
+        200,
+        reads=_ACCOUNT_READS,
+    ),
+    Call(
+        "account/api.ts",
+        "PATCH",
+        "/me/account",
+        200,
+        sends=("full_name", "phone"),
+        reads=_ACCOUNT_READS,
+    ),
+    Call(
+        "account/api.ts",
+        "POST",
+        "/me/password",
+        200,
+        sends=("current_password", "new_password"),
+        reads=("access_token", "expires_in"),
+    ),
+    Call(
+        "account/api.ts",
+        "GET",
+        "/me/consents",
+        200,
+        reads=("id", "type", "version", "accepted_at", "request_id"),
+    ),
+    Call(
+        "account/api.ts",
+        "POST",
+        "/me/delete-data",
+        200,
+        sends=("password", "confirm"),
     ),
     # --- legal assistant (lib/chat/api.ts) ----------------------------------
     Call(
@@ -290,6 +377,33 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "fee_max",
             "years_experience",
             "bio",
+            "verified",
+        ),
+    ),
+    # Ranked lawyers for an approved intake (SCRUM-611).
+    Call(
+        "intake/api.ts",
+        "GET",
+        "/client/intakes/{intake_id}/lawyers",
+        200,
+        reads=(
+            "ranking_rule",
+            "notes.code",
+            "notes.message_ar",
+            "lawyers.id",
+            "lawyers.full_name",
+            "lawyers.niches",
+            "lawyers.city",
+            "lawyers.fee_min",
+            "lawyers.fee_max",
+            "lawyers.years_experience",
+            "lawyers.bio",
+            "lawyers.verified",
+            "lawyers.availability",
+            "lawyers.rating",
+            "lawyers.within_budget",
+            "lawyers.nearest",
+            "lawyers.explanation",
         ),
     ),
     # The frontend re-reads the intake after sending.
@@ -363,8 +477,32 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "fee_max",
             "years_experience",
             "bio",
+            "bar_card_number",
         ),
         reads=_LAWYER_PROFILE,
+    ),
+    # --- lawyer verification (lib/lawyer/verification.ts, SCRUM-546) --------
+    Call(
+        "lawyer/verification.ts",
+        "GET",
+        "/lawyer/verification",
+        200,
+        reads=_VERIFICATION_STATE,
+    ),
+    # The body is the raw file (not JSON), so there are no fields to check.
+    Call(
+        "lawyer/verification.ts",
+        "PUT",
+        "/lawyer/verification/documents/{kind}",
+        200,
+        reads=_VERIFICATION_STATE,
+    ),
+    Call(
+        "lawyer/verification.ts",
+        "POST",
+        "/lawyer/verification/submit",
+        200,
+        reads=_VERIFICATION_STATE,
     ),
     # --- lawyer cases (lib/lawyer/cases.ts) ----------------------------------
     Call("lawyer/cases.ts", "GET", "/lawyer/cases", 200, reads=_LAWYER_CASE_READS),
@@ -446,6 +584,46 @@ FRONTEND_CALLS: tuple[Call, ...] = (
             "security.by_severity.*.defense_block_rate",
         ),
     ),
+    # --- admin verification review (lib/verification/api.ts, SCRUM-549) -----
+    Call(
+        "verification/api.ts",
+        "GET",
+        "/admin/verification/queue",
+        200,
+        query=("limit", "offset"),
+        reads=(
+            "profile_id",
+            "full_name",
+            "email",
+            "bar_card_number",
+            "city",
+            "niches",
+            "submitted_at",
+            "documents.bar_card",
+            "documents.id_front",
+            "documents.id_back",
+            "documents.selfie",
+        ),
+    ),
+    Call(
+        "verification/api.ts",
+        "GET",
+        "/admin/lawyers/{profile_id}/verification-docs/{doc_kind}",
+        200,
+    ),
+    Call(
+        "verification/api.ts",
+        "POST",
+        "/admin/lawyers/{profile_id}/verification/approve",
+        200,
+    ),
+    Call(
+        "verification/api.ts",
+        "POST",
+        "/admin/lawyers/{profile_id}/verification/reject",
+        200,
+        sends=("reason_code", "note"),
+    ),
     # --- audit trail (lib/audit/timeline.ts) ---------------------------------
     Call(
         "audit/timeline.ts",
@@ -467,7 +645,11 @@ def _call_id(call: Call) -> str:
 
 @cache
 def _spec() -> dict[str, Any]:
-    return app.openapi()
+    """The schema, with each path as the frontend writes it: relative to its base
+    URL, with or without /v1 (test_api_versioning.py: both run the same code)."""
+    spec = app.openapi()
+    paths = {without_version(path): item for path, item in spec["paths"].items()}
+    return {**spec, "paths": paths}
 
 
 def _resolve(schema: dict[str, Any]) -> dict[str, Any]:
@@ -710,7 +892,43 @@ def test_lawyer_profile_limits_match() -> None:
         "yearsMax": lawyer_profile.YEARS_MAX,
         "feeMax": lawyer_profile.FEE_MAX,
         "nichesMax": lawyer_profile.MAX_NICHES,
+        "barCardMax": lawyer_profile.BAR_CARD_MAX,
     }
+
+
+@needs_frontend
+def test_lawyer_verification_values_match() -> None:
+    """SCRUM-546: the upload screen knows the backend's documents, reasons,
+    statuses and size limit."""
+    source = _frontend("lawyer/verification.ts")
+    assert _ts_strings(_ts_block(source, "DOC_KINDS")) == list(DOC_KINDS)
+    reasons = _ts_strings(_ts_block(source, "REJECTION_REASONS"))
+    assert reasons == [r.value for r in RejectionReason]
+    assert set(_ts_keys(_ts_block(source, "REJECTION_COPY"))) == set(reasons)
+    statuses = re.search(r"type VerificationStatus = ([^;]+);", source)
+    assert statuses is not None
+    assert set(_ts_strings(statuses.group(1))) == {s.value for s in VerificationStatus}
+    assert MAX_VERIFICATION_DOC_BYTES == 5 * 1024 * 1024
+    assert "MAX_DOC_BYTES = 5 * 1024 * 1024;" in source
+    accepted = _ts_block(source, "ACCEPTED_TYPES")
+    assert set(re.findall(r"\"([a-z/]+)\"", accepted)) == set(UPLOAD_TYPES)
+
+
+@needs_frontend
+def test_account_limits_match() -> None:
+    """SCRUM-566: the settings screen checks the same limits as the API."""
+    block = _ts_block(_frontend("account/api.ts"), "ACCOUNT_LIMITS")
+    frontend = {k: int(v) for k, v in re.findall(r"(\w+):\s*([\d_]+)", block)}
+    password = UserRegister.model_fields["password"].metadata
+    assert frontend == {
+        "nameMin": lawyer_profile.FULL_NAME_MIN,
+        "nameMax": lawyer_profile.FULL_NAME_MAX,
+        "passwordMin": next(m.min_length for m in password if hasattr(m, "min_length")),
+        "passwordMax": MAX_PASSWORD_LENGTH,
+    }
+    source = _frontend("account/api.ts")
+    confirm = DeleteDataRequest.model_fields["confirm"].annotation.__args__[0]
+    assert f'DELETE_CONFIRM = "{confirm}";' in source
 
 
 @needs_frontend
@@ -722,3 +940,17 @@ def test_availability_limits_match() -> None:
     assert f"GRANULARITY_MINUTES = {GRANULARITY_MINUTES};" in slots
     blocks = _frontend("lawyer/availability.ts")
     assert f"BLOCK_REASON_MAX = {BLOCK_REASON_MAX};" in blocks
+
+
+@needs_frontend
+def test_verification_review_values_match() -> None:
+    """SCRUM-549: the review screen offers the backend's reasons, documents and
+    note limit."""
+    source = _frontend("verification/api.ts")
+    reasons = _ts_strings(_ts_block(source, "REJECTION_REASONS"))
+    assert reasons == [r.value for r in RejectionReason]
+    labels = _ts_keys(_ts_block(source, "REJECTION_LABELS"))
+    assert set(labels) == {r.value for r in RejectionReason}
+    assert _ts_strings(_ts_block(source, "DOC_KINDS")) == list(DOC_KINDS)
+    assert f"REJECTION_NOTE_MAX = {REJECTION_NOTE_MAX};" in source
+    assert f"QUEUE_PAGE_SIZE = {lawyer_profile.ADMIN_LIST_MAX_LIMIT};" in source

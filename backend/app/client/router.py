@@ -35,7 +35,7 @@ from services.rag.chat import (
     ask_stream,
     stream_error_event,
 )
-from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.rag.embedder import build_embedder
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
     LawyerUnavailableError,
@@ -143,6 +143,7 @@ def list_client_lawyers(db: Session = Depends(get_db)) -> list[ClientLawyerRespo
             fee_max=profile.fee_max,
             years_experience=profile.years_experience,
             bio=profile.bio,
+            verified=profile.verified,
             availability=[WeeklySlotBody.of(s) for s in slots.get(profile.id, [])],
         )
         for profile, user in lawyers
@@ -330,13 +331,7 @@ def get_chat_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProv
 
 def get_chat_embedder(settings: Settings = Depends(get_settings)) -> QueryEmbedder:
     """Embedding model for the legal assistant chat (overridable in tests)."""
-    return OllamaEmbedder(
-        model=settings.embedding_model,
-        api_base=settings.embedding_api_base
-        or settings.llm_api_base
-        or DEFAULT_API_BASE,
-        timeout=settings.llm_timeout_seconds,
-    )
+    return build_embedder(settings)
 
 
 def _chat_conversation(
@@ -657,6 +652,7 @@ def match_client_intake_lawyers(
                 fee_max=profile.fee_max,
                 years_experience=profile.years_experience,
                 bio=profile.bio,
+                verified=profile.verified,
                 availability=[WeeklySlotBody.of(s) for s in match.candidate.slots],
                 rating=match.candidate.rating,
                 within_budget=match.within_budget,

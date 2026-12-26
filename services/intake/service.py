@@ -115,7 +115,8 @@ async def advance_intake(
     outcome = await in_scope(scope, turn)
     if outcome.complete:
         # One more pass over the whole conversation writes the summary. If the
-        # agent's model just failed, don't wait on it again.
+        # agent's model just failed, don't wait on it again. A finish message
+        # («خلاص») skips the model, which is not a failure (SCRUM-689).
         outcome.state = (
             await in_scope(
                 scope,
@@ -125,7 +126,7 @@ async def advance_intake(
                     context_messages,
                 ),
             )
-            if outcome.model_ok
+            if outcome.model_ok or outcome.model_skipped
             else fallback_summary(
                 outcome.state, context_messages, reason="model_unavailable"
             )
@@ -192,6 +193,7 @@ async def take_turn(
             "turn": outcome.state["agent_questions"],
             "source": outcome.source,
             "model_ok": outcome.model_ok,
+            "model_skipped": outcome.model_skipped,
             "target_field": outcome.target_field,
             "changed_fields": outcome.changed_fields,
             "overrides": outcome.overrides,

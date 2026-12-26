@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 
-/** The admin area has one screen for now: evaluation (SCRUM-439). */
+/** The admin home opens evaluation (SCRUM-439); verification review is in the sidebar (SCRUM-549). */
 export default function AdminHome() {
   redirect("/admin/eval");
 }

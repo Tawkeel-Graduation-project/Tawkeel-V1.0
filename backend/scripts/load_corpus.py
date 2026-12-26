@@ -1,10 +1,13 @@
 """Load the legal corpus into the vector store (SCRUM-460, SCRUM-508).
 
-Run from backend/, with .env loaded and Ollama running:
+Run from backend/, with .env loaded and the embedding model reachable (Ollama,
+or OpenAI with EMBEDDING_PROVIDER=openai and OPENAI_API_KEY):
 
     uv run python -m scripts.load_corpus                # Labour Law 14/2025
     uv run python -m scripts.load_corpus path/to/law.jsonl
-    uv run python -m scripts.load_corpus --keep-repealed  # keep Law 12/2003
+    uv run python -m scripts.load_corpus --keep-repealed  # don't remove Law 12/2003
+    uv run python -m scripts.load_corpus data/labor_law.jsonl --keep-repealed  # 12/2003
+    uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl --replace
 
 Two JSONL formats are read:
 
@@ -22,7 +25,14 @@ article of the new law's full text (``FULL_TEXT``, not just the file loaded)
 is stored, the old law's articles, issuing articles included, are deleted, so
 the chat can no longer cite a repealed law. If any article is missing, or the
 new law has no full text listed, nothing is deleted. ``--keep-repealed``
-skips this.
+skips this. A repealed law itself is loaded only with ``--keep-repealed``.
+
+An article counts as stored only if it has an embedding (search skips the
+rest): a row without one is embedded again by the next load.
+
+``--replace`` is for a new embedding model, whose vectors can't be compared with
+the old ones: it re-embeds the given files and removes every other law article,
+in one transaction. Restart the backend with the same embedding settings after.
 """
 
 from __future__ import annotations
@@ -43,17 +53,23 @@ for _path in (REPO_ROOT, BACKEND_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from services.llm.providers.openai import DEFAULT_OPENAI_API_BASE  # noqa: E402
 from services.rag.embedder import (  # noqa: E402
     DEFAULT_API_BASE,
     DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_OPENAI_EMBEDDING_MODEL,
+    Embedder,
     OllamaEmbedder,
+    OpenAIEmbedder,
 )
 from sqlalchemy import create_engine, delete, select  # noqa: E402
+from sqlalchemy.engine import make_url  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.db.models import LegalChunk  # noqa: E402
 from app.db.vector_store import add_legal_chunk  # noqa: E402
 
+LAW = "law"
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 DEFAULT_CORPUS = DATA_DIR / "laws" / "labor-14-2025.jsonl"
 
@@ -138,29 +154,56 @@ def read_corpus(path: Path) -> list[Article]:
     return articles
 
 
-def load(session: Session, articles: list[Article], embedder: OllamaEmbedder) -> int:
-    """Embed and store articles not already in the database; returns how many."""
-    existing = {
-        (name, number)
-        for name, number in session.execute(
-            select(LegalChunk.source_name, LegalChunk.article_number)
-        )
-    }
-    new = [a for a in articles if (a.source_name, a.article_number) not in existing]
-    if not new:
-        return 0
-    vectors = embedder.embed_passages([a.text for a in new])
-    for article, vector in zip(new, vectors, strict=True):
+def _store(
+    session: Session, articles: list[Article], vectors: list[list[float]]
+) -> None:
+    for article, vector in zip(articles, vectors, strict=True):
         add_legal_chunk(
             session,
             LegalChunk(
-                source_type="law",
+                source_type=LAW,
                 source_name=article.source_name,
                 article_number=article.article_number,
                 text=article.text,
             ),
             vector,
         )
+
+
+def stored_articles(session: Session) -> set[tuple[str, str | None]]:
+    """(source, article number) of the rows search can find: with an embedding.
+
+    ``load`` and ``retire_repealed`` both use this, so an article without an
+    embedding is embedded again by the next load instead of blocking the
+    retirement for good.
+    """
+    return {
+        (name, number)
+        for name, number in session.execute(
+            select(LegalChunk.source_name, LegalChunk.article_number).where(
+                LegalChunk.embedding.is_not(None)
+            )
+        )
+    }
+
+
+def load(session: Session, articles: list[Article], embedder: Embedder) -> int:
+    """Embed and store articles not already stored; returns how many."""
+    stored = stored_articles(session)
+    new = [a for a in articles if (a.source_name, a.article_number) not in stored]
+    if not new:
+        return 0
+    vectors = embedder.embed_passages([a.text for a in new])
+    # Rows of these articles without an embedding are replaced, not duplicated.
+    for article in new:
+        session.execute(
+            delete(LegalChunk).where(
+                LegalChunk.embedding.is_(None),
+                LegalChunk.source_name == article.source_name,
+                LegalChunk.article_number == article.article_number,
+            )
+        )
+    _store(session, new, vectors)
     session.commit()
     return len(new)
 
@@ -201,15 +244,7 @@ def retire_repealed(
     if not old:
         return 0
     required = full_text_of(articles) if full_text is None else full_text
-    # Search skips rows without an embedding, so those don't count as stored.
-    stored = {
-        (name, number)
-        for name, number in session.execute(
-            select(LegalChunk.source_name, LegalChunk.article_number).where(
-                LegalChunk.embedding.is_not(None)
-            )
-        )
-    }
+    stored = stored_articles(session)
     missing = [a for a in required if (a.source_name, a.article_number) not in stored]
     if missing:
         raise RuntimeError(
@@ -219,6 +254,17 @@ def retire_repealed(
     result = session.execute(delete(LegalChunk).where(LegalChunk.source_name.in_(old)))
     session.commit()
     return result.rowcount or 0
+
+
+def repealed_laws_in(articles: list[Article]) -> list[str]:
+    """Source names among ``articles`` that a later law repealed."""
+    repealed = {
+        source
+        for laws in REPEALED_BY.values()
+        for name in laws
+        for source in (name, name + ISSUING_SUFFIX)
+    }
+    return sorted({a.source_name for a in articles} & repealed)
 
 
 def retire_or_warn(session: Session, articles: list[Article]) -> tuple[int, str | None]:
@@ -239,47 +285,97 @@ def retire_or_warn(session: Session, articles: list[Article]) -> tuple[int, str 
         )
 
 
+def replace(session: Session, articles: list[Article], embedder: Embedder) -> int:
+    """Swap every stored law article for ``articles``; returns how many went.
+
+    Everything is embedded before the database is touched, and the swap is one
+    transaction: the chat sees the old articles or the new ones, never a mix,
+    and a failure leaves the old ones in place.
+    """
+    if not articles:
+        raise ValueError("no articles to load; nothing was replaced")
+    vectors = embedder.embed_passages([a.text for a in articles])
+    with session.begin():
+        removed = session.execute(
+            delete(LegalChunk).where(LegalChunk.source_type == LAW)
+        ).rowcount
+        _store(session, articles, vectors)
+    return removed
+
+
+def embedder_from_env() -> Embedder:
+    """Same variables as the app, from the shell only (``.env`` is not read)."""
+    env = os.environ.get
+    if env("EMBEDDING_PROVIDER", "").strip().lower() == "openai":
+        # Only published law text is sent, so no redaction filter is needed.
+        return OpenAIEmbedder(
+            api_key=env("OPENAI_API_KEY"),
+            model=env("OPENAI_EMBEDDING_MODEL") or DEFAULT_OPENAI_EMBEDDING_MODEL,
+            api_base=env("OPENAI_API_BASE") or DEFAULT_OPENAI_API_BASE,
+            timeout=120.0,
+            total_deadline=300.0,
+            max_attempts=5,
+            retry_backoff=2.0,
+        )
+    return OllamaEmbedder(
+        model=env("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+        api_base=env("EMBEDDING_API_BASE") or env("LLM_API_BASE") or DEFAULT_API_BASE,
+        timeout=300.0,
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Load a law into legal_chunks.")
-    parser.add_argument("path", nargs="?", type=Path, default=DEFAULT_CORPUS)
+    parser = argparse.ArgumentParser(prog="python -m scripts.load_corpus")
+    parser.add_argument("paths", nargs="*", type=Path, metavar="law.jsonl")
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="re-embed these files and remove every other stored law article",
+    )
     parser.add_argument(
         "--keep-repealed",
         action="store_true",
-        help="do not delete the articles of laws this one repeals",
+        help="don't remove laws these files repeal; needed to load a repealed law",
     )
     args = parser.parse_args(argv)
-    path = args.path
-    embedder = OllamaEmbedder(
-        model=os.environ.get("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
-        api_base=os.environ.get("EMBEDDING_API_BASE")
-        or os.environ.get("LLM_API_BASE")
-        or DEFAULT_API_BASE,
-        timeout=300.0,
+    if args.replace and not args.paths:
+        parser.error("--replace needs the law files to keep")
+
+    paths = args.paths or [DEFAULT_CORPUS]
+    articles = [article for path in paths for article in read_corpus(path)]
+    repealed = repealed_laws_in(articles)
+    if repealed and not args.keep_repealed:
+        parser.error(
+            f"{', '.join(repealed)} was repealed; the chat would cite it. "
+            "Pass --keep-repealed to load it anyway."
+        )
+    names = ", ".join(path.name for path in paths)
+    embedder = embedder_from_env()
+    url = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
+    print(
+        f"Database: {url.host}/{url.database}. Embeddings: {embedder.model}",
+        flush=True,  # shown before the slow part, not after it
     )
-    articles = read_corpus(path)
-    url = os.environ["DATABASE_URL"].replace(
-        "postgresql://", "postgresql+psycopg://", 1
-    )
-    engine = create_engine(url)
-    with Session(engine) as session:
+    with Session(create_engine(url)) as session:
+        if args.replace:
+            removed = replace(session, articles, embedder)
+            print(
+                f"Corpus replaced: {removed} articles removed, "
+                f"{len(articles)} stored from {names}."
+            )
+            return
         added = load(session, articles, embedder)
         retired, not_retired = (
             (0, None) if args.keep_repealed else retire_or_warn(session, articles)
         )
-    print(f"Corpus loaded: {added} new articles ({len(articles)} in {path.name}).")
+    print(f"Corpus loaded: {added} new articles ({len(articles)} in {names}).")
     if not_retired:
         print(f"Warning: nothing was deleted. {not_retired}")
     if retired:
         old = ", ".join(repealed_sources(articles))
         print(f"Repealed law removed: {retired} articles ({old}).")
-    repealed = {
-        s
-        for law in REPEALED_BY.values()
-        for name in law
-        for s in (name, name + ISSUING_SUFFIX)
-    }
-    if any(a.source_name in repealed for a in articles):
-        print("Warning: this file is a repealed law; the chat may cite it.")
+    if added < len(articles):
+        print("Stored articles keep their old vectors; new model? Use --replace.")
 
 
 if __name__ == "__main__":

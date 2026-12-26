@@ -246,6 +246,38 @@ def test_chat_settings_come_from_the_chat_fields() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_disconnect_at_send_stops_the_answer_before_settling() -> None:
+    """SCRUM-542 review: a client gone while a line is being sent leaves the
+    body suspended, its answer still using the session; it is stopped before
+    the credit is settled on that session."""
+    from app.client.router import chat_stream_response
+
+    order: list[str] = []
+
+    async def events():
+        try:
+            yield {"type": "started", "conversation_id": str(uuid.uuid4())}
+            yield {"type": "reply", "reply": {"kind": "answered"}}
+        finally:
+            order.append("answer stopped")
+
+    credit = Mock()
+    credit.settle.side_effect = lambda *_: order.append("settled")
+    resp = chat_stream_response(events(), Mock(), credit, 1)
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            raise OSError("client gone")
+
+    with pytest.raises(Exception):  # noqa: B017 - ClientDisconnect
+        await resp({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    assert order[:2] == ["answer stopped", "settled"]
+
+
+@pytest.mark.anyio
 class TestAskStream:
     async def _events(self, fake_answer) -> tuple[list[dict], Mock]:
         db = Mock(spec=Session)
@@ -266,6 +298,40 @@ class TestAskStream:
                 )
             ]
         return events, db
+
+    async def test_a_client_gone_waits_for_the_answer_to_stop(self) -> None:
+        """SCRUM-542 review: the answer may still hold the session in a
+        retrieval thread; a cancelled stream waits for it to stop, so the
+        caller can settle the credit on that session."""
+        import asyncio
+
+        stopped = asyncio.Event()
+
+        async def fake_answer(question, **kwargs):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.05)  # the retrieval thread finishing
+                stopped.set()
+                raise
+
+        with patch.object(chat_svc, "answer_question", fake_answer):
+            events = ask_stream(
+                Mock(spec=Session),
+                user_id=uuid.uuid4(),
+                conversation=None,
+                question="ما مهلة الإخطار؟",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+            )
+            assert (await events.__anext__())["type"] == "started"
+            pending = asyncio.ensure_future(events.__anext__())
+            await asyncio.sleep(0.01)
+            pending.cancel()  # the client went away
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        assert stopped.is_set()
 
     async def test_sentences_arrive_before_the_reply(self) -> None:
         import asyncio

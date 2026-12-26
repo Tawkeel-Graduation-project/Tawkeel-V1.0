@@ -54,6 +54,24 @@ def _reset_ai_rate_limiter():
 
 
 @pytest.fixture(autouse=True)
+def email_outbox():
+    """SCRUM-562: no test sends or logs real email. Every app request uses a
+    fake sender (returned here, so tests can read the emails) and a fresh
+    email rate limiter."""
+    from services.email import FakeEmailSender
+
+    from app.auth.account_email import get_email_rate_limiter, get_email_sender
+    from app.main import app
+
+    outbox = FakeEmailSender()
+    get_email_rate_limiter.cache_clear()
+    app.dependency_overrides[get_email_sender] = lambda: outbox
+    yield outbox
+    app.dependency_overrides.pop(get_email_sender, None)
+    get_email_rate_limiter.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _consent_given(monkeypatch):
     """SCRUM-558: every client/lawyer route needs the current terms and privacy
     consents. Tests written before that (Mock DBs, users made without

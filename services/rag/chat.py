@@ -324,6 +324,15 @@ async def ask_stream(
     finally:
         if not task.done():  # client went away: stop the model call
             task.cancel()
+            # And wait for it: a retrieval thread may still hold ``db``, which
+            # the caller uses next to settle the credit (SCRUM-542). A cancel
+            # repeated while waiting (anyio) is dropped; the one that brought
+            # us here is still raised.
+            while not task.done():
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError:
+                    pass
     reply = present_outcome(outcome)
     _finish(db, conversation_id, reply)
     yield {"type": "reply", "reply": reply.model_dump(mode="json")}

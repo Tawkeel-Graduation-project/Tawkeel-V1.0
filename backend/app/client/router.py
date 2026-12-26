@@ -498,6 +498,9 @@ def chat_stream_response(
             credit.settle(None, state["conversation_id"])
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
         finally:  # the client went away before the reply
+            # Stop the answer first: it may still be using the session that
+            # settling commits on.
+            await events.aclose()
             close()
 
     # The response settles too: if the client leaves before the body starts,
@@ -527,6 +530,11 @@ class _SettlingStream(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
+            # A disconnect at ``send`` leaves the body suspended, its work
+            # still running on the session: close it before settling.
+            aclose = getattr(self.body_iterator, "aclose", None)
+            if aclose is not None:
+                await aclose()
             self._on_close()
 
 

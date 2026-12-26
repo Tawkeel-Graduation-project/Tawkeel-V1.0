@@ -7,10 +7,14 @@ on unverify; and the accept guard. Runs in a rolled-back transaction.
 """
 
 import os
+import threading
+import time
 import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from services.lawyers.profile import set_verified
+from services.requests.send import LawyerUnavailableError, send_request
 from services.security.deletion import delete_user_personal_data
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
@@ -31,7 +35,13 @@ if not test_db_url:
         allow_module_level=True,
     )
 
-from test_request_send_integration import _intake, _lawyer, _send, _user  # noqa: E402
+from test_request_send_integration import (  # noqa: E402
+    _cleanup,
+    _intake,
+    _lawyer,
+    _send,
+    _user,
+)
 
 
 @pytest.fixture(scope="module")
@@ -336,3 +346,40 @@ def test_after_a_real_decline_the_same_lawyer_is_still_409(api, db) -> None:
     assert _send(client, wf, lawyer).status_code == 409
     matched = client.get(f"/client/intakes/{wf.id}/lawyers").json()["lawyers"]
     assert str(lawyer.id) not in {i["id"] for i in matched}
+
+
+def test_a_send_racing_an_unverify_is_refused(test_engine) -> None:
+    """SCRUM-550 review: the send reads the lawyer FOR SHARE, so it waits for an
+    unverify in progress and then refuses, instead of leaving a ``sent``
+    request the unverify never saw."""
+    with Session(test_engine, expire_on_commit=False) as setup:
+        owner, admin = _user(setup), _user(setup, role="admin")
+        wf, profile = _intake(setup, owner), _lawyer(setup)
+    result: dict[str, str] = {}
+
+    def send() -> None:
+        with Session(test_engine) as session:
+            try:
+                send_request(session, wf.id, profile.id, actor_id=owner.id)
+                session.commit()
+                result["send"] = "sent"
+            except LawyerUnavailableError:
+                session.rollback()
+                result["send"] = "refused"
+
+    try:
+        with Session(test_engine) as unverify:
+            set_verified(unverify, profile.id, False, actor_id=admin.id)
+            worker = threading.Thread(target=send)
+            worker.start()
+            time.sleep(0.3)  # the send is now at the lawyer row, waiting
+            unverify.commit()
+        worker.join(timeout=30)
+        assert result == {"send": "refused"}
+        with Session(test_engine) as check:
+            assert (
+                check.scalars(select(Request).where(Request.intake_id == wf.id)).all()
+                == []
+            )
+    finally:
+        _cleanup(test_engine, {owner.id, admin.id, profile.user_id}, {wf.id})

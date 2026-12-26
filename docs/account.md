@@ -73,7 +73,7 @@ The audit log gets `account.password_changed` (no values).
 
 ## How older tokens are revoked
 
-Each token carries a `pwc` claim: when the user's password last changed (`users.password_changed_at`, in microseconds), absent if it never changed. `get_current_user` reads the user on every request anyway and refuses a token whose `pwc` isn't the current one. So a password change ends every older token in every worker and after a restart, with nothing kept in memory. `/auth/logout` still revokes one token through the in-memory list (SCRUM-569); a password change also adds the current token to that list.
+Each token carries a `pwc` claim: when the user's password last changed (`users.password_changed_at`, in microseconds), absent if it never changed. `get_current_user` reads the user on every request anyway and refuses a token whose `pwc` isn't the current one. So a password change, or a reset with an emailed link (SCRUM-562), ends every older token in every worker and after a restart, with nothing kept in memory. `/auth/logout` still revokes one token through the in-memory list (SCRUM-569); a password change also adds the current token to that list.
 
 ## Data deletion
 

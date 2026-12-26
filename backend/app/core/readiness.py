@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
@@ -23,7 +24,7 @@ from pydantic import BaseModel
 from services.llm.provider import BaseLLMProvider
 from services.rag.retrieval import QueryEmbedder
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from app.db.models import LegalChunk
 from app.db.vector_store import validate_embedding
@@ -35,7 +36,11 @@ CHECK_TIMEOUT_SECONDS = 10.0
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "alembic"
 
 CheckStatus = Literal["ok", "failed", "skipped"]
-Probes = tuple[QueryEmbedder, BaseLLMProvider]
+SessionFactory = Callable[[], Session]
+# Builders, not instances: wrong settings make the constructors raise, and that
+# must be reported as a failed check too.
+Probes = tuple[Callable[[], QueryEmbedder], Callable[[], BaseLLMProvider]]
+DATABASE_CHECKS = ("database", "migrations", "law_articles")
 
 
 class ReadinessResponse(BaseModel):
@@ -65,14 +70,13 @@ def _failed(name: str, exc: BaseException) -> CheckStatus:
     return "failed"
 
 
-def check_database(session_factory: sessionmaker[Session]) -> dict[str, CheckStatus]:
-    """The connection, the migration version and the law articles."""
-    checks: dict[str, CheckStatus] = dict.fromkeys(
-        ("database", "migrations", "law_articles"), "failed"
-    )
+def check_database(session_factory: SessionFactory) -> dict[str, CheckStatus]:
+    """The connection, the migration version and the law articles. The factory's
+    engine sets the time limits (``app.db.session.probe_session``)."""
+    checks: dict[str, CheckStatus] = dict.fromkeys(DATABASE_CHECKS, "failed")
     try:
         with session_factory() as session:
-            session.execute(text("SET LOCAL statement_timeout = '5s'"))
+            session.execute(text("SELECT 1"))
             checks["database"] = "ok"
             try:
                 expected = _expected_revisions()
@@ -105,12 +109,12 @@ def check_database(session_factory: sessionmaker[Session]) -> dict[str, CheckSta
     return checks
 
 
-async def _embeddings(embedder: QueryEmbedder) -> None:
-    validate_embedding(await embedder.embed_query("فحص"))
+async def _embeddings(build: Callable[[], QueryEmbedder]) -> None:
+    validate_embedding(await build().embed_query("فحص"))
 
 
-async def _llm(provider: BaseLLMProvider) -> None:
-    if not await provider.health_check():
+async def _llm(build: Callable[[], BaseLLMProvider]) -> None:
+    if not await build().health_check():
         raise CheckFailed("the model did not answer its health check")
 
 
@@ -122,36 +126,42 @@ async def _run(name: str, check: Awaitable[None]) -> CheckStatus:
     return "ok"
 
 
-async def _database(session_factory: sessionmaker[Session]) -> dict[str, CheckStatus]:
-    try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(check_database, session_factory), CHECK_TIMEOUT_SECONDS
-        )
-    except TimeoutError as exc:
-        failed = _failed("database", exc)
-        return dict.fromkeys(("database", "migrations", "law_articles"), failed)
-
-
 class Readiness:
     """Runs the checks together; one run at a time, reused for a short while."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._last: tuple[float, ReadinessResponse] | None = None
+        self._executor = ThreadPoolExecutor(1, thread_name_prefix="readiness-db")
+        self._probe: Future[dict[str, CheckStatus]] | None = None
+
+    async def _database(
+        self, session_factory: SessionFactory
+    ) -> dict[str, CheckStatus]:
+        """A thread can't be stopped, so one that timed out may still be running.
+        Wait for that one instead of starting another next to it."""
+        if self._probe is None or self._probe.done():
+            self._probe = self._executor.submit(check_database, session_factory)
+        try:
+            return await asyncio.wait_for(
+                asyncio.wrap_future(self._probe), CHECK_TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            return dict.fromkeys(DATABASE_CHECKS, _failed("database", exc))
 
     async def check(
         self,
-        session_factory: sessionmaker[Session],
-        embedder: QueryEmbedder,
-        provider: BaseLLMProvider,
+        session_factory: SessionFactory,
+        build_embedder: Callable[[], QueryEmbedder],
+        build_provider: Callable[[], BaseLLMProvider],
     ) -> ReadinessResponse:
         async with self._lock:
             if self._last and time.monotonic() - self._last[0] < CACHE_SECONDS:
                 return self._last[1]
             database, embeddings, llm = await asyncio.gather(
-                _database(session_factory),
-                _run("embeddings", _embeddings(embedder)),
-                _run("llm", _llm(provider)),
+                self._database(session_factory),
+                _run("embeddings", _embeddings(build_embedder)),
+                _run("llm", _llm(build_provider)),
             )
             checks = {**database, "embeddings": embeddings, "llm": llm}
             result = ReadinessResponse(

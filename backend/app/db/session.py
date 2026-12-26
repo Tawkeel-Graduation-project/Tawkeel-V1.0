@@ -5,6 +5,7 @@ from functools import lru_cache
 
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 
@@ -37,6 +38,30 @@ def get_session_factory() -> sessionmaker[Session]:
         autoflush=False,
         expire_on_commit=False,
     )
+
+
+@lru_cache
+def _get_probe_engine() -> Engine:
+    """For ``GET /health/ready`` only (SCRUM-444). It has no pool, so it neither
+    waits for nor takes the app's connections, and every step has a time limit:
+    connecting, each statement, and a server that stops answering."""
+    return create_engine(
+        get_settings().sqlalchemy_database_url,
+        poolclass=NullPool,
+        connect_args={
+            "connect_timeout": 5,
+            "options": "-c timezone=UTC -c statement_timeout=5000",
+            # Milliseconds and seconds; ignored where the system has no support.
+            "tcp_user_timeout": 5000,
+            "keepalives_idle": 5,
+            "keepalives_interval": 2,
+            "keepalives_count": 2,
+        },
+    )
+
+
+def probe_session() -> Session:
+    return Session(_get_probe_engine())
 
 
 def get_db() -> Generator[Session, None, None]:

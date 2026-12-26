@@ -108,10 +108,13 @@ class LocalLLMProvider(BaseLLMProvider):
     def model_name(self) -> str:
         return self._model_name
 
+    def _api_url(self, path: str) -> str:
+        """``path`` under ``/v1``; the configured base may already end with it."""
+        base = self.api_base
+        return f"{base}/{path}" if base.endswith("/v1") else f"{base}/v1/{path}"
+
     def _chat_url(self) -> str:
-        if self.api_base.endswith("/v1"):
-            return f"{self.api_base}/chat/completions"
-        return f"{self.api_base}/v1/chat/completions"
+        return self._api_url("chat/completions")
 
     def _auth_headers(self) -> dict[str, str]:
         headers = {"User-Agent": "Tawkeel-LLM-Local/1.0"}
@@ -404,7 +407,7 @@ class LocalLLMProvider(BaseLLMProvider):
     async def health_check(self) -> bool:
         def _check() -> bool:
             try:
-                url = f"{self.api_base}/v1/models"
+                url = self._api_url("models")
                 req = urllib.request.Request(url, headers=self._auth_headers())
                 with urllib.request.urlopen(req, timeout=3.0) as resp:
                     return resp.status in (200, 204)

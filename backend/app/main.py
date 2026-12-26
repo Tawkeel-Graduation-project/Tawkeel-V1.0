@@ -35,7 +35,7 @@ from app.core.versioning import (
 )
 from app.core.readiness import Probes, Readiness, ReadinessResponse
 from app.core.warmup import start_warmup
-from app.db.session import get_session_factory
+from app.db.session import probe_session
 from app.guest.router import router as guest_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
@@ -204,7 +204,8 @@ def health_check() -> dict[str, str]:
 
 def get_readiness_probes() -> Probes:
     """The chat's own embedder and model, with short timeouts and no retries, so
-    a dead one can't keep worker threads busy (overridable in tests)."""
+    a dead one can't keep worker threads busy. Built inside the check, which
+    reports an error as failed (overridable in tests)."""
     quick = settings.model_copy(
         update={
             "llm_timeout_seconds": 5.0,
@@ -213,7 +214,7 @@ def get_readiness_probes() -> Probes:
             "llm_max_attempts": 1,
         }
     )
-    return get_chat_embedder(quick), get_chat_provider(quick)
+    return lambda: get_chat_embedder(quick), lambda: get_chat_provider(quick)
 
 
 readiness = Readiness()
@@ -229,7 +230,7 @@ async def readiness_check(
     probes: Probes = Depends(get_readiness_probes),
 ) -> ReadinessResponse:
     """200 when the assistant can answer, 503 with the failed parts when not."""
-    result = await readiness.check(get_session_factory(), *probes)
+    result = await readiness.check(probe_session, *probes)
     if result.status != "ready":
         response.status_code = 503
     return result

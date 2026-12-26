@@ -5,6 +5,7 @@ fake that answers from a script, and the provider's clock is a fake one that
 only moves when a request "takes" time or the provider sleeps.
 """
 
+import http.client
 import io
 import json
 import logging
@@ -591,6 +592,28 @@ async def test_health_check_fails_without_trying_the_bare_url(net, code) -> None
     net.outcomes = [_http_error(code), b"{}"]
     assert await _provider().health_check() is False
     assert len(net.requests) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("base", ["https://proxy.test", "https://proxy.test/v1/"])
+async def test_health_check_accepts_a_base_with_or_without_v1(net, base) -> None:
+    net.outcomes = [b"{}"]
+    await _provider(api_base=base).health_check()
+    assert net.requests[0].full_url == "https://proxy.test/v1/models/gpt-test"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error", [http.client.BadStatusLine("x"), ValueError("bad URL")]
+)
+async def test_health_check_is_false_on_any_error(net, error) -> None:
+    net.outcomes = [error]
+    assert await _provider().health_check() is False
+
+
+@pytest.mark.anyio
+async def test_health_check_is_false_when_the_base_is_not_a_url() -> None:
+    assert await _provider(api_base="api.openai.com").health_check() is False
 
 
 # --- fix-up: token limit, required model, deadline, Retry-After ----------------

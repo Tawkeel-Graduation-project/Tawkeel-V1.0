@@ -89,13 +89,13 @@ class OpenAIProvider(LocalLLMProvider):
 
         def _check() -> bool:
             model = urllib.parse.quote(self._model_name, safe="")
-            req = urllib.request.Request(
-                f"{self.api_base}/v1/models/{model}", headers=self._auth_headers()
-            )
             try:
+                req = urllib.request.Request(
+                    self._api_url(f"models/{model}"), headers=self._auth_headers()
+                )
                 with urllib.request.urlopen(req, timeout=5.0) as resp:
                     return resp.status == 200
-            except OSError:
+            except Exception:  # like the local check: any error is a "no"
                 return False
 
         return await asyncio.to_thread(_check)

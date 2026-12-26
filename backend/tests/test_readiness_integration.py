@@ -2,12 +2,15 @@
 
 import os
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core import readiness as ready
+from app.db import session as db_session
 from app.db.models import LegalChunk
 from app.db.vector_store import EMBEDDING_DIMENSIONS, add_legal_chunk
 
@@ -59,6 +62,27 @@ def test_migrated_database_with_articles(factory) -> None:
         "migrations": "ok",
         "law_articles": "ok",
     }
+
+
+def test_the_probe_engine_has_time_limits_and_no_pool(monkeypatch) -> None:
+    settings = Mock(
+        sqlalchemy_database_url=test_db_url.replace(
+            "postgresql://", "postgresql+psycopg://", 1
+        )
+    )
+    monkeypatch.setattr(db_session, "get_settings", lambda: settings)
+    db_session._get_probe_engine.cache_clear()
+    try:
+        with db_session.probe_session() as session:
+            assert session.scalar(text("SHOW statement_timeout")) == "5s"
+            assert session.scalar(text("SHOW timezone")) == "UTC"
+            parameters = (
+                session.connection().connection.driver_connection.info.get_parameters()
+            )
+            assert parameters["connect_timeout"] == "5"
+            assert isinstance(session.get_bind().pool, NullPool)
+    finally:
+        db_session._get_probe_engine.cache_clear()
 
 
 def test_empty_corpus_fails(factory) -> None:

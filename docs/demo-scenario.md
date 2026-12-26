@@ -182,7 +182,8 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 - [ ] **Frontend:** built with `NEXT_PUBLIC_API_URL`. If the login page shows «وضع تجريبي», it is in practice mode and nothing reaches the backend.
 - [ ] **Migrations:** `uv run alembic upgrade head`.
 - [ ] **Law:** only 14/2025 is loaded (see the top of this page).
-- [ ] **Old seed accounts are gone or locked.** The SCRUM-609 steps ran the development seed on the deployed database. Its password is public, and one of its accounts is an **admin**. For each `…@tawkeel.test` account (not `…@demo.tawkeel.test`): change the password (`POST /me/password`). Then, as the demo admin, `POST /admin/lawyers/{id}/unverify` for its lawyers, or real clients can still be matched with them.
+- [ ] **Old seed accounts are gone or locked.** The SCRUM-609 steps ran the development seed on the deployed database. Its password is public, and one of its accounts is an **admin**. From `backend/`, with `DATABASE_URL` set to the deployed database, run `uv run python -m scripts.lock_seed_accounts --yes` (without `--yes` it only lists the accounts). It gives each one that still has the public password a random one and ends its sessions; the demo accounts (`…@demo.tawkeel.test`) are not touched.
+- [ ] **Old seed lawyers are unverified.** Locking an account doesn't hide its lawyer: as the demo admin (created by the next step), `POST /admin/lawyers/{id}/unverify` for each `…@tawkeel.test` lawyer, or real clients can still be matched with them.
 - [ ] `scripts.seed --demo`, then one full rehearsal with a timer.
 
 ### 30 minutes before

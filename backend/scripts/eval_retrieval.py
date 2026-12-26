@@ -317,6 +317,16 @@ async def evaluate_retrieval(
     return report
 
 
+def _distance(item: Any) -> float | None:
+    """The item's cosine distance if it is a real, finite number, else None."""
+    if not (isinstance(item, tuple) and len(item) > 1):
+        return None
+    d = item[1]
+    if isinstance(d, bool) or not isinstance(d, (int, float)):
+        return None
+    return float(d) if math.isfinite(d) else None
+
+
 def chat_view(
     results: Sequence[Any],
     expected: Sequence[Any],
@@ -333,22 +343,15 @@ def chat_view(
     (``_within_distance``), so the model never sees them.
     """
     top = list(results)[:top_k]
-    distances = [
-        float(item[1])
-        for item in top
-        if isinstance(item, tuple) and len(item) > 1 and item[1] is not None
-    ]
+    # Like the chain: NaN, infinite or non-numeric distances are ignored.
+    distances = [d for d in (_distance(item) for item in top) if d is not None]
     best = 1.0 - min(distances) if distances else None
     refused = best is None or best < min_score
     if max_distance is not None:
         top = [
             item
             for item in top
-            if isinstance(item, tuple)
-            and len(item) > 1
-            and item[1] is not None
-            and math.isfinite(float(item[1]))
-            and float(item[1]) <= max_distance
+            if (d := _distance(item)) is not None and d <= max_distance
         ]
         refused = refused or not top
     articles = [extract_article_from_chunk(chunk, law) for chunk in top]

@@ -100,6 +100,18 @@ def test_chat_view_drops_sources_beyond_the_max_distance() -> None:
     assert len(view["sources"]) == 2
 
 
+def test_chat_view_ignores_bad_distances_like_the_chain() -> None:
+    """Noura's example: pgvector gives NaN for an all-zero embedding."""
+    results = [(chunk(CONSUMER, "21"), float("nan")), (chunk(CONSUMER, "5"), 0.7)]
+    view = chat_view(results, ["21"], CONSUMER, 3, 0.4)
+    assert view["best_score"] == pytest.approx(0.3)
+    assert (view["refused"], view["hit"]) == (True, False)
+    only_bad = [(chunk(CONSUMER, "21"), float("inf")), (chunk(CONSUMER, "5"), "x")]
+    view = chat_view(only_bad, ["21"], CONSUMER, 3, 0.4)
+    assert (view["best_score"], view["refused"]) == (None, True)
+    json.dumps(view, allow_nan=False)  # valid JSON
+
+
 @pytest.mark.anyio
 async def test_chat_view_is_reported_only_when_asked() -> None:
     question = {

@@ -83,6 +83,7 @@ docs/       Setup, configuration and design documents, evaluation reports
 | [docs/integration-plan.md](docs/integration-plan.md) | End-to-end flow from question to case, deployment settings, frontend–backend contract tests |
 | [docs/embedding-model-comparison.md](docs/embedding-model-comparison.md) | Choice of the Arabic embedding model |
 | [docs/prompt-eval-report.md](docs/prompt-eval-report.md) | Evaluation of the legal answer prompt |
+| [docs/monitoring.md](docs/monitoring.md) | Error tracking, uptime checks and alerts |
 | [docs/security-design.md](docs/security-design.md) | Security design and trust boundaries |
 
 ## Status

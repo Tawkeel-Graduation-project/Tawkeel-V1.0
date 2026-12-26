@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response, status
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,7 +27,13 @@ from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.client.router import router as client_router
 from app.core.config import get_settings
+from app.core.error_tracking import (
+    ErrorReportingMiddleware,
+    flush_errors,
+    init_error_tracking,
+)
 from app.core.logging import configure_logging
+from app.core.readiness import database_ready
 from app.core.warmup import start_warmup
 from app.credits.router import router as credits_router
 from app.guest.router import router as guest_router
@@ -42,6 +48,7 @@ from app.tools.router import router as tools_router
 
 settings = get_settings()
 configure_logging(settings.log_level)
+init_error_tracking(settings)
 # Register the outbound PII redaction filter at startup before lifespan checks
 # LLM config so provider=openai starts cleanly and never sends raw text (SCRUM-483).
 if not settings.llm_allow_unredacted:
@@ -72,6 +79,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # also waiting for them (SCRUM-462).
     start_warmup(settings)
     yield
+    flush_errors()
 
 
 app = FastAPI(title="Tawkeel Backend", lifespan=lifespan)
@@ -105,6 +113,9 @@ async def security_headers_middleware(request: Request, call_next):
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
     return response
+
+
+app.add_middleware(ErrorReportingMiddleware)  # last added = outermost
 
 
 @app.exception_handler(BudgetExceededError)
@@ -158,7 +169,7 @@ async def sensitive_validation_exception_handler(
 
 
 # Everything except /auth, /guest, /legal, /me/consents, /me/delete-data,
-# GET /me/account, POST /me/password and /health needs the current terms and
+# GET /me/account, POST /me/password and /health* needs the current terms and
 # privacy consents (SCRUM-558).
 CONSENTED = [Depends(require_consent)]
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
@@ -191,3 +202,13 @@ def health_check() -> dict[str, str]:
     """Return a placeholder health response."""
 
     return {"status": "ok"}
+
+
+@app.head("/health/ready", include_in_schema=False)  # many uptime monitors send HEAD
+@app.get("/health/ready")
+async def readiness_check(response: Response) -> dict[str, str]:
+    """200 if the database answers, else 503 (SCRUM-601). No details."""
+    if await database_ready():
+        return {"status": "ready"}
+    response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return {"status": "unavailable"}

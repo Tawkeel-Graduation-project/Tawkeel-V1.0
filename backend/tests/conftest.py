@@ -25,6 +25,9 @@ os.environ.setdefault(
     "test_verification_encryption_key_at_least_32_chars_sep",
 )
 
+# Never report test errors, even if the developer's .env has a DSN (SCRUM-601).
+os.environ["SENTRY_DSN"] = ""
+
 
 @pytest.fixture(autouse=True)
 def _reset_ai_rate_limiter():

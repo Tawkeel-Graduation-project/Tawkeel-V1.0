@@ -209,6 +209,11 @@ class Settings(BaseSettings):
     embedding_model: str = Field(default="snowflake-arctic-embed2")
     embedding_api_base: str | None = Field(default=None)
 
+    # Error tracking (SCRUM-601): Sentry or GlitchTip. No DSN: fully off.
+    sentry_dsn: SecretStr | None = Field(default=None)
+    sentry_environment: str | None = Field(default=None)  # default: APP_ENV
+    sentry_release: str | None = Field(default=None)  # e.g. the git commit
+
     # Browser origins allowed to call the API (the Next.js frontend). Set as a
     # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
     cors_origins: list[str] = Field(

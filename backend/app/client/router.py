@@ -20,7 +20,7 @@ from services.intake.summary import (
     update_summary,
 )
 from services.legal.registry import StaleVersionError
-from services.llm.exceptions import BudgetExceededError
+from services.llm.exceptions import BudgetExceededError, LLMError
 from services.llm.factory import get_llm_provider
 from services.llm.fallback import degraded_fields, primary_skipped, track_degraded
 from services.llm.provider import BaseLLMProvider
@@ -88,6 +88,7 @@ from app.client.schemas import (
     UpdateSummaryRequest,
 )
 from app.core.config import Settings, get_settings
+from app.core.error_tracking import report_error
 from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import Case, Conversation, Request, User, Workflow
 from app.db.session import get_db
@@ -521,6 +522,8 @@ def chat_stream_response(
                     yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:  # the response has started: no HTTP error now
             logger.exception("Chat stream failed (%s)", type(exc).__name__)
+            if not isinstance(exc, LLMError):  # those are expected (SCRUM-601)
+                report_error(exc)
             credit.settle(None, state["conversation_id"])
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
         finally:  # the client went away before the reply

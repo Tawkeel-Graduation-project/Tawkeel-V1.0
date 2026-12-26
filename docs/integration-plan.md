@@ -144,7 +144,7 @@ behaviour tests listed in section 1.
 ## 5. Order of work
 
 1. **SCRUM-440** (this): plan and contract tests merged, CI green.
-2. **SCRUM-441**: deploy the backend and frontend with the settings in section 2; run the data steps; check `GET /health` and one login against the deployed URL.
+2. **SCRUM-441**: deploy the backend and frontend with the settings in section 2; run the data steps; check `GET /health/ready` and one login against the deployed URL.
 3. **SCRUM-442**: walk through every row of section 1 on the deployed site, as a client and as a lawyer. Also check the negative paths:
    - approving after an edit you haven't saved;
    - sending before approval;

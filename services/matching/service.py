@@ -2,7 +2,8 @@
 
 Only the approved snapshot is read (the client checked it), and only two of
 its fields: the niche and the budget. Lawyers who already declined this intake
-are left out, because the send step would refuse them anyway.
+are left out, because the send step would refuse them anyway; so are lawyers who
+let it expire (SCRUM-575), though the client may still send to them directly.
 """
 
 import uuid
@@ -46,12 +47,13 @@ def match_intake(db: Session, run: Workflow, *, now: datetime) -> IntakeMatches:
         niche=_provided(fields, IntakeField.NICHE),
         budget_max=parse_budget(_provided(fields, IntakeField.BUDGET)),
     )
-    declined = {  # by the lawyer; a system decline doesn't count (SCRUM-550)
+    left_out = {  # a decline by the system doesn't count (SCRUM-550)
         r.lawyer_id
         for r in intake_requests(db, run.id)
-        if r.status == RequestStatus.DECLINED and not r.declined_by_system
+        if r.status == RequestStatus.EXPIRED
+        or (r.status == RequestStatus.DECLINED and not r.declined_by_system)
     }
-    lawyers = [(p, u) for p, u in list_verified_lawyers(db) if p.id not in declined]
+    lawyers = [(p, u) for p, u in list_verified_lawyers(db) if p.id not in left_out]
     ids = [p.id for p, _ in lawyers]
     slots = weekly_slots_by_lawyer(db, ids)
     blocks = upcoming_blocks_by_lawyer(db, ids, now)

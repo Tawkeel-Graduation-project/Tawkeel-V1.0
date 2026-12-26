@@ -219,6 +219,8 @@ class Settings(BaseSettings):
     intake_max_questions: int = Field(default=15, ge=10, le=50)
     # An open intake with no activity this long is closed as abandoned.
     intake_abandon_after_hours: float = Field(default=24.0, gt=0, le=720)
+    # scripts.expire_requests closes a request no lawyer answered for this long.
+    request_expire_after_hours: int = Field(default=48, ge=1, le=720)
 
     model_config = SettingsConfigDict(
         env_file=REPOSITORY_ROOT / ".env",

@@ -32,6 +32,7 @@ by the contract tests (section 4).
 | 9 | Lawyer inbox | `/lawyer/requests`, `/lawyer/requests/{id}` | `lawyer/api.ts` | `GET /lawyer/requests?status=`, `GET /lawyer/requests/{id}` | `test_lawyer_inbox`, `test_lawyer_inbox_integration` |
 | 10 | Accept (or decline) | `/lawyer/requests/{id}` | `lawyer/api.ts` `answer` | `POST /lawyer/requests/{id}/accept`, `…/decline` | `test_request_respond`, `test_request_respond_integration`, `test_request_states` |
 | 11 | Client sees the status | `/client/requests`, `/client/requests/{id}` | `intake/api.ts` `listClientRequests`, `getIntake` | `GET /client/requests`, `GET /client/intakes/{id}` | `test_request_status_integration` |
+| — | Cancel an unanswered request, or it expires (SCRUM-575) | screen: SCRUM-576 | — | `POST /client/requests/{id}/cancel`, `scripts.expire_requests` (`docs/request-expiry.md`) | `test_request_cancel_expiry_integration` |
 | 12 | Case opened | `/lawyer/cases`, `/lawyer/cases/{id}` | `lawyer/cases.ts` | `GET /lawyer/cases`, `GET /lawyer/cases/{id}`, `PATCH /lawyer/cases/{id}/notes` | `test_case_creation`, `test_case_creation_integration` |
 | 13 | Audit trail | `/client/requests/{id}`, `/lawyer/requests/{id}`, `/lawyer/cases/{id}` | `audit/timeline.ts` | `GET /audit/timeline?request_id=` or `?case_id=` | `test_audit_timeline`, `test_audit_timeline_integration`, `test_audit_service` |
 | — | Ownership on every step | — | `403` and `404` shown the same | all `/client/*`, `/lawyer/*`, `/audit/*` | `test_ownership`, `test_security_authorization`, `test_rbac_middleware` |
@@ -58,7 +59,8 @@ approved intake, filtered and ranked by fixed rules in `services/matching/`
    calls. Nearest matches are ordered by how close their fee is first.
 
 Only the approved snapshot is read (409 before approval). Lawyers who already
-declined this intake are left out. The response has `ranking_rule` (Arabic,
+declined this intake, or let it expire, are left out (the client may still send
+to the second kind directly). The response has `ranking_rule` (Arabic,
 for the screen), `notes` (`code` + `message_ar`) and `lawyers` (the
 `GET /client/lawyers` fields plus `rating`, `within_budget`, `nearest` and
 `explanation`).

@@ -48,6 +48,8 @@ from services.requests.send import (
     list_verified_lawyers,
     send_request,
 )
+from services.requests.service import transition_request
+from services.requests.states import InvalidRequestTransitionError, RequestStatus
 from services.workflows.intake import (
     IntakeContextError,
     IntakePhase,
@@ -146,6 +148,30 @@ def get_client_request(
 ) -> ClientRequestResponse:
     """Retrieve a single request owned by the authenticated client."""
     req = verify_request_ownership(db, request_id, current_user)
+    return _with_lawyer_cards(db, [req])[0]
+
+
+@router.post("/requests/{request_id}/cancel", response_model=ClientRequestResponse)
+def cancel_client_request(
+    request_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+) -> ClientRequestResponse:
+    """Cancel a request the lawyer has not answered yet (SCRUM-575).
+
+    409 unless it is still sent. The lawyer is notified and can no longer read
+    the summary; the client may then send the same summary to another lawyer.
+    """
+    req = verify_request_ownership(db, request_id, current_user)
+    try:
+        transition_request(db, req, RequestStatus.CANCELLED, current_user.id)
+    except InvalidRequestTransitionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This request is already {exc.current}",
+        ) from exc
+    db.commit()
+    db.refresh(req)
     return _with_lawyer_cards(db, [req])[0]
 
 
@@ -755,8 +781,8 @@ def match_client_intake_lawyers(
     """Verified lawyers for this intake, filtered and ranked by fixed rules
     (SCRUM-352): niche, then budget; rating, then the next free slot. Read from
     the approved summary only (409 before approval). Lawyers who declined this
-    intake are left out. No paid placement. Each lawyer has a fixed Arabic
-    "why suggested" line from profile data only (SCRUM-353)."""
+    intake or let it expire are left out. No paid placement. Each lawyer has a
+    fixed Arabic "why suggested" line from profile data only (SCRUM-353)."""
     run = _owned_intake(db, intake_id, current_user)
     try:
         found = match_intake(db, run, now=datetime.now(UTC))
@@ -812,7 +838,7 @@ def send_client_intake(
     The server copies the approved snapshot; the browser never sends it. 409 if
     not approved, a request is still sent/accepted, or this lawyer already
     declined this intake; 404 for an unknown or unverified lawyer. After a
-    decline or expiry a new request is created and the old one kept.
+    decline, expiry or cancel a new request is created and the old one kept.
     """
     _owned_intake(db, intake_id, current_user)
     try:

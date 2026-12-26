@@ -11,6 +11,7 @@ import {
   Scale,
   Search,
   Send,
+  ShieldCheck,
   UserRound,
 } from "lucide-react";
 import { roleHome, type Role } from "./auth/types";
@@ -95,7 +96,10 @@ export const navigation: Record<Role, NavSection[]> = {
     },
     {
       title: "الحساب",
-      items: [{ label: "الملف المهني", href: "/lawyer/profile", icon: Scale }],
+      items: [
+        { label: "الملف المهني", href: "/lawyer/profile", icon: Scale },
+        { label: "التحقق من الهوية", href: "/lawyer/verification", icon: ShieldCheck },
+      ],
     },
   ],
   admin: [

@@ -3,9 +3,12 @@
 # secrets (.env, .aws), frontend, docs, and tests stay out of the context.
 *
 # Only the jobs the image runs: the verification image purge (SCRUM-556), the
-# legacy crypto re-seal (SCRUM-616) and the request expiry (SCRUM-575); other
-# scripts stay out.
+# legacy crypto re-seal (SCRUM-616), the request expiry (SCRUM-575) and the
+# backups (SCRUM-518); other scripts stay out.
 !backend/scripts/__init__.py
+!backend/scripts/backup_database.py
+!backend/scripts/restore_database.py
+!backend/scripts/deletion_list.py
 !backend/scripts/expire_requests.py
 !backend/scripts/purge_verification_documents.py
 !backend/scripts/reseal_legacy_crypto.py

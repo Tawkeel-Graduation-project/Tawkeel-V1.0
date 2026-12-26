@@ -208,4 +208,8 @@ The images live in that volume, so `docker compose down --volumes` deletes them 
 
 ## Backups
 
-There is no backup system yet (SCRUM-518). When one is added, it must **exclude `VERIFICATION_STORAGE_DIR`**, or keep its copies for less than `VERIFICATION_REJECTED_RETENTION_DAYS`. Otherwise images the purge deleted live on in old backups, which breaks "the images are gone after the decision". The database's `documents` rows hold no image data.
+The daily backup (SCRUM-518, [backups.md](backups.md)) **includes** the images, so that waiting lawyers don't have to upload again after a disaster. They are encrypted twice there: by the app, and with a public key whose private key is not on the server.
+
+So "the images are gone after the decision" holds for the server at once, and for the backups at most `BACKUP_RETENTION_DAYS` (default 14) days later, when the last backup that holds them is deleted. A rejected lawyer's images can exist, encrypted, for up to 14 + 14 days. The privacy notice must give these times.
+
+A restore does not bring purged images back: each purge is copied to a list outside the database, and the restore deletes those images again. A lawyer who was approved after the backup is `pending` again without images; [backups.md](backups.md#after-the-restore) says what to do. The database's `documents` rows hold no image data.

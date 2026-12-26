@@ -15,8 +15,9 @@ COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
 RUN uv sync --locked --no-dev --no-install-project
 
 # Only the verification image purge (SCRUM-556), the legacy crypto re-seal
-# (SCRUM-616) and the request expiry (SCRUM-575), not the dev and eval scripts.
-COPY backend/scripts/__init__.py backend/scripts/expire_requests.py backend/scripts/purge_verification_documents.py backend/scripts/reseal_legacy_crypto.py ./scripts/
+# (SCRUM-616), the request expiry (SCRUM-575) and the backups (SCRUM-518), not
+# the dev and eval scripts.
+COPY backend/scripts/__init__.py backend/scripts/backup_database.py backend/scripts/restore_database.py backend/scripts/deletion_list.py backend/scripts/expire_requests.py backend/scripts/purge_verification_documents.py backend/scripts/reseal_legacy_crypto.py ./scripts/
 COPY backend/app ./app
 COPY services ./services
 COPY backend/data/eval/results ./data/eval/results
@@ -38,6 +39,12 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
+
+# For the backup scripts (SCRUM-518). The client's major version must match the
+# database server's (pg17 in docker-compose.yml); the scripts check it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends age postgresql-client-17 \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --create-home app \

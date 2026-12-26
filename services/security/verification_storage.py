@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -219,6 +220,15 @@ class EncryptedVerificationStore:
             )
         return count
 
+    def stored_files(self) -> list[Path]:
+        """Every finished image file, for the backup (SCRUM-518)."""
+        return [
+            f
+            for name in self.entries()
+            for f in self._own(name, False)
+            if f.name in _KNOWN_FILES
+        ]
+
     def _own(self, name: str, partial_only: bool) -> list[Path]:
         entry = self._root / name
         if not _is_profile_folder(entry):
@@ -244,6 +254,15 @@ class EncryptedVerificationStore:
         if _is_profile_folder(entry) and not any(entry.iterdir()):
             entry.rmdir()
         return removed
+
+    def purge_stored_before(self, profile_id: uuid.UUID, at: datetime) -> int:
+        """After a restore (SCRUM-518): remove the images that a purge at ``at``
+        had removed. Images uploaded later are newer and stay."""
+        return sum(
+            _shred(f)
+            for f in self._own(str(profile_id), False)
+            if f.stat().st_mtime <= at.timestamp()
+        )
 
     def purge_profile(self, profile_id: uuid.UUID) -> int:
         """Overwrite and unlink every verification image for ``profile_id``."""

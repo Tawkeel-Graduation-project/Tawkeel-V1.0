@@ -8,13 +8,18 @@ searched, as ``docs/followup-test-set.md`` describes:
 2. ``rewrite``: the query ``rewrite_followup`` produces (SCRUM-573);
 3. ``joined``: the earlier question joined with the follow-up (its fallback).
 
-Reported overall and by category: how often a gold article is in the top 3
-(what the chat reads, ``RAG_CHAT_TOP_K=3``) and in the top 5. Also whether
-``looks_like_followup`` agrees with ``expected_followup``, and how each
-rewrite was made (model, or the joined fallback after a timeout).
+Two views are scored for each query, overall and by category:
 
-Only Law 14/2025 chunks are scored: 50 chunks are fetched and the first 5 of
-that law kept, so another law in the database does not change the result.
+- Law 14/2025 only: 50 chunks are fetched and the first 5 of that law kept,
+  so another law in the database does not change it. Reported as gold in the
+  top 3 and top 5. This measures the query, not the chat.
+- ``chat``: what the chat reads: its top ``RAG_CHAT_TOP_K`` from every
+  loaded law, refused below ``RETRIEVAL_MIN_SCORE`` and cut at
+  ``RAG_MAX_DISTANCE``, as ``answer_from_sources`` does.
+
+Also whether ``looks_like_followup`` agrees with ``expected_followup``, and
+how each rewrite was made (model, or the joined fallback). The rewrite
+timeout defaults to the chat's ``RAG_FOLLOWUP_TIMEOUT_SECONDS``.
 The run stops if Law 14/2025 is not loaded.
 
 Needs SCRUM-573 (``services/rag/followup.py``); the scoring below does not.
@@ -28,6 +33,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
@@ -79,6 +85,37 @@ def law_articles(chunks: Iterable[Any], top_k: int = TOP_K) -> list[tuple[str, s
     return kept
 
 
+def chat_view(
+    results: Sequence[tuple[Any, float]],
+    gold: set[tuple[str, str]],
+    *,
+    top_k: int,
+    min_score: float,
+    max_distance: float | None,
+) -> dict[str, Any]:
+    """What the chat reads: its top ``top_k`` from every loaded law.
+
+    Like ``answer_from_sources``, it refuses when the best similarity
+    (1 - nearest distance) is below ``min_score`` and drops chunks farther
+    than ``max_distance``. ``rank`` is None when refused or gold is absent.
+    """
+    top = list(results)[:top_k]
+    distances = [d for _, d in top if d is not None and math.isfinite(d)]
+    best = 1.0 - min(distances) if distances else None
+    refused = best is None or best < min_score
+    kept = [
+        (c.source_name, str(c.article_number))
+        for c, d in top
+        if max_distance is None or (math.isfinite(d) and d <= max_distance)
+    ]
+    return {
+        "found": [f"{s}|{a}" for s, a in kept],
+        "best_score": None if best is None else round(best, 4),
+        "refused": refused,
+        "rank": None if refused else rank_of_gold(kept, gold),
+    }
+
+
 def rank_of_gold(
     found: Sequence[tuple[str, str]], gold: set[tuple[str, str]]
 ) -> int | None:
@@ -97,6 +134,10 @@ def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
             out[query] = {
                 f"hit_at_{CHAT_TOP_K}": sum(1 for x in ranks if x and x <= CHAT_TOP_K),
                 f"hit_at_{TOP_K}": sum(1 for x in ranks if x),
+                "chat_hit": sum(1 for r in rows if r["queries"][query]["chat"]["rank"]),
+                "chat_refused": sum(
+                    1 for r in rows if r["queries"][query]["chat"]["refused"]
+                ),
             }
         return out
 
@@ -137,6 +178,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     from app.db.models import LegalChunk
 
     settings = get_settings()
+    if args.timeout is None:
+        args.timeout = settings.rag_followup_timeout_seconds
     base = settings.embedding_api_base or settings.llm_api_base or DEFAULT_API_BASE
     embedder = OllamaEmbedder(
         model=settings.embedding_model,
@@ -160,6 +203,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             )
             if not body:
                 raise RuntimeError(f"No embedded chunks for {LAW}: load it first.")
+            laws_loaded = sorted(
+                session.scalars(select(LegalChunk.source_name).distinct())
+            )
             retriever = PgVectorRetriever(session)
             for case in load_cases(args.set):
                 history = [Turn(t["sender"], t["content"]) for t in case["turns"]]
@@ -181,11 +227,19 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                 for name, text in texts.items():
                     session.rollback()
                     vector = await embedder.embed_query(text)
-                    found = law_articles(await retriever.retrieve(vector, limit=FETCH))
+                    results = await retriever.retrieve(vector, limit=FETCH)
+                    found = law_articles(results)
                     queries[name] = {
                         "query": text,
                         "found": [a for _, a in found],
                         "rank": rank_of_gold(found, gold),
+                        "chat": chat_view(
+                            results,
+                            gold,
+                            top_k=settings.rag_chat_top_k,
+                            min_score=settings.retrieval_min_score,
+                            max_distance=settings.rag_max_distance,
+                        ),
                     }
                 detected = looks_like_followup(followup)
                 records.append(
@@ -199,7 +253,10 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                         "queries": queries,
                     }
                 )
-                ranks = " ".join(f"{q}={queries[q]['rank']}" for q in QUERIES)
+                ranks = " ".join(
+                    f"{q}={queries[q]['rank']}/chat={queries[q]['chat']['rank']}"
+                    for q in QUERIES
+                )
                 print(
                     f"{case['id']} {case['category']}: {ranks} ({result.method})",
                     flush=True,
@@ -211,6 +268,12 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         "model": args.model,
         "rewrite_timeout_seconds": args.timeout,
         "embedding_model": settings.embedding_model,
+        "chat_settings": {
+            "top_k": settings.rag_chat_top_k,
+            "min_score": settings.retrieval_min_score,
+            "max_distance": settings.rag_max_distance,
+        },
+        "laws_loaded": laws_loaded,
         "summary": summarize(records),
         "cases": records,
     }
@@ -224,8 +287,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=120.0,
-        help="rewrite timeout; the chat's is 20 s (RAG_FOLLOWUP_TIMEOUT_SECONDS)",
+        default=None,
+        help="rewrite timeout (default: the chat's RAG_FOLLOWUP_TIMEOUT_SECONDS)",
     )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args(argv)

@@ -38,32 +38,47 @@ Run it with `backend/scripts/eval_followup.py` (local database with Law 14/2025 
 
 ## Results (2026-12-26)
 
-Measured on Noura's SCRUM-573 branch (`feat/scrum-573-followup-rewrite`, commit `9ffbefc`), because that code is not in `main` yet. Rewrite model: `qwen2.5:7b` on Ollama (CPU, timeout 600 s). Embeddings: `snowflake-arctic-embed2`. Top 5 from Law 14/2025 only. Full output: `backend/data/eval/results/followup_retrieval.json`.
+Measured on Noura's SCRUM-573 branch (`feat/scrum-573-followup-rewrite`, commit `9ffbefc`), because that code is not in `main` yet. Rewrite model: `qwen2.5:7b` on Ollama (CPU). Embeddings: `snowflake-arctic-embed2`. Local database with Law 14/2025 only (body and issuing articles).
 
-| Query searched | Gold in top 3 | Gold in top 5 |
-|---|---|---|
-| Follow-up alone (chat before 573) | 8/22 | 9/22 |
-| `rewrite_followup` | 21/22 | 21/22 |
-| Joined fallback | 20/22 | 21/22 |
+Two views of each query:
 
-By category (gold in top 5, alone → rewrite):
+- **Law 14/2025 top 5:** 50 chunks fetched, the first 5 of Law 14/2025 kept. This measures the query itself.
+- **Chat:** what the chat reads: its top 3 (`RAG_CHAT_TOP_K`) from every loaded law, refused when the best score is below `RETRIEVAL_MIN_SCORE` (0.40), as `answer_from_sources` does.
 
-| Category | Cases | Alone | Rewrite | Joined |
-|---|---|---|---|---|
-| ellipsis | 12 | 2 | 11 | 12 |
-| condition | 6 | 4 | 6 | 5 |
-| chained | 1 | 0 | 1 | 1 |
-| topic_shift | 1 | 1 | 1 | 1 |
-| standalone | 2 | 2 | 2 | 2 |
+### With the chat's timeout (20 s), the real chat today
 
-What this shows:
+Full output: `backend/data/eval/results/followup_retrieval.json`.
 
-- The rewrite works: 9/22 → 21/22 in the top 5. It passes both checks above: clearly better than the follow-up alone, and not worse than the joined fallback.
-- The follow-up detector agreed with the label in 22/22 cases, and both `standalone` questions came back unchanged.
-- The model's rewrite was used in 11 cases; in 9 the code fell back to the joined query (the model's output was not accepted), and 2 were standalone. The fallback is doing a lot of the work, so the result depends on it.
-- The one miss is FU-07 (model rewrite): the joined query found it at rank 1. FU-11 is the reverse: the model rewrite found article 121 at rank 1 and the joined query missed it.
+| Query searched | Law 14 top 5 | Chat: gold among its 3 sources | Chat refused |
+|---|---|---|---|
+| Follow-up alone (chat before 573) | 9/22 | 5/22 | 16/22 |
+| `rewrite_followup` | 21/22 | 19/22 | 2/22 |
+| Joined fallback | 21/22 | 19/22 | 2/22 |
 
-Limits of this run: one run, one model, 22 cases. The rewrite was slow on this CPU; a GPU or hosted model would change speed, not these hit counts, unless it changes which rewrites are accepted.
+- **Every model rewrite timed out** on this CPU (20 of 20 follow-ups), so the chat used the joined fallback each time. The 2 standalone questions were left unchanged, as they should be. Rewrite and joined are the same numbers for that reason.
+- Even so, the 573 change helps a lot: the chat finds the gold article for 19/22 follow-ups instead of 5/22. Alone, most follow-ups («ينفع يعيدوها تاني؟») score under 0.40 and the chat refuses them (16/22).
+- Misses in the chat: FU-11 (gold not found), FU-15 and FU-19 (refused, best score 0.36 and 0.35).
+- The follow-up detector agreed with the label in 22/22 cases.
+
+By category (chat, gold among its sources):
+
+| Category | Cases | Alone | Rewrite/joined |
+|---|---|---|---|
+| ellipsis | 12 | 1 | 12 |
+| condition | 6 | 1 | 4 |
+| chained | 1 | 0 | 0 |
+| topic_shift | 1 | 1 | 1 |
+| standalone | 2 | 2 | 2 |
+
+### When the model rewrite has time (600 s)
+
+Earlier run, Law 14/2025 top 5 only (no chat view): `backend/data/eval/results/followup_retrieval_timeout600.json`. The model rewrite was used for 11 follow-ups, and the joined fallback for 9. Rewrite 21/22, joined 21/22, alone 9/22. The model rewrite mattered once: FU-11, where it found article 121 at rank 1 and the joined query missed it. Once, it was worse: FU-07, which the joined query found and the model rewrite missed.
+
+So on CPU the model rewrite adds almost nothing over the joined query. It would only matter with a faster model (GPU or hosted) that finishes within 20 s.
+
+### Not measured
+
+The local database has only Law 14/2025. With Law 12/2003 also loaded, its chunks could take places in the chat's top 3. Once #567 is merged and run, the database holds only Law 14/2025, which is what was measured here.
 
 ## Limits
 

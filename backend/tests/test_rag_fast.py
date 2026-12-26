@@ -9,7 +9,15 @@ import pytest
 from services.llm.models import LLMMessage, LLMStreamChunk
 from services.llm.providers.local import LocalLLMProvider
 from services.llm.providers.mock import MockLLMProvider
-from services.rag.answer_cache import AnswerCache, cacheable, question_key
+from services.rag.answer_cache import (
+    CACHE_SCHEMA_VERSION,
+    AnswerCache,
+    cacheable,
+    contains_personal_data,
+    purge_legacy_answer_cache,
+    question_key,
+    question_key_hash,
+)
 from services.rag.chain import AnswerFailure, answer_question
 from services.rag.fast import (
     ClaimStreamParser,
@@ -559,3 +567,587 @@ def test_prompt_version_changes_with_the_rules() -> None:
     assert prompt_version(3, 1000) == prompt_version(3, 1000)
     assert prompt_version(3, 1000) != prompt_version(4, 1000)
     assert prompt_version(3, 1000) != prompt_version(3, 600)
+
+
+# --- answer cache PII protection (SCRUM-691) -------------------------------------
+
+
+class TestAnswerCachePiiProtection:
+    """SCRUM-691: personal details never enter memory or disk cache."""
+
+    @pytest.mark.parametrize(
+        ("question", "canary"),
+        [
+            ("الأستاذ كريم عادل يسأل عن مهلة الإخطار", "كريم عادل"),
+            ("الأُستاذ كَريم عادل يسأل عن مهلة الإخطار", "كَريم عادل"),
+            ("الموكل حسام محمود اتفصل تعسفياً", "حسام محمود"),
+            ("اسمي سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("اسمى سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("اسْمِي سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("اسـمي سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("ٱسمي سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("أنا موظف واسمي سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("فاسمي أحمد علي، ما مهلة الإخطار؟", "أحمد علي"),
+            ("اسمي/سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("اسمي\u200b سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("اسمي د. كريم عادل، ما مهلة الإخطار؟", "كريم عادل"),
+            ("الاسم: كريم عادل، ما مهلة الإخطار؟", "كريم عادل"),
+            ("My name is Youssef Nabil, what is the notice period?", "Youssef Nabil"),
+            ("My name's Youssef Nabil, what is the notice period?", "Youssef Nabil"),
+            ("My name is A. Mansour, what is the notice period?", "Mansour"),
+            ("رقمي 01012345678، ما مهلة الإخطار؟", "01012345678"),
+            ("رقمي 010\u200e12345678، ما مهلة الإخطار؟", "12345678"),
+            ("تليفوني ٠١٠١٢٣٤٥٦٧٨، ليا كام يوم إجازة؟", "٠١٠١٢٣٤٥٦٧٨"),
+            ("رقمي القومي 29901011234567، هل يجوز فصلي؟", "29901011234567"),
+            ("رقمي القومي 2990101\u200e1234567، هل يجوز فصلي؟", "1234567"),
+            ("بريدي hala.mansour@example.com، ما مهلة الإخطار؟", "hala.mansour"),
+            ("تواصل معي على hala.mansour@example.com.", "hala.mansour"),
+            ("عنواني شارع التحرير 15 الجيزة، ليا حق في إيه؟", "التحرير"),
+        ],
+    )
+    def test_scrum_691_pii_questions_are_never_cached_or_looked_up(
+        self, tmp_path, question: str, canary: str
+    ) -> None:
+        path = tmp_path / "rag_answers.json"
+        cache = AnswerCache(path)
+        assert contains_personal_data(question)
+
+        # Store a clean question first with the same embedding to prove PII
+        # questions do not even read from the cache.
+        assert cache.store("ما مهلة الإخطار؟", VEC, ["a"], "qwen", good_answer())
+        assert len(cache) == 1
+
+        assert cache.lookup(question, VEC, ["a"], "qwen") is None
+        assert not cache.store(question, VEC, ["a"], "qwen", good_answer())
+        assert len(cache) == 1
+
+        raw_file = path.read_text(encoding="utf-8")
+        assert canary not in raw_file
+        assert question not in raw_file
+        assert question_key_hash(question) not in raw_file
+        assert all(
+            canary not in json.dumps(entry, ensure_ascii=False)
+            for entry in cache._entries.values()
+        )
+
+    def test_scrum_691_in_memory_cache_never_stores_pii(self) -> None:
+        cache = AnswerCache(path=None)
+        pii_q = "اسمي كريم عادل ورقمي 01012345678، ما مهلة الإخطار؟"
+        assert not cache.store(pii_q, VEC, ["a"], "qwen", good_answer())
+        assert len(cache) == 0
+        assert cache.lookup(pii_q, VEC, ["a"], "qwen") is None
+
+    def test_scrum_691_suggested_questions_stay_cacheable(self) -> None:
+        from scripts.warm_answer_cache import SUGGESTED_QUESTIONS
+
+        for q in SUGGESTED_QUESTIONS:
+            assert not contains_personal_data(q), q
+
+    @pytest.mark.parametrize(
+        "claim_text",
+        [
+            "يحق للسيد كريم عادل التواصل على 01012345678.",
+            "أرسل الشكوى من بريدك hala.mansour@example.com.",
+        ],
+    )
+    def test_scrum_691_answer_containing_pii_is_never_cached(
+        self, tmp_path, claim_text: str
+    ) -> None:
+        path = tmp_path / "rag_answers.json"
+        cache = AnswerCache(path)
+        pii_answer = GroundedAnswer(
+            status=AnswerStatus.ANSWERED,
+            claims=[GroundedClaim(text=claim_text, supported=True, source_ids=["S1"])],
+            citations=good_answer().citations,
+            has_unsupported_claims=False,
+        )
+        assert not cache.store("ما مهلة الإخطار؟", VEC, ["a"], "qwen", pii_answer)
+        assert len(cache) == 0
+        assert not path.exists()
+
+    def test_scrum_691_citation_containing_pii_is_never_cached(self, tmp_path) -> None:
+        path = tmp_path / "rag_answers.json"
+        cache = AnswerCache(path)
+        base_cit = good_answer().citations[0]
+        pii_citation = base_cit.model_copy(
+            update={"excerpt": "بشأن السيد كريم عادل، هاتف 01012345678"}
+        )
+        pii_answer = GroundedAnswer(
+            status=AnswerStatus.ANSWERED,
+            claims=good_answer().claims,
+            citations=[pii_citation],
+            has_unsupported_claims=False,
+        )
+        assert not cache.store("ما مهلة الإخطار؟", VEC, ["a"], "qwen", pii_answer)
+        assert len(cache) == 0
+        assert not path.exists()
+
+    def test_scrum_691_non_finite_or_empty_embedding_is_refused(self, tmp_path) -> None:
+        path = tmp_path / "rag_answers.json"
+        cache = AnswerCache(path)
+        assert not cache.store("ما مهلة الإخطار؟", [], ["a"], "qwen", good_answer())
+        assert not cache.store(
+            "ما مهلة الإخطار؟", [float("nan"), 0.0], ["a"], "qwen", good_answer()
+        )
+        assert len(cache) == 0
+        assert not path.exists()
+
+    def test_scrum_691_clean_entries_store_hash_not_raw_question_text(
+        self, tmp_path
+    ) -> None:
+        import os
+
+        path = tmp_path / "rag_answers.json"
+        raw_question = "ما مهلة الإخطار في قانون العمل؟"
+        cache = AnswerCache(path)
+        assert cache.store(raw_question, VEC, ["a"], "qwen", good_answer())
+
+        raw_file = path.read_text(encoding="utf-8")
+        payload = json.loads(raw_file)
+        assert payload["version"] == CACHE_SCHEMA_VERSION
+        assert len(payload["entries"]) == 1
+        entry = payload["entries"][0]
+        assert "key" not in entry
+        assert entry["key_hash"] == question_key_hash(raw_question)
+        assert raw_question not in raw_file
+        assert question_key(raw_question) not in raw_file
+        if os.name != "nt":
+            assert (path.stat().st_mode & 0o077) == 0
+
+        reloaded = AnswerCache(path)
+        assert len(reloaded) == 1
+        assert reloaded.lookup(raw_question, [0.0, 1.0, 0.0], ["a"], "qwen") is not None
+
+    @pytest.mark.parametrize("legacy_payload", [{}, {"version": 1}])
+    def test_scrum_691_legacy_v1_cache_file_and_tmp_are_ignored_and_deleted(
+        self, tmp_path, legacy_payload: dict
+    ) -> None:
+        path = tmp_path / "rag_answers.json"
+        legacy_tmp = tmp_path / "rag_answers.json.tmp"
+        legacy_entry = {
+            "key": "اسمي احمد محمود رقمي 01012345678 ما مهلة الاخطار",
+            "model": "qwen",
+            "source_ids": ["a"],
+            "embedding": VEC,
+            "answer": good_answer().model_dump(mode="json"),
+            "saved_at": 1_700_000_000,
+        }
+        body = {**legacy_payload, "entries": [legacy_entry]}
+        path.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        legacy_tmp.write_text('{"entries": []}', encoding="utf-8")
+
+        cache = AnswerCache(path)
+        assert len(cache) == 0
+        assert not path.exists()
+        assert not legacy_tmp.exists()
+
+    def test_scrum_691_startup_purge_deletes_v1_even_when_cache_disabled(
+        self, tmp_path
+    ) -> None:
+        path = tmp_path / "rag_answers.json"
+        legacy_tmp = tmp_path / "rag_answers.json.tmp"
+        path.write_text(
+            json.dumps(
+                {
+                    "entries": [
+                        {
+                            "key": "اسمي كريم عادل 01012345678",
+                            "model": "qwen",
+                            "source_ids": ["a"],
+                            "embedding": VEC,
+                            "answer": good_answer().model_dump(mode="json"),
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        legacy_tmp.write_text("partial", encoding="utf-8")
+
+        assert purge_legacy_answer_cache(path) is True
+        assert not path.exists()
+        assert not legacy_tmp.exists()
+
+    def test_scrum_691_future_version_file_is_ignored_without_deleting(
+        self, tmp_path
+    ) -> None:
+        path = tmp_path / "rag_answers.json"
+        future = {"version": CACHE_SCHEMA_VERSION + 1, "entries": []}
+        path.write_text(json.dumps(future), encoding="utf-8")
+
+        assert purge_legacy_answer_cache(path) is False
+        cache = AnswerCache(path)
+        assert len(cache) == 0
+        assert path.exists()
+
+    def test_scrum_691_v2_loader_scrubs_tampered_and_pii_entries_from_disk(
+        self, tmp_path
+    ) -> None:
+        path = tmp_path / "rag_answers.json"
+        clean_hash = question_key_hash("ما مهلة الإخطار؟")
+        pii_answer = GroundedAnswer(
+            status=AnswerStatus.ANSWERED,
+            claims=[
+                GroundedClaim(
+                    text="تواصل مع الأستاذ كريم على 01012345678.",
+                    supported=True,
+                    source_ids=["S1"],
+                )
+            ],
+            citations=good_answer().citations,
+            has_unsupported_claims=False,
+        )
+        payload = {
+            "version": CACHE_SCHEMA_VERSION,
+            "entries": [
+                {
+                    "key": "CANARY_RAW_KEY_LEAK",
+                    "key_hash": clean_hash,
+                    "model": "qwen",
+                    "source_ids": ["a"],
+                    "embedding": VEC,
+                    "answer": good_answer().model_dump(mode="json"),
+                    "saved_at": 1_700_000_000,
+                },
+                {
+                    "key_hash": question_key_hash("سؤال آخر"),
+                    "model": "qwen",
+                    "source_ids": ["a"],
+                    "embedding": VEC,
+                    "answer": pii_answer.model_dump(mode="json"),
+                    "saved_at": 1_700_000_000,
+                },
+                {
+                    "key_hash": question_key_hash("سؤال تالف"),
+                    "model": "qwen",
+                    "source_ids": ["a"],
+                    "embedding": VEC,
+                    "answer": {"broken": True},
+                    "saved_at": 1_700_000_000,
+                },
+                {
+                    "key_hash": question_key_hash("سؤال وقت مزيف"),
+                    "model": "qwen",
+                    "source_ids": ["a"],
+                    "embedding": VEC,
+                    "answer": good_answer().model_dump(mode="json"),
+                    "saved_at": "CANARY_SAVED_AT_PII",
+                },
+                {
+                    "key_hash": clean_hash,
+                    "model": "qwen",
+                    "source_ids": ["a"],
+                    "embedding": VEC,
+                    "answer": good_answer().model_dump(mode="json"),
+                    "saved_at": 1_700_000_001,
+                },
+            ],
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        cache = AnswerCache(path)
+        assert len(cache) == 1
+        assert cache.lookup("ما مهلة الإخطار؟", VEC, ["a"], "qwen") is not None
+
+        rewritten = path.read_text(encoding="utf-8")
+        for leaked in ("CANARY_RAW_KEY_LEAK", "CANARY_SAVED_AT_PII", "01012345678"):
+            assert leaked not in rewritten
+
+    def test_scrum_691_save_failure_cleans_temp_file_and_logs_type_only(
+        self, tmp_path, monkeypatch, caplog
+    ) -> None:
+        import logging
+        import os
+
+        path = tmp_path / "rag_answers.json"
+        cache = AnswerCache(path)
+
+        def fail_replace(_src, _dst):
+            raise OSError("CANARY_SECRET_PATH_DETAIL")
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        with caplog.at_level(logging.WARNING, logger="services.rag.answer_cache"):
+            cache.store("ما مهلة الإخطار؟", VEC, ["a"], "qwen", good_answer())
+
+        assert list(tmp_path.glob("*.tmp")) == []
+        assert any("OSError" in r.getMessage() for r in caplog.records)
+        assert all(
+            "CANARY_SECRET_PATH_DETAIL" not in r.getMessage() for r in caplog.records
+        )
+
+
+@pytest.mark.anyio
+class TestScrum691ClientAndGuestChatCache:
+    """SCRUM-691: client and guest chats (sync + stream + clarified) never cache PII."""
+
+    async def _run_chat_pair(self, tmp_path, *, is_guest: bool, streaming: bool):
+        from unittest.mock import Mock, patch
+
+        from services.rag import chat as chat_svc
+        from services.rag.chat import RagSettings, ask, ask_stream
+        from sqlalchemy.orm import Session
+
+        cache_path = tmp_path / f"{'guest' if is_guest else 'client'}.json"
+        cache = AnswerCache(cache_path)
+        rag = RagSettings(top_k=2, max_distance=None, min_score=0.0, max_claims=4)
+        clean_q = "ما مهلة الإخطار؟"
+        pii_q = (
+            "اسمي كريم عادل ورقمي 01012345678 وبريدي karim.adel@example.com. "
+            "ورقمي القومي 29901011234567، ما مهلة الإخطار؟"
+        )
+        provider = MockLLMProvider(
+            response_sequence=[
+                answer_json(("مهلة الإخطار شهران.", ["S1"])),
+                answer_json(("مهلة الإخطار شهران.", ["S1"])),
+            ]
+        )
+        owner = (
+            {"guest_session_id": uuid.uuid4()}
+            if is_guest
+            else {"user_id": uuid.uuid4()}
+        )
+
+        async def call_once(question: str) -> None:
+            db = Mock(spec=Session)
+            if streaming:
+                events = [
+                    ev
+                    async for ev in ask_stream(
+                        db,
+                        conversation=None,
+                        question=question,
+                        embedder=Embedder(),
+                        provider=provider,
+                        rag=rag,
+                        cache=cache,
+                        **owner,
+                    )
+                ]
+                assert events[-1]["type"] == "reply"
+                assert events[-1]["reply"]["kind"] == "answered"
+            else:
+                _, reply = await ask(
+                    db,
+                    conversation=None,
+                    question=question,
+                    embedder=Embedder(),
+                    provider=provider,
+                    rag=rag,
+                    cache=cache,
+                    **owner,
+                )
+                assert reply.kind.value == "answered"
+
+        with patch.object(chat_svc, "PgVectorRetriever", lambda _db: Retriever()):
+            # 1. Clean question populates cache and serves a cache hit on repeat.
+            await call_once(clean_q)
+            assert len(provider.recorded_calls) == 1
+            assert len(cache) == 1
+
+            await call_once(clean_q)
+            assert len(provider.recorded_calls) == 1  # cache hit
+
+            # 2. PII question skips lookup (hits provider) and never enters cache.
+            await call_once(pii_q)
+            assert len(provider.recorded_calls) == 2
+            assert len(cache) == 1
+
+        disk = cache_path.read_text(encoding="utf-8")
+        for canary in (
+            "كريم عادل",
+            "01012345678",
+            "karim.adel@example.com",
+            "29901011234567",
+            clean_q,
+            question_key_hash(pii_q),
+        ):
+            assert canary not in disk
+            assert all(
+                canary not in json.dumps(entry, ensure_ascii=False)
+                for entry in cache._entries.values()
+            )
+
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_scrum_691_client_chat_never_caches_pii(
+        self, tmp_path, streaming: bool
+    ) -> None:
+        await self._run_chat_pair(tmp_path, is_guest=False, streaming=streaming)
+
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_scrum_691_guest_chat_never_caches_pii(
+        self, tmp_path, streaming: bool
+    ) -> None:
+        await self._run_chat_pair(tmp_path, is_guest=True, streaming=streaming)
+
+    async def test_scrum_691_clarified_question_with_prior_pii_is_not_cached(
+        self, tmp_path
+    ) -> None:
+        from unittest.mock import Mock, patch
+
+        from services.rag import chat as chat_svc
+        from services.rag.chat import RagSettings, ask
+        from sqlalchemy.orm import Session
+
+        from app.db.models import Conversation, Message
+
+        cache_path = tmp_path / "clarified.json"
+        cache = AnswerCache(cache_path)
+        rag = RagSettings(top_k=2, max_distance=None, min_score=0.0, max_claims=4)
+        conv = Conversation(id=uuid.uuid4(), user_id=uuid.uuid4(), type="qa")
+        db = Mock(spec=Session)
+        # Prior turn asked a question containing PII, assistant asked a clarification.
+        db.scalars.return_value = [
+            Message(
+                conversation_id=conv.id,
+                sender="assistant",
+                content="هل تقصد عقد محدد أم غير محدد المدة؟",
+                citations=[],
+            ),
+            Message(
+                conversation_id=conv.id,
+                sender="user",
+                content="اسمي كريم عادل ورقمي 01012345678، اتفصلت امبارح",
+                citations=[],
+            ),
+        ]
+        provider = MockLLMProvider(
+            response_sequence=[answer_json(("مهلة الإخطار شهران.", ["S1"]))]
+        )
+        with patch.object(chat_svc, "PgVectorRetriever", lambda _db: Retriever()):
+            _, reply = await ask(
+                db,
+                user_id=conv.user_id,
+                conversation=conv,
+                question="عقد غير محدد المدة",
+                embedder=Embedder(),
+                provider=provider,
+                rag=rag,
+                cache=cache,
+            )
+        assert reply.kind.value == "answered"
+        assert len(cache) == 0
+        assert not cache_path.exists()
+
+
+@pytest.mark.parametrize("route_kind", ["client", "guest"])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_scrum_691_client_and_guest_http_endpoints_skip_pii_cache(
+    tmp_path, route_kind: str, streaming: bool
+) -> None:
+    """SCRUM-691: /client/chat[/stream] and /guest/chat[/stream] cache clean
+    questions while bypassing cache lookup and storage for PII questions."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    from fastapi.testclient import TestClient
+    from services.rag import chat as chat_svc
+    from sqlalchemy.orm import Session
+
+    from app.auth.dependencies import get_current_user
+    from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
+    from app.core.config import get_settings
+    from app.db.models import GuestSession, User
+    from app.db.session import get_db
+    from app.guest.quota import enforce_guest_question_quota
+    from app.legal.dependencies import require_consent
+    from app.main import app
+
+    cache_path = tmp_path / f"{route_kind}_{'stream' if streaming else 'sync'}.json"
+    cache = AnswerCache(cache_path)
+    provider = MockLLMProvider(
+        response_sequence=[
+            answer_json(("مهلة الإخطار شهران.", ["S1"])),
+            answer_json(("مهلة الإخطار شهران.", ["S1"])),
+        ]
+    )
+    client_user = User(
+        id=uuid.uuid4(),
+        email="client@example.com",
+        password_hash="x",
+        role="client",
+    )
+    guest_session = GuestSession(
+        id=uuid.uuid4(),
+        token_hash="h",
+        device_hash="d",
+    )
+    deterministic_settings = SimpleNamespace(
+        rag_chat_top_k=2,
+        rag_max_distance=None,
+        retrieval_min_score=0.0,
+        rag_repair_answers=True,
+        rag_chat_max_claims=4,
+        rag_chat_source_chars=None,
+    )
+
+    clean_q = "ما مهلة الإخطار؟"
+    pii_q = (
+        "الأستاذ طارق حسن، هاتفي 01122334455، رقمي القومي 29805051234567، "
+        "ما مهلة الإخطار؟"
+    )
+    canaries = ("طارق حسن", "01122334455", "29805051234567", question_key_hash(pii_q))
+    endpoint = f"/{route_kind}/chat{'/stream' if streaming else ''}"
+
+    def parse_reply_kind(response) -> str:
+        assert response.status_code == 200
+        if streaming:
+            events = [json.loads(line) for line in response.text.splitlines() if line]
+            assert events[-1]["type"] == "reply"
+            return events[-1]["reply"]["kind"]
+        return response.json()["reply"]["kind"]
+
+    saved_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = lambda: Mock(spec=Session)
+    app.dependency_overrides[get_current_user] = lambda: client_user
+    app.dependency_overrides[require_consent] = lambda: None
+    app.dependency_overrides[enforce_guest_question_quota] = lambda: guest_session
+    app.dependency_overrides[get_settings] = lambda: deterministic_settings
+    app.dependency_overrides[get_chat_provider] = lambda: provider
+    app.dependency_overrides[get_chat_embedder] = lambda: Embedder()
+    app.dependency_overrides[get_answer_cache] = lambda: cache
+    try:
+        with (
+            patch.object(chat_svc, "PgVectorRetriever", lambda _db: Retriever()),
+            patch("app.client.router.check_budget", lambda **_kw: None),
+            patch("app.guest.router.check_budget", lambda **_kw: None),
+            patch("app.client.router.bind_usage", lambda p, **_kw: p),
+            patch("app.guest.router.bind_usage", lambda p, **_kw: p),
+        ):
+            http = TestClient(app)
+            try:
+                # 1. Clean question caches and hits on repeat.
+                assert (
+                    parse_reply_kind(http.post(endpoint, json={"question": clean_q}))
+                    == "answered"
+                )
+                assert len(provider.recorded_calls) == 1
+                assert len(cache) == 1
+
+                assert (
+                    parse_reply_kind(http.post(endpoint, json={"question": clean_q}))
+                    == "answered"
+                )
+                assert len(provider.recorded_calls) == 1  # cache hit
+
+                # 2. PII question bypasses lookup (calls provider) and is not cached.
+                assert (
+                    parse_reply_kind(http.post(endpoint, json={"question": pii_q}))
+                    == "answered"
+                )
+                assert len(provider.recorded_calls) == 2
+                assert len(cache) == 1
+            finally:
+                http.close()
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved_overrides)
+
+    disk = cache_path.read_text(encoding="utf-8")
+    assert clean_q not in disk
+    for canary in canaries:
+        assert canary not in disk
+        assert all(
+            canary not in json.dumps(entry, ensure_ascii=False)
+            for entry in cache._entries.values()
+        )

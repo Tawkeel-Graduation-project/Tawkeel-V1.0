@@ -40,6 +40,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
@@ -514,31 +515,58 @@ def write_report(path: Path, run: dict) -> None:
     path.write_text("\n".join(text), encoding="utf-8")
 
 
-def openai_provider(args: argparse.Namespace) -> RecordingOpenAIProvider:
-    """The OpenAI client the app would build, with the outbound filter on."""
+def load_settings() -> Any:
+    """The app's settings (environment and the repository's .env)."""
+    from app.core.config import get_settings
+
+    return get_settings()
+
+
+def openai_provider(args: argparse.Namespace, settings: Any) -> RecordingOpenAIProvider:
+    """The OpenAI client the app's factory builds, with the outbound filter on.
+
+    Every value comes from the app's settings (OPENAI_*, LLM_MAX_ATTEMPTS, ...),
+    so the run matches the chat; only --model, --api-base and an explicit
+    --timeout (per attempt) override them.
+    """
     from services.llm.outbound import register_outbound_filter
+    from services.llm.providers.openai import DEFAULT_OPENAI_API_BASE
     from services.llm.redaction.outbound_filter import build_default_outbound_filter
     from services.llm.redaction.store import InMemoryPlaceholderStore
 
     register_outbound_filter(
         build_default_outbound_filter(store=InMemoryPlaceholderStore())
     )
+    key = getattr(settings, "openai_api_key", None)
     return RecordingOpenAIProvider(
-        model_name=args.model or os.environ.get("OPENAI_MODEL"),
-        api_key=os.environ.get("OPENAI_API_KEY"),
+        model_name=args.model or getattr(settings, "openai_model", None),
+        api_key=key.get_secret_value() if key else None,
         api_base=(
             args.api_base
-            or os.environ.get("OPENAI_API_BASE")
-            or "https://api.openai.com"
+            or getattr(settings, "openai_api_base", None)
+            or DEFAULT_OPENAI_API_BASE
         ).rstrip("/"),
-        timeout=args.timeout,
-        total_deadline=max(args.timeout, 60.0),
+        timeout=args.timeout or getattr(settings, "openai_timeout_seconds", 30.0),
+        total_deadline=getattr(settings, "openai_total_deadline_seconds", 60.0),
+        max_attempts=getattr(settings, "llm_max_attempts", 3),
+        retry_backoff=getattr(settings, "llm_retry_backoff_seconds", 0.5),
+        allow_unredacted=getattr(settings, "llm_allow_unredacted", False),
+        reasoning_effort=getattr(settings, "openai_reasoning_effort", None),
     )
 
 
 async def run(args: argparse.Namespace) -> int:
     if args.provider == "openai":
-        return await run_cases(args, openai_provider(args))
+        from pydantic import ValidationError
+        from services.llm.exceptions import LLMError
+
+        try:
+            provider = openai_provider(args, load_settings())
+        except (LLMError, ValidationError) as exc:
+            print(f"[!] OpenAI setup failed: {type(exc).__name__}: {exc}")
+            return 2
+        return await run_cases(args, provider)
+    args.timeout = args.timeout or float(os.environ.get("LLM_TIMEOUT_SECONDS", "120"))
     args.model = args.model or os.environ.get("LLM_MODEL", "qwen2.5:7b")
     args.api_base = args.api_base or os.environ.get(
         "LLM_API_BASE", "http://localhost:11434"
@@ -565,7 +593,13 @@ async def run(args: argparse.Namespace) -> int:
 
 
 async def run_cases(args: argparse.Namespace, provider: _Recording) -> int:
-    error = preflight_json_mode(provider)
+    from services.llm.exceptions import LLMError
+
+    try:
+        error = preflight_json_mode(provider)
+    except LLMError as exc:  # rejected key (401/403), bad request (400), ...
+        print(f"[!] The first request failed: {type(exc).__name__}: {exc}")
+        return 4
     if error:
         print("[!] The server rejected the structured request (response_format).")
         print(f"    {error}")
@@ -683,7 +717,11 @@ def parse_args() -> argparse.Namespace:
     run_parser.add_argument(
         "--timeout",
         type=float,
-        default=float(os.environ.get("LLM_TIMEOUT_SECONDS", "120")),
+        default=None,
+        help=(
+            "seconds per attempt. Default: LLM_TIMEOUT_SECONDS or 120; "
+            "with --provider openai, the app's OPENAI_TIMEOUT_SECONDS"
+        ),
     )
     compare_parser = sub.add_parser("compare")
     compare_parser.add_argument("labels", nargs="+")

@@ -11,18 +11,18 @@ SCRUM-486 asks to repeat the retrieval (Hit@5), citation-correctness and prompt 
 
 ## How to run
 
-`rag_prompt_eval.py run` now takes `--provider openai`. The call goes through `OpenAIProvider`, as in the app: the default outbound redaction filter is registered, and each case has its own redaction scope. The cases are invented labour questions with public law text. Before the run, it prints the estimated input tokens (about 30,000 for the 28 cases, one attempt each).
+`rag_prompt_eval.py run` now takes `--provider openai`. The client is built from the app's settings exactly as the app's factory builds it (`OPENAI_MODEL`, `OPENAI_REASONING_EFFORT`, `OPENAI_TIMEOUT_SECONDS` 30 s, `OPENAI_TOTAL_DEADLINE_SECONDS` 60 s, `LLM_MAX_ATTEMPTS`, ...; a test checks that the two match), so a temporary error such as a 429 is retried as in the chat. It reads the repository's `.env` like the app, so it needs the app's settings (`DATABASE_URL` and the rest), even though it doesn't use the database. `--model`, `--api-base` and `--timeout` (per attempt) override the settings. As in the app: the default outbound redaction filter is registered, and each case has its own redaction scope. The cases are invented labour questions with public law text. Before the run, it prints the estimated input tokens (about 30,000 for the 28 cases, one attempt each).
 
 ```
 cd backend
-# OPENAI_API_KEY in the environment (never in a file in the repo); model as the app uses it
-uv run python scripts/rag_prompt_eval.py run --label openai --provider openai --model <OPENAI_MODEL>
+# OPENAI_API_KEY in the environment (never in a file in the repo); the model is the app's OPENAI_MODEL
+uv run python scripts/rag_prompt_eval.py run --label openai --provider openai
 uv run python scripts/rag_prompt_eval.py compare qwen2.5-7b-2026-12 openai
 ```
 
 The run also records the tokens used (`Tokens in / out`). The redaction filter needs `REDACTION_ENCRYPTION_KEY` and `REDACTION_HMAC_KEY`, as for the app with `LLM_PROVIDER=openai`.
 
-Tested end to end with `--provider openai --api-base http://localhost:11434` (Ollama's OpenAI-compatible API stands in for OpenAI): the request, the outbound filter, the scope and the token counts all work. Only the address, the model and the key change for the real run.
+Tested end to end with `--provider openai --api-base http://localhost:11434 --model qwen2.5:3b` (Ollama's OpenAI-compatible API stands in for OpenAI): the request with `reasoning_effort` and without `temperature`, the outbound filter, the scope and the token counts all work. That check needed longer `OPENAI_TIMEOUT_SECONDS`/`OPENAI_TOTAL_DEADLINE_SECONDS` because the model ran on a CPU; leave them at the app's values for the real run. A missing or rejected key, or a request OpenAI refuses, stops the run with a `[!]` message and a non-zero exit code.
 
 ## qwen2.5 baseline on today's code
 

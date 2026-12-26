@@ -63,6 +63,10 @@ for the screen), `notes` (`code` + `message_ar`) and `lawyers` (the
 `GET /client/lawyers` fields plus `rating`, `within_budget`, `nearest` and
 `explanation`).
 
+Both lists carry `verified` (SCRUM-551). It is always `true` today, since only
+verified lawyers are listed, but the lawyer card shows its "موثّق" badge from
+this field and never assumes it.
+
 `explanation` (SCRUM-353) is one Arabic line built from a fixed template in
 `services/matching/explanation.py`, from the lawyer's profile only: niche
 label, fees ("وتبدأ في حدود ميزانيتك" or "الأقرب لميزانيتك"), years of experience,

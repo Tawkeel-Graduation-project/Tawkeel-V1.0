@@ -68,6 +68,18 @@ class AIRateLimiter:
             state.timestamps.append(now)
             return None
 
+    def retry_after(self, key: str) -> int | None:
+        """Like ``check``, but records nothing."""
+        now = self._clock()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            state = self._entries.get(key)
+            recent = [t for t in state.timestamps if t > cutoff] if state else []
+            if len(recent) < self.max_requests:
+                return None
+            deadline = recent[0] + self.window_seconds
+            return retry_after_seconds(deadline, now, self.window_seconds)
+
 
 @lru_cache
 def get_ai_rate_limiter() -> AIRateLimiter:

@@ -150,6 +150,11 @@ class Settings(BaseSettings):
     # A rejected lawyer's images are kept this long so they can replace just
     # the bad one; then the purge job deletes them (SCRUM-556).
     verification_rejected_retention_days: int = Field(default=14, ge=1, le=90)
+    # Encrypted backups (SCRUM-518, docs/backups.md). Only the backup scripts
+    # read these. The key is the age PUBLIC key; the private one never goes here.
+    backup_dir: Path | None = Field(default=None)
+    backup_public_key: str | None = Field(default=None)
+    backup_retention_days: int = Field(default=14, ge=1, le=365)
     # Saved evaluation runs shown on the admin screens (SCRUM-438, SCRUM-439).
     eval_results_dir: Path = Field(default=BACKEND_ROOT / "data" / "eval" / "results")
 
@@ -275,6 +280,11 @@ class Settings(BaseSettings):
         if len(secret.strip()) < 32:
             raise ValueError(f"{key_name} must be at least 32 characters long")
         return v
+
+    @field_validator("backup_dir", mode="before")
+    @classmethod
+    def empty_backup_dir_is_unset(cls, v: object) -> object:
+        return v or None  # Path("") would be the current folder
 
     @field_validator("llm_provider")
     @classmethod

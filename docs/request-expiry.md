@@ -72,6 +72,8 @@ Each request has its own transaction, so one failure never stops the others. Run
 
 ### Scheduling it
 
+**After restoring a backup, keep this job off** until someone has run it with `--dry-run` and checked the number: it would close every request that got old during the outage, and notify both sides ([backups.md](backups.md#after-the-restore)).
+
 There is no scheduler in the app: run the command from the host, every 15 minutes. `flock` skips a run while the previous one is still going.
 
 ```cron

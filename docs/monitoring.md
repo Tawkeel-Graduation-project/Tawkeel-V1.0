@@ -42,7 +42,7 @@ Exception messages are left out completely, not redacted: they can quote what a 
 
 A new cron script needs one line around its work: `with report_script_errors(settings):`. In our own code, `report_error(exc)` reports an error that is caught but unexpected.
 
-A cron job that never starts reports nothing. Look at its log, or have it call a GlitchTip "Heartbeat" monitor.
+A cron job that never starts reports nothing, and for the daily backup that matters most ([backups.md](backups.md#are-the-backups-healthy)). Look at its log, or have it call a GlitchTip "Heartbeat" monitor.
 
 ## Health endpoints
 
@@ -73,7 +73,7 @@ What can be done now, and what cannot until the address exists:
 
 1. **Uptime:** open `/health` and `/health/ready`. Both fail: the server or the app is down (`docker compose ps`, `docker compose logs app`). Only `/health/ready` fails: look at the database (`docker compose logs db`).
 2. **Error:** open the report and note its time, route and exception type. Find that time in the app log (`docker compose logs --since ... app`): the full message and traceback are only there. Those lines can hold personal data, so don't paste them into Jira, GitHub or a chat.
-3. **A failed cron script:** see its log under `/var/log/tawkeel/`, fix the cause and run it again. Both scripts are safe to repeat (`docs/request-expiry.md`, `docs/verification.md`).
+3. **A failed cron script:** see its log under `/var/log/tawkeel/`, fix the cause and run it again. The scripts are safe to repeat (`docs/request-expiry.md`, `docs/verification.md`, `docs/backups.md`). After a restore, keep them off until the data is checked.
 4. Open a Jira bug with the link to the report. Mark the report resolved when the fix is deployed.
 5. If you ever see personal data in a report, delete the report, clear `SENTRY_DSN` to turn tracking off, and tell the team.
 

@@ -49,6 +49,14 @@ jobs:
         run: uv run ruff check --config pyproject.toml . ../services
       - name: Check formatting
         run: uv run ruff format --check --config pyproject.toml . ../services
+      # The backup tests (SCRUM-518) use the real tools; pg_dump must match pg17.
+      - name: Install age and the PostgreSQL 17 client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y age postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
       - name: Run database migrations
         env:
           DATABASE_URL: postgresql://test_user:test_password@localhost:5432/tawkeel_test

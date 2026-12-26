@@ -77,4 +77,4 @@ Each token carries a `pwc` claim: when the user's password last changed (`users.
 
 ## Data deletion
 
-Delete-my-data clears `phone` with the rest of the user row. `password_changed_at` stays: it is a date, not personal data.
+Delete-my-data clears `phone` with the rest of the user row. `password_changed_at` stays: it is a date, not personal data. Restoring a backup doesn't undo a deletion ([backups.md](backups.md#deletions)).

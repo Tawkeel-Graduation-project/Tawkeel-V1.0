@@ -37,6 +37,7 @@ class ExpiryResult:
     expired: int = 0
     retry_later: int = 0  # a row was busy; the next run takes it
     failed: int = 0
+    first_error: Exception | None = None  # of the failed ones; for error tracking
 
 
 def expire_requests(
@@ -87,6 +88,7 @@ def expire_requests(
                 )
             else:
                 result.failed += 1
+                result.first_error = result.first_error or exc
                 logger.error(
                     "Could not expire a request (%s); left as sent", type(exc).__name__
                 )

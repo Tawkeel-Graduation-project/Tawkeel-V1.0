@@ -24,6 +24,9 @@ Settings are loaded from environment variables or the root `.env` file:
 | `EMAIL_RATE_LIMIT_PER_EMAIL` / `EMAIL_RATE_LIMIT_PER_IP` / `EMAIL_RATE_LIMIT_WINDOW_SECONDS` | `3` / `10` / `3600` | Requests to `forgot-password` and `resend-verification` per email and per client IP in the window (in memory, per process). `verify-email` and `reset-password` together get the same per-IP limit in their own window |
 | `APP_ENV` | `development` | Runtime environment name. `production` adds HSTS and refuses `EMAIL_PROVIDER=console` and a localhost or non-`https` `FRONTEND_URL` |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
+| `SENTRY_DSN` | unset | Address of the Sentry or GlitchTip project that receives errors, without personal data (`docs/monitoring.md`). Unset: tracking is off and nothing is sent |
+| `SENTRY_ENVIRONMENT` | `APP_ENV` | Environment name on each error report |
+| `SENTRY_RELEASE` | unset | Deployed version on each error report, for example the git commit |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
 | `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
 | `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |

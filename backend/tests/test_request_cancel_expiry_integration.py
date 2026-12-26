@@ -619,6 +619,7 @@ def test_scrum_575_one_failing_request_does_not_stop_the_others(
         result = expire_requests(job, after=LIMIT)
 
     assert (result.expired, result.retry_later, result.failed) == (1, 0, 1)
+    assert isinstance(result.first_error, RuntimeError)  # for error tracking
     assert _outcome(test_engine, broken_id) == ("sent", [], 0)
     assert _outcome(test_engine, other_id)[0] == "expired"
     assert "RuntimeError" in caplog.text

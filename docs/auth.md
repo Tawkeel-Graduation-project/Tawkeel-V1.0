@@ -4,7 +4,7 @@ Back to the [README](../README.md).
 
 ## Authentication API
 
-All authentication endpoints use the `/auth` prefix. Argon2 password hashing and synchronous SQLAlchemy work execute in FastAPI's threadpool.
+All authentication endpoints use the `/auth` prefix. Like every API route they are served under `/v1` (`/v1/auth/login`) and, until its removal, at the unversioned path used below; see [api-versioning.md](api-versioning.md). Argon2 password hashing and synchronous SQLAlchemy work execute in FastAPI's threadpool.
 
 ### Register: `POST /auth/register`
 
@@ -94,6 +94,8 @@ Guests use the legal assistant without an account. The code is in `backend/app/g
 | `POST /guest/chat/stream` | guest + notice | as above | as `POST /client/chat/stream` (NDJSON) |
 | `GET /guest/conversations` | guest | | `[{"id", "type", "created_at"}]` |
 | `GET /guest/conversations/{id}` | guest | | one conversation; `404` if not this session's |
+
+**Frontend (SCRUM-539).** The guest chat is the public page `/ask` (`frontend/src/components/guest/`, `frontend/src/lib/guest/session.ts`); the landing page's "اسأل سؤالك الأول" opens it. The guest token is kept in `sessionStorage` (this tab only, survives a reload) and sent only to `/guest/*`; the random `device_id` is kept in `localStorage`. The page shows the guest notice before the first question and again on a `403 notice_required`, and on a guest `401` it starts a new session and says the earlier chat expired. "Request a lawyer" is not offered to guests (SCRUM-540). There is no Turnstile widget yet, so `TURNSTILE_ENABLED` must stay off until the frontend sends `captcha_token`.
 
 Known limitations: the guest rate limits are in memory per process (as for login); the session's absolute lifetime is not extended by activity.
 
@@ -187,4 +189,4 @@ The health route is a repository setup check, not a product API contract.
 
 ## Auth task conventions and limitations (`<JIRA-KEY>`)
 
-The auth implementation uses JWT access tokens with PyJWT, Argon2id password hashing, synchronous SQLAlchemy with Psycopg 3, and routes under `/auth/*` without an API version prefix. It uses standard HTTP status codes and the standard `Authorization: Bearer <token>` header. Refresh tokens, email verification, and password reset were out of scope for `<JIRA-KEY>` and were added later (see above).
+The auth implementation uses JWT access tokens with PyJWT, Argon2id password hashing, synchronous SQLAlchemy with Psycopg 3, and routes under `/auth/*` (also under `/v1/auth/*` since SCRUM-568). It uses standard HTTP status codes and the standard `Authorization: Bearer <token>` header. Refresh tokens, email verification, and password reset were out of scope for `<JIRA-KEY>` and were added later (see above).

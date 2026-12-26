@@ -1,10 +1,12 @@
 """Environment-backed application settings."""
 
 import sys
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 from ipaddress import ip_address
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -16,6 +18,8 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.versioning import UNVERSIONED_DEPRECATED_ON
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 # backend/ locally, /app in the image: both hold data/eval/results.
@@ -140,7 +144,12 @@ class Settings(BaseSettings):
     # registered redaction filter (services.llm.outbound); the override below
     # sends it unredacted and is for local development only.
     openai_api_key: SecretStr | None = Field(default=None)
-    openai_model: str | None = Field(default=None)  # required for openai
+    # OpenAI retires models: check its deprecations page before a release
+    # (gpt-4o-mini stops on 14 January 2027). LLM_PRICES needs the same name.
+    openai_model: str | None = Field(default="gpt-6-luna")
+    # Sent as reasoning_effort, and temperature is then left out: reasoning
+    # models can refuse it. Empty for a model without reasoning.
+    openai_reasoning_effort: str | None = Field(default="none")
     openai_api_base: str = Field(default="https://api.openai.com")
     # Per attempt, and for the whole call across all attempts and waits.
     openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
@@ -216,6 +225,11 @@ class Settings(BaseSettings):
     rag_answer_cache_path: str = Field(default=".cache/rag_answers.json")
     rag_answer_cache_similarity: float = Field(default=0.95, gt=0.0, le=1.0)
 
+    # Who embeds questions and articles: ollama or openai (OPENAI_API_KEY and
+    # OPENAI_API_BASE; the question is redacted first). After changing it,
+    # re-embed the law: scripts.load_corpus --replace.
+    embedding_provider: Literal["ollama", "openai"] = Field(default="ollama")
+    openai_embedding_model: str = Field(default="text-embedding-3-small", min_length=1)
     # Embedding model for the legal RAG chain (SCRUM-459), served by Ollama.
     # None for the base URL means LLM_API_BASE, else http://localhost:11434.
     embedding_model: str = Field(default="snowflake-arctic-embed2")
@@ -225,6 +239,12 @@ class Settings(BaseSettings):
     # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
     cors_origins: list[str] = Field(
         default=["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    # The unversioned API paths announce this removal date in the Sunset header
+    # (SCRUM-568). Nothing is switched off automatically on that day.
+    api_unversioned_sunset: date = Field(
+        default=date(2027, 2, 15), ge=UNVERSIONED_DEPRECATED_ON
     )
 
     # Intake agent (SCRUM-336/337). The cap must leave room for the 10 fields.
@@ -295,6 +315,16 @@ class Settings(BaseSettings):
         if value not in ("local", "ollama"):
             raise ValueError("llm_fallback_provider must be local, ollama or unset")
         return value
+
+    @field_validator("openai_reasoning_effort")
+    @classmethod
+    def validate_openai_reasoning_effort(cls, v: str | None) -> str | None:
+        return (v or "").strip().lower() or None
+
+    @field_validator("embedding_provider", mode="before")
+    @classmethod
+    def normalize_embedding_provider(cls, v: object) -> object:
+        return (v.strip().lower() or "ollama") if isinstance(v, str) else v
 
     @field_validator("llm_model")
     @classmethod

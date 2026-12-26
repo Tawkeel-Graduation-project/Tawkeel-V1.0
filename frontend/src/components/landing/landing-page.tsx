@@ -85,7 +85,7 @@ function HeroSection() {
           مشكلتك في ملخص واضح يصل إلى محامٍ متخصص بعد موافقتك.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
-          <ButtonLink href="/register" size="lg" icon={<MessagesSquare aria-hidden className="size-5" />}>
+          <ButtonLink href="/ask" size="lg" icon={<MessagesSquare aria-hidden className="size-5" />}>
             اسأل سؤالك الأول
           </ButtonLink>
           <ButtonLink href="/register?role=lawyer" size="lg" variant="secondary">

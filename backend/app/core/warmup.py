@@ -27,7 +27,12 @@ from services.llm.models import LLMParameters
 from services.llm.providers.local import LocalLLMProvider
 from services.llm.structured import _structured_parameters
 from services.llm.usage import OTHER, MeteredProvider, UsageContext
-from services.rag.embedder import DEFAULT_API_BASE, KEEP_ALIVE, OllamaEmbedder
+from services.rag.embedder import (
+    DEFAULT_API_BASE,
+    KEEP_ALIVE,
+    OllamaEmbedder,
+    uses_openai_embeddings,
+)
 from services.rag.fast import chat_prompt_start
 from services.rag.schemas import LegalAnswer
 
@@ -69,13 +74,14 @@ def _read_chat_prompt(api_base: str, settings: Any) -> None:
 def _run(settings: Any) -> None:
     llm_base = _ollama_base(settings.llm_api_base)
     embed_base = _ollama_base(settings.embedding_api_base or settings.llm_api_base)
-    try:
-        OllamaEmbedder(
-            model=settings.embedding_model, api_base=embed_base, timeout=300
-        ).embed_passages(["تهيئة"])
-        logger.info("Model warm-up: embedding model loaded")
-    except Exception as exc:
-        logger.warning("Model warm-up: embedding model failed: %s", exc)
+    if not uses_openai_embeddings(settings):  # nothing to load at OpenAI
+        try:
+            OllamaEmbedder(
+                model=settings.embedding_model, api_base=embed_base, timeout=300
+            ).embed_passages(["تهيئة"])
+            logger.info("Model warm-up: embedding model loaded")
+        except Exception as exc:
+            logger.warning("Model warm-up: embedding model failed: %s", exc)
     try:
         _load_chat_model(llm_base, settings.llm_model)
         logger.info("Model warm-up: %s loaded", settings.llm_model)

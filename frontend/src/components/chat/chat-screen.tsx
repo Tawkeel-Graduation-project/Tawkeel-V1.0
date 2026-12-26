@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowDown, Briefcase, RotateCcw, Scale, WifiOff } from "lucide-react";
 import type { ChatMessage, ChatStatus, Citation } from "@/lib/chat/types";
 import { streamLegalResponse } from "@/lib/chat/mock-stream";
-import { askLegalAssistantStream, chatUsesBackend, failedFields, showsErrorBar } from "@/lib/chat/api";
+import { ChatApiError, askLegalAssistantStream, chatUsesBackend, failedFields, showsErrorBar } from "@/lib/chat/api";
 import { useAuth } from "@/lib/auth/auth-context";
 import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy, intakeErrorMessage } from "@/lib/intake/copy";
@@ -47,11 +47,31 @@ function isAnswer(m: ChatMessage) {
   );
 }
 
-export function ChatScreen() {
+/**
+ * Guest mode (SCRUM-539): questions go to /guest with the guest token, and
+ * "Request a lawyer" is not offered here (it needs an account, SCRUM-540).
+ */
+export interface GuestChatOptions {
+  token: string;
+  /** The guest session ended (401): the parent starts a new one. */
+  onSessionInvalid: () => void;
+  /** The guest notice is not accepted (403): the parent shows it again. */
+  onNoticeRequired: () => void;
+}
+
+export function ChatScreen({
+  guest,
+  heightClassName = "h-[calc(100vh-8.5rem)]",
+}: {
+  guest?: GuestChatOptions;
+  /** The chat fills this height (default: inside the app shell). */
+  heightClassName?: string;
+} = {}) {
   const isOnline = useSyncExternalStore(subscribeOnline, getSnapshot, getServerSnapshot);
   const isOffline = !isOnline;
   const router = useRouter();
-  const { token } = useAuth();
+  const { token: userToken } = useAuth();
+  const token = guest ? guest.token : userToken;
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -209,6 +229,7 @@ export function ChatScreen() {
               },
             },
             controller.signal,
+            guest ? "guest" : "client",
           );
           setIntakeConversationId(conversationId);
           const answer = { ...assistantMessage, ...fields, createdAt: Date.now() };
@@ -237,6 +258,10 @@ export function ChatScreen() {
                 ? prev.map((m) => (m.id === assistantId ? failed : m))
                 : [...prev, failed],
             );
+            if (guest && err instanceof ChatApiError) {
+              if (err.message === "guest_session_invalid") guest.onSessionInvalid();
+              else if (err.message === "notice_required") guest.onNoticeRequired();
+            }
           }
         } finally {
           abortControllerRef.current = null;
@@ -315,7 +340,7 @@ export function ChatScreen() {
         }
       }
     },
-    [input, status, isOffline, intakeConversationId, token],
+    [input, status, isOffline, intakeConversationId, token, guest],
   );
 
   function openRequestLawyer() {
@@ -368,7 +393,7 @@ export function ChatScreen() {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-8.5rem)] min-h-[550px] w-full max-w-4xl mx-auto">
+    <div className={`flex flex-col ${heightClassName} min-h-[550px] w-full max-w-4xl mx-auto`}>
       {/* Header toolbar */}
       <div className="flex items-center justify-between border-b border-border/80 pb-3 mb-3 shrink-0">
         <div className="flex items-center gap-2.5">
@@ -399,7 +424,7 @@ export function ChatScreen() {
 
         {messages.length > 0 ? (
           <div className="flex items-center gap-2">
-            {latestAnswerId ? (
+            {latestAnswerId && !guest ? (
               <Button
                 size="sm"
                 onClick={openRequestLawyer}
@@ -461,8 +486,9 @@ export function ChatScreen() {
                   setInput(lastQuery);
                 }}
                 onRequestLawyer={
-                  message.id === latestAnswerId && !isBusy ? openRequestLawyer : undefined
+                  message.id === latestAnswerId && !isBusy && !guest ? openRequestLawyer : undefined
                 }
+                allowLawyerCta={!guest}
               />
             ))}
 

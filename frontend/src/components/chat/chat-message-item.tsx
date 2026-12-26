@@ -17,6 +17,8 @@ interface ChatMessageItemProps {
   onRephrase?: () => void;
   /** When set, shows "Request a Lawyer" under this answer (SCRUM-330). */
   onRequestLawyer?: () => void;
+  /** False hides every lawyer link on failure cards (guests, SCRUM-539). */
+  allowLawyerCta?: boolean;
 }
 
 export function ChatMessageItem({
@@ -26,6 +28,7 @@ export function ChatMessageItem({
   onRetry,
   onRephrase,
   onRequestLawyer,
+  allowLawyerCta = true,
 }: ChatMessageItemProps) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
@@ -109,7 +112,7 @@ export function ChatMessageItem({
               errorMessage={message.errorMessage ?? message.notice?.message}
               title={message.errorTitle}
               retryable={message.notice?.retryable}
-              showLawyerCta={message.notice?.showLawyerCta}
+              showLawyerCta={allowLawyerCta ? message.notice?.showLawyerCta : false}
               onRetry={onRetry}
             />
           </div>
@@ -118,6 +121,7 @@ export function ChatMessageItem({
           <div className="w-full">
             <ChatErrorMessage
               type="no_source"
+              showLawyerCta={allowLawyerCta}
               onRephrase={onRephrase}
             />
           </div>

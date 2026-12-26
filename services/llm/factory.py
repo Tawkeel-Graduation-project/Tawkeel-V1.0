@@ -85,6 +85,7 @@ def _build_openai_provider(settings: Any) -> BaseLLMProvider:
         max_attempts=getattr(settings, "llm_max_attempts", 3),
         retry_backoff=getattr(settings, "llm_retry_backoff_seconds", 0.5),
         allow_unredacted=getattr(settings, "llm_allow_unredacted", False),
+        reasoning_effort=getattr(settings, "openai_reasoning_effort", None),
     )
 
 

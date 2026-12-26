@@ -198,11 +198,18 @@ _NICHE_KEYWORDS: dict[Niche, tuple[str, ...]] = {
         "خطا طبي",
         "بالاهمال",
     ),
-    Niche.COMMERCIAL: ("شركه", "شريكي", "تجاري", "بضاعه", "توريد", "فاتوره"),
+    Niche.COMMERCIAL: ("شريكي", "تجاري", "بضاعه", "توريد", "فاتوره"),
     Niche.TAX_CUSTOMS: ("ضريبه", "ضرايب", "ضرائب", "جمارك", "جمرك"),
     Niche.ADMINISTRATIVE: ("قرار اداري", "مجلس الدوله", "موظف حكومي", "ترخيص"),
     Niche.INTELLECTUAL_PROPERTY: ("علامه تجاريه", "براءه اختراع", "حقوق نشر"),
 }
+# Words too common to decide alone: most employees mention «شركه» too
+# (SCRUM-690). They count only when no niche above has a hit.
+_WEAK_NICHE_KEYWORDS: dict[Niche, tuple[str, ...]] = {
+    Niche.COMMERCIAL: ("شركه",),
+}
+# A keyword may come with a leading «و» ("and"): «ورفدوني», «ومرتبي».
+_KEYWORD_PREFIXES = ("", "و")
 _NONE_ANSWER = re.compile(r"^(لا ?يوجد|مفيش|معنديش|ليس لدي|لا شيء|لا)[\s.!،]*$")
 # Fields where "none" is itself an answer ("I have no documents").
 _NONE_IS_ANSWER = {IntakeField.DOCUMENTS, IntakeField.DEADLINES}
@@ -348,14 +355,19 @@ def is_real_decline(text: str | None) -> bool:
 def niche_from_keywords(texts: list[str]) -> Niche | None:
     """Best-guess niche from everyday words, or None if nothing is clear."""
     said = f" {normalize_for_match(' '.join(texts))} "
-    scores = {
-        niche: sum(f" {normalize_for_match(w)}" in said for w in words)
-        for niche, words in _NICHE_KEYWORDS.items()
-    }
-    best = max(scores.values(), default=0)
-    if best == 0:
-        return None
-    return next(n for n, score in scores.items() if score == best)
+
+    def hits(words: tuple[str, ...]) -> int:
+        return sum(
+            any(f" {p}{normalize_for_match(w)}" in said for p in _KEYWORD_PREFIXES)
+            for w in words
+        )
+
+    for table in (_NICHE_KEYWORDS, _WEAK_NICHE_KEYWORDS):
+        scores = {niche: hits(words) for niche, words in table.items()}
+        best = max(scores.values(), default=0)
+        if best:
+            return next(n for n, score in scores.items() if score == best)
+    return None
 
 
 def _validated_value(f: IntakeField, raw: object) -> str | None:

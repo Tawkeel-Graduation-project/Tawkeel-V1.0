@@ -95,6 +95,8 @@ Guests use the legal assistant without an account. The code is in `backend/app/g
 | `GET /guest/conversations` | guest | | `[{"id", "type", "created_at"}]` |
 | `GET /guest/conversations/{id}` | guest | | one conversation; `404` if not this session's |
 
+**Frontend (SCRUM-539).** The guest chat is the public page `/ask` (`frontend/src/components/guest/`, `frontend/src/lib/guest/session.ts`); the landing page's "اسأل سؤالك الأول" opens it. The guest token is kept in `sessionStorage` (this tab only, survives a reload) and sent only to `/guest/*`; the random `device_id` is kept in `localStorage`. The page shows the guest notice before the first question and again on a `403 notice_required`, and on a guest `401` it starts a new session and says the earlier chat expired. "Request a lawyer" is not offered to guests (SCRUM-540). There is no Turnstile widget yet, so `TURNSTILE_ENABLED` must stay off until the frontend sends `captcha_token`.
+
 Known limitations: the guest rate limits are in memory per process (as for login); the session's absolute lifetime is not extended by activity.
 
 ## Email verification and password reset (SCRUM-562)

@@ -6,15 +6,17 @@ here commits: the caller commits once, so the request, its consent row and its
 audit event land together or not at all.
 """
 
+import math
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import DateTime, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.db.models import LawyerProfile, Request, User
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
@@ -41,6 +43,49 @@ class SendConflictError(SendError):
 
 class LawyerUnavailableError(SendError):
     """The lawyer doesn't exist or isn't verified (HTTP 404)."""
+
+
+LIMIT_WINDOW = timedelta(hours=24)
+
+
+class SendLimitError(SendError):
+    """The client sent too many requests in ``LIMIT_WINDOW`` (HTTP 429)."""
+
+    PER_LAWYER = "lawyer_request_limit"
+    PER_CLIENT = "client_request_limit"
+
+    def __init__(self, code: str, retry_after_seconds: int) -> None:
+        super().__init__(code)
+        self.code = code
+        self.retry_after_seconds = retry_after_seconds
+
+
+def _check_limits(db: Session, client_id: uuid.UUID, lawyer_id: uuid.UUID) -> None:
+    """At most REQUEST_LIMIT_PER_LAWYER requests to this lawyer, and
+    REQUEST_LIMIT_PER_CLIENT in all, in 24 hours. Every request counts, however
+    it ended, or sending and cancelling could be repeated for ever. The caller
+    holds the client's user row, so two sends can't both take the last place."""
+    settings = get_settings()
+    now = func.timezone("UTC", func.now(), type_=DateTime())  # as created_at
+
+    def wait(limit: int, *where) -> int:
+        """Seconds until fewer than ``limit`` requests are in the window."""
+        blocking = db.scalar(
+            select(Request.created_at + LIMIT_WINDOW - now)
+            .where(Request.client_id == client_id, *where)
+            .order_by(Request.created_at.desc())
+            .offset(limit - 1)
+            .limit(1)
+        )
+        return max(0, math.ceil(blocking.total_seconds())) if blocking else 0
+
+    per_client = wait(settings.request_limit_per_client)
+    per_lawyer = wait(settings.request_limit_per_lawyer, Request.lawyer_id == lawyer_id)
+    if per_client or per_lawyer:
+        raise SendLimitError(
+            SendLimitError.PER_CLIENT if per_client else SendLimitError.PER_LAWYER,
+            max(per_client, per_lawyer),  # when this same send can go through
+        )
 
 
 def list_verified_lawyers(db: Session) -> list[tuple[LawyerProfile, User]]:
@@ -110,24 +155,19 @@ def send_request(
 ) -> Request:
     """Create a ``sent`` request carrying the approved summary snapshot.
 
-    The intake row is locked first, so two concurrent sends for one intake run
-    one after the other and the second sees the first; the partial unique index
-    is the last line of defence.
+    The client's user row is locked, so their sends run one after the other and
+    each sees the ones before it; the partial unique index is the last line of
+    defence. The lock order is the one in ``services.requests.service``.
 
     Raises:
         SendConflictError: summary not approved, the latest request is still
             sent/accepted, or this lawyer already declined this intake.
         LawyerUnavailableError: unknown or unverified lawyer.
+        SendLimitError: too many requests in 24 hours.
         StaleVersionError: ``share_summary_version`` is not the current one
             (None means the current one).
     """
     check_current(SHARE_SUMMARY, share_summary_version)  # before any change
-    run = get_run(db, intake_id, lock=True)
-    try:
-        snapshot = get_approved_summary(run)
-    except SummaryNotApprovedError as exc:
-        raise SendConflictError("The summary has not been approved") from exc
-
     # Checked here, not only by the lists: unverified, deleted or anonymized
     # lawyers can never receive a request (SCRUM-550).
     lawyer = db.scalar(
@@ -142,6 +182,16 @@ def send_request(
         # can't miss the request this send is about to add.
         .with_for_update(read=True, of=LawyerProfile)
     )
+    # NO KEY UPDATE: one send at a time per client, without blocking the
+    # client's other work.
+    db.execute(
+        select(User.id).where(User.id == actor_id).with_for_update(key_share=True)
+    )
+    run = get_run(db, intake_id, lock=True)
+    try:
+        snapshot = get_approved_summary(run)
+    except SummaryNotApprovedError as exc:
+        raise SendConflictError("The summary has not been approved") from exc
     if lawyer is None:
         raise LawyerUnavailableError("Lawyer not found")
 
@@ -156,6 +206,7 @@ def send_request(
         for r in history
     ):
         raise SendConflictError("This lawyer already declined this request")
+    _check_limits(db, actor_id, lawyer.id)
 
     niche = snapshot["fields"].get(IntakeField.NICHE.value) or {}
     approved_at = datetime.fromisoformat(snapshot["approved_at"])

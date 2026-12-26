@@ -4,6 +4,10 @@ import os
 
 import pytest
 
+# Alembic prefers this one over DATABASE_URL, which is all the tests set: left in
+# the shell, a test's downgrade would run on the developer's real database.
+os.environ.pop("MIGRATION_DATABASE_URL", None)
+
 os.environ.setdefault(
     "DATABASE_URL",
     "postgresql://test_user:test_password@localhost/test_database",

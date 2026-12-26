@@ -81,7 +81,7 @@ Compose stores PostgreSQL data in the named `postgres_data` volume. `docker comp
 An older image doesn't know the newest migration, and by default it refuses to start: the same error would mean that it points at the wrong database. For a deliberate rollback:
 
 1. Check that the old code works with the newer tables. If it doesn't, run `alembic downgrade` from the **new** image first; the steps below are then not needed.
-2. Set `ALLOW_UNKNOWN_DB_REVISION=true` and start the old image. It logs a warning and starts without migrating.
+2. Set `ALLOW_UNKNOWN_DB_REVISION=true` and start the old image. It logs a warning and starts without migrating. With a separate `migrate` service ([below](#database-user-for-migrations)), that service is the one that needs the variable: without it `migrate` fails and the app never starts.
 3. Remove the variable when you deploy a current image again.
 
 ## Database migrations and seed data
@@ -102,7 +102,7 @@ The seed script is idempotent for existing users and should only be used with a 
 
 Migrations create and change tables, so they need a user that **owns** them. By default that is the `DATABASE_URL` user: with nothing else set, the app's user must be the owner (in Compose it is).
 
-To give the app fewer rights, set `MIGRATION_DATABASE_URL` to the owner's URL and `DATABASE_URL` to a restricted user. Only Alembic reads it, and it wins over `DATABASE_URL` whenever it is set, also in your shell. The restricted user needs access to what the migrations create, so run this once as the owner, before the first migration (for tables that already exist, also `GRANT … ON ALL TABLES` and `ON ALL SEQUENCES`):
+To give the app fewer rights, set `MIGRATION_DATABASE_URL` to the owner's URL and `DATABASE_URL` to a restricted user. Only Alembic reads it, and it wins over `DATABASE_URL` whenever it is set, also in your shell. It is for commands on the host, so it uses `localhost`; for the app container in `docker-compose.yml` set `CONTAINER_MIGRATION_DATABASE_URL`, with `db:5432` as the host. The restricted user needs access to what the migrations create, so run this once as the owner, before the first migration (for tables that already exist, also `GRANT … ON ALL TABLES` and `ON ALL SEQUENCES`):
 
 ```sql
 GRANT USAGE ON SCHEMA public TO tawkeel_app;
@@ -112,14 +112,31 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO tawkeel_app;
 ```
 
+These defaults cover every table, so take back what the app doesn't need. Run this once as the owner **after** the first migration, when the tables exist:
+
+```sql
+REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM tawkeel_app;
+REVOKE DELETE ON audit_events FROM tawkeel_app;
+```
+
 **In production, keep the owner's URL out of the app container.** The image removes `MIGRATION_DATABASE_URL` from the app process before it starts, but it stays in the container's settings: anyone who can run `docker inspect` or `docker exec` on the container can read it. Migrate in a separate one-shot service instead, and give it the URL as a secret file. For example, in a Compose file for production:
 
 ```yaml
 services:
   migrate:
     image: tawkeel-backend
-    # "$$" is Compose's way to write "$".
-    command: ["sh", "-c", "DATABASE_URL=\"$$(cat /run/secrets/migration_database_url)\" exec alembic upgrade head"]
+    # Stops if the secret can't be read or is empty. "$$" is Compose's way to
+    # write "$".
+    command:
+      - sh
+      - -c
+      - |
+        DATABASE_URL="$$(cat /run/secrets/migration_database_url)" || exit 1
+        [ -n "$$DATABASE_URL" ] || { echo "migration_database_url is empty" >&2; exit 1; }
+        export DATABASE_URL
+        exec alembic upgrade head
+    environment:
+      ALLOW_UNKNOWN_DB_REVISION: ${ALLOW_UNKNOWN_DB_REVISION:-false} # rollback only
     secrets: [migration_database_url]
     restart: "no"
   app:
@@ -135,6 +152,15 @@ secrets:
   migration_database_url:
     file: ./secrets/migration_database_url # never commit it
 ```
+
+The image runs as uid 10001, and Compose mounts the file with the owner and permissions it has on the host (it ignores `uid`, `gid` and `mode` for a secret from a file). On a Linux host, make that user the only one who can read it:
+
+```sh
+sudo chown 10001:10001 secrets/migration_database_url
+sudo chmod 400 secrets/migration_database_url
+```
+
+Otherwise `cat` says `Permission denied`, `migrate` stops before Alembic runs, and the app does not start.
 
 ## Local AI: legal assistant and intake agent
 
@@ -204,6 +230,7 @@ set -a
 set +a
 export TEST_DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@localhost:${POSTGRES_PORT}/tawkeel_test"
 export DATABASE_URL="$TEST_DATABASE_URL"
+unset MIGRATION_DATABASE_URL  # Alembic would use it instead of the test database
 uv run alembic upgrade head
 uv run pytest -q
 ```

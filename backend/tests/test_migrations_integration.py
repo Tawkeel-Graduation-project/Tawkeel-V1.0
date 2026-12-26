@@ -2,6 +2,7 @@
 
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,19 @@ CONTAINER_UPGRADE = ("upgrade", "head")
 def test_the_container_command_is_the_one_tested_here() -> None:
     dockerfile = (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8")
     assert "then alembic upgrade head || exit 1;" in dockerfile
+
+
+def test_the_tests_never_use_the_owner_url_from_the_shell(monkeypatch) -> None:
+    monkeypatch.setenv("MIGRATION_DATABASE_URL", "postgresql://owner@real/db")
+    runpy.run_path(str(BACKEND_DIR / "tests" / "conftest.py"))
+    assert "MIGRATION_DATABASE_URL" not in os.environ
+
+
+def test_compose_does_not_pass_the_host_url_to_the_container() -> None:
+    """MIGRATION_DATABASE_URL in .env says localhost; the container needs db."""
+    compose = (BACKEND_DIR.parent / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "MIGRATION_DATABASE_URL: ${CONTAINER_MIGRATION_DATABASE_URL:-}" in compose
+    assert "${MIGRATION_DATABASE_URL" not in compose
 
 
 def test_the_lock_wait_is_shorter_than_the_healthcheck_grace() -> None:

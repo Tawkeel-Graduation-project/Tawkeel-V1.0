@@ -28,7 +28,9 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:?Set LOG_LEVEL in .env}
       DATABASE_URL: postgresql://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
       MIGRATE_ON_START: ${MIGRATE_ON_START:-true}
-      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-}
+      # Its own variable: MIGRATION_DATABASE_URL in .env is for commands on the
+      # host (localhost); in here the database is db:5432.
+      MIGRATION_DATABASE_URL: ${CONTAINER_MIGRATION_DATABASE_URL:-}
       # Shorter than the healthcheck's start_period below.
       MIGRATION_LOCK_TIMEOUT: ${MIGRATION_LOCK_TIMEOUT:-90s}
       ALLOW_UNKNOWN_DB_REVISION: ${ALLOW_UNKNOWN_DB_REVISION:-false}

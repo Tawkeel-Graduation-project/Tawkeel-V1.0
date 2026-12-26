@@ -43,6 +43,7 @@ from services.requests.send import (
     UNKNOWN_LAWYER,
     LawyerUnavailableError,
     SendConflictError,
+    SendLimitError,
     intake_requests,
     lawyer_cards,
     list_verified_lawyers,
@@ -57,6 +58,7 @@ from services.workflows.intake import (
     find_active_intake,
     start_intake,
 )
+from services.workflows.service import WorkflowNotFoundError
 from services.workflows.states import WorkflowKind
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -95,6 +97,17 @@ from app.db.session import get_db
 
 router = APIRouter(dependencies=[Depends(require_client)])
 logger = logging.getLogger(__name__)
+
+SEND_LIMIT_MESSAGES_AR = {
+    SendLimitError.PER_LAWYER: (
+        "وصلت إلى الحد الأقصى للطلبات المرسلة إلى هذا المحامي خلال 24 ساعة. "
+        "يمكنك اختيار محامٍ آخر أو المحاولة لاحقاً."
+    ),
+    SendLimitError.PER_CLIENT: (
+        "وصلت إلى الحد الأقصى للطلبات التي يمكنك إرسالها خلال 24 ساعة. "
+        "يمكنك المحاولة لاحقاً."
+    ),
+}
 
 
 @router.get("/requests", response_model=list[ClientRequestResponse])
@@ -172,7 +185,6 @@ def cancel_client_request(
             detail=f"This request is already {exc.current}",
         ) from exc
     db.commit()
-    db.refresh(req)
     return _with_lawyer_cards(db, [req])[0]
 
 
@@ -842,6 +854,8 @@ def send_client_intake(
     not approved, a request is still sent/accepted, or this lawyer already
     declined this intake; 404 for an unknown or unverified lawyer. After a
     decline, expiry or cancel a new request is created and the old one kept.
+    429 (``lawyer_request_limit`` or ``client_request_limit``) after too many
+    requests in 24 hours, counting cancelled and closed ones (SCRUM-575).
     """
     _owned_intake(db, intake_id, current_user)
     try:
@@ -854,6 +868,22 @@ def send_client_intake(
         )
     except StaleVersionError as exc:
         raise _stale(exc) from exc
+    except WorkflowNotFoundError as exc:  # its client just deleted their data
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Intake not found"
+        ) from exc
+    except SendLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": exc.code,
+                "message_ar": SEND_LIMIT_MESSAGES_AR[exc.code],
+                "retryable": False,
+                # Also here: a browser on another origin can't read the header.
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
     except LawyerUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
@@ -863,5 +893,4 @@ def send_client_intake(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     db.commit()
-    db.refresh(req)
     return SentRequestResponse.model_validate(req)

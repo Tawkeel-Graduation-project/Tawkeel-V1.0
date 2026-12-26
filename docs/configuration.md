@@ -60,6 +60,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | `INTAKE_MAX_QUESTIONS` | `15` | Question cap for the intake agent |
 | `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
 | `REQUEST_EXPIRE_AFTER_HOURS` | `48` | 1–720. Hours a lawyer has to answer a request; then `scripts.expire_requests` closes it (see `docs/request-expiry.md`). **Noura still has to confirm 48** |
+| `REQUEST_LIMIT_PER_LAWYER` | `3` | 1–1000. Requests a client can send to the same lawyer in 24 hours, then 429 (see `docs/request-expiry.md`) |
+| `REQUEST_LIMIT_PER_CLIENT` | `10` | 1–1000. Requests a client can send to all lawyers in 24 hours, then 429 |
 | `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |

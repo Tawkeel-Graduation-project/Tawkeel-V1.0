@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     login_rate_limit_email_max_failures: int = Field(default=5, ge=1, le=100)
     login_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_max_tracked_keys: int = Field(default=10_000, ge=1, le=10_000)
+    # Proxies in front of the app that append to X-Forwarded-For. The client IP is
+    # the Nth entry from the right; 0 ignores the header (app.core.client_ip).
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=10)
 
     # Email (SCRUM-562). "console" logs each email instead of sending it (local
     # development and tests only; refused when APP_ENV=production). "resend"
@@ -99,6 +102,13 @@ class Settings(BaseSettings):
     # SCRUM-541 deletes sessions past either limit.
     guest_session_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
     guest_session_idle_minutes: int = Field(default=30, ge=5, le=1440)
+    # Cleanup job (SCRUM-541, scripts.cleanup_guests): a session is
+    # deleted only this grace margin after it expires or reaches the idle
+    # limit, so a session still in use is never caught mid-request. At least 5:
+    # last_active_at can be 60 s old, and a slow answer can stream for minutes.
+    guest_cleanup_grace_minutes: int = Field(default=5, ge=5, le=120)
+    # Due sessions looked up at a time (each is deleted in its own transaction).
+    guest_cleanup_batch_size: int = Field(default=100, ge=1, le=5000)
 
     # AI endpoint rate limiting (SCRUM-520)
     ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)

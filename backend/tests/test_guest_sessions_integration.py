@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import pytest
 from fastapi.testclient import TestClient
 from services.guest.deletion import delete_guest_session_data
-from services.guest.sessions import hash_value, utc_now
+from services.guest.sessions import hash_value
 from services.legal.registry import (
     CURRENT,
     DRAFT_PENDING_LEGAL_REVIEW,
@@ -19,7 +19,7 @@ from services.llm.redaction.scope import current_scope
 from services.rag import chat as chat_svc
 from services.rag.presenter import AssistantReply, ReplyClaim, ReplyKind
 from services.security.captcha import CaptchaResult, CaptchaVerificationError
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -543,7 +543,7 @@ def _expect_401(client, token: str | None) -> None:
 
 def test_expired_unknown_tampered_and_idle_sessions_are_rejected(client, db) -> None:
     expired, idle, valid = _start(client), _start(client), _start(client)
-    now = utc_now()
+    now = db.scalar(select(func.now()))
     _session(db, expired).expires_at = now - timedelta(seconds=1)
     _session(db, idle).last_active_at = now - timedelta(minutes=31)
     db.commit()
@@ -561,13 +561,15 @@ def test_expired_unknown_tampered_and_idle_sessions_are_rejected(client, db) -> 
 def test_last_active_at_is_updated_but_not_on_every_call(client, db) -> None:
     token = _start(client)
     session = _session(db, token)
-    session.last_active_at = utc_now() - timedelta(minutes=5)
+    # now() is frozen here: the fixture is one outer transaction.
+    now = db.scalar(select(func.now()))
+    session.last_active_at = now - timedelta(minutes=5)
     db.commit()
 
     client.get("/guest/session", headers=_auth(token))
     db.refresh(session)
     first = session.last_active_at
-    assert utc_now() - first < timedelta(seconds=30)
+    assert first == now  # the database's clock, not the app's
 
     client.get("/guest/session", headers=_auth(token))
     db.refresh(session)

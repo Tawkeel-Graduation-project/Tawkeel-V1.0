@@ -108,6 +108,8 @@ class Settings(BaseSettings):
     guest_session_device_limit: int = Field(default=5, ge=1, le=1000)
     guest_ai_ip_limit: int = Field(default=30, ge=1, le=1000)
     guest_ai_device_limit: int = Field(default=20, ge=1, le=1000)
+    # Failed POST /guest/claim requests per client IP, in the same window.
+    guest_claim_ip_max_failures: int = Field(default=20, ge=1, le=1000)
     guest_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     # Guest sessions (SCRUM-538). A session ends at whichever comes first: the
     # absolute lifetime, or this many idle minutes since the last request.

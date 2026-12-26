@@ -14,6 +14,7 @@ from functools import lru_cache
 from threading import Lock
 from typing import Callable
 
+from app.auth.ai_rate_limit import AIRateLimiter
 from app.auth.rate_limit import retry_after_seconds
 from app.core.config import get_settings
 
@@ -105,5 +106,16 @@ def get_guest_abuse_limiter() -> GuestAbuseLimiter:
         session_device_limit=s.guest_session_device_limit,
         ai_ip_limit=s.guest_ai_ip_limit,
         ai_device_limit=s.guest_ai_device_limit,
+        window_seconds=s.guest_rate_limit_window_seconds,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_claim_failure_limiter() -> AIRateLimiter:
+    """Failed ``POST /guest/claim`` requests per client IP (SCRUM-544). Claims
+    that work never count, so users behind one proxy don't share a budget."""
+    s = get_settings()
+    return AIRateLimiter(
+        max_requests=s.guest_claim_ip_max_failures,
         window_seconds=s.guest_rate_limit_window_seconds,
     )

@@ -47,8 +47,14 @@ from services.security.captcha import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth.ai_rate_limit import AIRateLimiter
 from app.auth.dependencies import require_client
-from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
+from app.auth.guest_abuse import (
+    GUEST_RATE_LIMIT_MESSAGE_AR,
+    GuestAbuseLimiter,
+    get_claim_failure_limiter,
+    get_guest_abuse_limiter,
+)
 from app.client.router import (
     _rag_settings,
     chat_stream_error,
@@ -243,10 +249,12 @@ def accept_guest_notice(
 
 @router.post("/claim", response_model=GuestClaimResponse)
 def claim_guest_chats(
+    request: Request,
     x_guest_token: str | None = Header(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
     settings: Settings = Depends(get_settings),
+    failures: AIRateLimiter = Depends(get_claim_failure_limiter),
 ) -> GuestClaimResponse:
     """Move the guest's conversations into the signed-in client's account and
     end the guest session (SCRUM-544). Needs both credentials: the user's JWT
@@ -255,7 +263,22 @@ def claim_guest_chats(
     Safe to repeat. One 401 ``guest_session_invalid`` for a guest token that is
     missing, unknown, expired, idle or claimed by another user. Works before
     the user accepts updated terms, so the guest session can't expire meanwhile.
+
+    429 after too many of those from one IP, whatever the token: a 401 would
+    tell the frontend to throw away a guest session that may still be good.
     """
+    ip_key = f"guest-claim-ip:{_client_ip(request)}"
+    retry_after = failures.retry_after(ip_key)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "rate_limited",
+                "message_ar": GUEST_RATE_LIMIT_MESSAGE_AR,
+                "retryable": True,
+            },
+            headers={"Retry-After": str(retry_after)},
+        )
     moved = claim_guest_session(
         db,
         x_guest_token or "",
@@ -263,6 +286,7 @@ def claim_guest_chats(
         idle=timedelta(minutes=settings.guest_session_idle_minutes),
     )
     if moved is None:
+        failures.check(ip_key)  # only failed claims count against the IP
         raise guest_session_invalid()
     db.commit()
     return GuestClaimResponse(conversations_moved=len(moved))

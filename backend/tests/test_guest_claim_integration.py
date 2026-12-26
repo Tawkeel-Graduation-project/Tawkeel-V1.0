@@ -27,7 +27,12 @@ from services.security.deletion import delete_user_personal_data
 from sqlalchemy import create_engine, delete, event, func, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
+from app.auth.ai_rate_limit import AIRateLimiter
+from app.auth.guest_abuse import (
+    GuestAbuseLimiter,
+    get_claim_failure_limiter,
+    get_guest_abuse_limiter,
+)
 from app.auth.rate_limit import InMemoryRateLimiter, get_login_rate_limiter
 from app.auth.security import create_access_token, hash_password
 from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
@@ -94,6 +99,7 @@ def client(db):
     overrides = {
         get_db: lambda: db,
         get_guest_abuse_limiter: lambda: GuestAbuseLimiter(),
+        get_claim_failure_limiter: lambda: AIRateLimiter(max_requests=1000),
         get_login_rate_limiter: lambda: InMemoryRateLimiter(),
         get_captcha_verifier: lambda: None,
         get_chat_provider: lambda: Mock(),
@@ -498,6 +504,78 @@ def test_every_unusable_guest_token_gets_the_same_401(client, db) -> None:
     assert len({r.text for r in responses}) == 1
     assert _owner(db, expired_chat) == (None, expired_id)
     assert _owner(db, idle_chat) == (None, idle_id)
+
+
+UNKNOWN = "gst_" + "A" * 43
+
+
+@pytest.fixture
+def two_failures(client):
+    """Two failed claims per IP in 15 minutes; move time with ``clock[0]``."""
+    clock = [1000.0]
+    limiter = AIRateLimiter(max_requests=2, window_seconds=900, clock=lambda: clock[0])
+    app.dependency_overrides[get_claim_failure_limiter] = lambda: limiter
+    return clock
+
+
+def test_failed_claims_from_one_ip_are_limited(client, db, two_failures) -> None:
+    """By IP, not by account; until then every failure is the same 401."""
+    session_id, token, [conversation_id] = _guest(db)
+    assert _is_invalid(_claim(client, _user(db), UNKNOWN))
+    two_failures[0] += 300
+    assert _is_invalid(_claim(client, _user(db), None))
+
+    user = _user(db)
+    blocked = [_claim(client, user, t) for t in (UNKNOWN, token)]
+
+    for resp in blocked:  # a good token gets the same answer, and is not used up
+        assert resp.status_code == 429
+        assert resp.json()["detail"]["code"] == "rate_limited"
+        assert resp.headers["Retry-After"] == "600"
+    assert blocked[0].text == blocked[1].text
+    assert _owner(db, conversation_id) == (None, session_id)
+
+    two_failures[0] += 601  # blocked requests did not extend the window
+    assert _claim(client, user, token).json() == {"conversations_moved": 1}
+
+
+def test_other_ips_are_not_limited(client, db, two_failures) -> None:
+    for _ in range(3):
+        last = _claim(client, _user(db), UNKNOWN)
+    assert last.status_code == 429
+    _, token, _ = _guest(db)
+    other = TestClient(app, client=("203.0.113.9", 50000))
+    assert _claim(other, _user(db), token).status_code == 200
+
+
+def test_only_failed_claims_count(client, db, two_failures) -> None:
+    user = _user(db)
+    _, token, _ = _guest(db)
+    for _ in range(5):  # a claim and its repeats
+        assert _claim(client, user, token).status_code == 200
+    # Refused before the guest token is looked at.
+    for _ in range(3):
+        assert client.post("/guest/claim").status_code == 401
+        assert _claim(client, _user(db, "lawyer"), token).status_code == 403
+    for _ in range(2):
+        assert _is_invalid(_claim(client, user, UNKNOWN))
+    assert _claim(client, user, UNKNOWN).status_code == 429
+
+
+def test_the_default_limit_comes_from_the_settings() -> None:
+    limiter = get_claim_failure_limiter()
+    assert (limiter.max_requests, limiter.window_seconds) == (20, 900)
+
+
+def test_the_sessions_of_an_account_have_a_partial_index(engine) -> None:
+    [index] = [
+        i
+        for i in inspect(engine).get_indexes("guest_sessions")
+        if i["name"] == "ix_guest_sessions_claimed_by_user_id"
+    ]
+    assert index["column_names"] == ["claimed_by_user_id"]
+    where = index["dialect_options"]["postgresql_where"]
+    assert "claimed_by_user_id IS NOT NULL" in where
 
 
 @pytest.mark.parametrize("role", ["lawyer", "admin"])

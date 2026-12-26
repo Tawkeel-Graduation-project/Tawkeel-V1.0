@@ -117,6 +117,7 @@ There is no request body, and an id sent in one is ignored: only the guest's own
 | Moved | `200 {"conversations_moved": 1}` (0 if the guest had asked nothing) |
 | The same user repeats it, for example after a lost response | `200`, normally `{"conversations_moved": 0}`; works until the session's normal idle or absolute limit |
 | Guest token missing, unknown, expired, idle, or claimed by another user | `401 {"detail": {"code": "guest_session_invalid", "message_ar"}}`, always the same |
+| More than `GUEST_CLAIM_IP_MAX_FAILURES` (20) of those 401s from one IP in 15 minutes | `429 {"detail": {"code": "rate_limited", "message_ar", "retryable": true}}` with `Retry-After`, for any guest token. Successful claims never count |
 | User token missing, expired or invalid | `401 {"detail": "Could not validate credentials"}` |
 | Lawyer or admin account | `403`; the guest session is unchanged |
 
@@ -127,7 +128,7 @@ There is no request body, and an id sent in one is ignored: only the guest's own
 3. Sign up and log in as usual. `POST /auth/register` returns no token, so claim comes after `POST /auth/login` in both cases. A failed claim never affects the login.
 4. Call claim **before** the terms screen if `/auth/me` lists `consent_required`: claim does not need the consents, `/client/*` does.
 5. On `200` (after the repeat, if step 2 needs one), delete the guest token and keep the `conversation_id`: ids do not change. Use it with `POST /client/intakes` or `POST /client/chat`.
-6. On `401` with `detail.code == "guest_session_invalid"`, delete the guest token and tell the user the previous chat expired. **Do not log the user out**: their own token is fine. On a network error, repeat the call.
+6. On `401` with `detail.code == "guest_session_invalid"`, delete the guest token and tell the user the previous chat expired. **Do not log the user out**: their own token is fine. On a network error, repeat the call. On `429`, **keep the guest token** and try again after `Retry-After`: the session may still be good.
 
 **How it works** (`services/guest/claim.py`). One transaction locks the guest session, moves the conversations with one UPDATE (`user_id` set, `guest_session_id` NULL), sets `guest_sessions.claimed_at` and `claimed_by_user_id`, and writes the audit event `guest.session_claimed` with the session id, the conversation ids and their number. A guest question that starts a new conversation locks the same session row first (`lock_open_session`): it is either saved before the claim and moved with the rest, or refused with `401` because `claimed_at` is set, so no chat is left behind in a claimed session. Messages and redaction mappings are keyed by conversation id and are not touched.
 

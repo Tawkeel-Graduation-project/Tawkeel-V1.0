@@ -293,6 +293,15 @@ class GuestSession(Base):
     """
 
     __tablename__ = "guest_sessions"
+    __table_args__ = (
+        # Account deletion looks up the sessions a user claimed, and the foreign
+        # key does the same; most sessions are never claimed.
+        Index(
+            "ix_guest_sessions_claimed_by_user_id",
+            "claimed_by_user_id",
+            postgresql_where=text("claimed_by_user_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)

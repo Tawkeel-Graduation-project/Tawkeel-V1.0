@@ -70,9 +70,19 @@ curl -f http://localhost:8000/health
 docker compose down
 ```
 
-The container applies pending migrations before the app starts, on every host that runs the image. Containers starting together take turns: one waits up to 10 minutes for another to finish. If a migration fails, or a table stays locked for 60 seconds, the app does not start. After a rollback to an older image, whose code does not know the database's newest migration, the container logs a warning and starts without migrating; whether the old code works with the newer tables depends on that migration. Set `MIGRATE_ON_START=false` to skip the step altogether. A host that overrides the image's start command must run `alembic -x allow_unknown_revision=true upgrade head` itself.
+The container applies pending migrations before the app starts, on every host that runs the image. If a migration fails, or a table it needs stays locked for 60 seconds, the app does not start. Set `MIGRATE_ON_START=false` to skip the step. A host that overrides the image's start command must run `alembic upgrade head` itself.
+
+Containers starting together take turns: one waits up to `MIGRATION_LOCK_TIMEOUT` (90 seconds) for another to finish, then stops with an error. **Keep that wait shorter than the healthcheck's `start_period`** (120 seconds in `docker-compose.yml`). Failed checks don't count during the start period, so a waiting container either gets its turn or stops with a clear error; with a longer wait it could be marked unhealthy, and restarted by some hosts, while it is only waiting. If a migration needs more time than that, raise both and keep the difference, which covers the app's own start.
 
 Compose stores PostgreSQL data in the named `postgres_data` volume. `docker compose down` preserves it; `docker compose down --volumes` deletes it.
+
+### Rolling back to an older image
+
+An older image doesn't know the newest migration, and by default it refuses to start: the same error would mean that it points at the wrong database. For a deliberate rollback:
+
+1. Check that the old code works with the newer tables. If it doesn't, run `alembic downgrade` from the **new** image first; the steps below are then not needed.
+2. Set `ALLOW_UNKNOWN_DB_REVISION=true` and start the old image. It logs a warning and starts without migrating.
+3. Remove the variable when you deploy a current image again.
 
 ## Database migrations and seed data
 
@@ -100,6 +110,30 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO tawkeel_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT USAGE, SELECT ON SEQUENCES TO tawkeel_app;
+```
+
+**In production, keep the owner's URL out of the app container.** The image removes `MIGRATION_DATABASE_URL` from the app process before it starts, but it stays in the container's settings: anyone who can run `docker inspect` or `docker exec` on the container can read it. Migrate in a separate one-shot service instead, and give it the URL as a secret file. For example, in a Compose file for production:
+
+```yaml
+services:
+  migrate:
+    image: tawkeel-backend
+    # "$$" is Compose's way to write "$".
+    command: ["sh", "-c", "DATABASE_URL=\"$$(cat /run/secrets/migration_database_url)\" exec alembic upgrade head"]
+    secrets: [migration_database_url]
+    restart: "no"
+  app:
+    image: tawkeel-backend
+    environment:
+      MIGRATE_ON_START: "false"
+      DATABASE_URL: ${DATABASE_URL} # the restricted user
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+secrets:
+  migration_database_url:
+    file: ./secrets/migration_database_url # never commit it
 ```
 
 ## Local AI: legal assistant and intake agent

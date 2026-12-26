@@ -1,6 +1,7 @@
 """Migrations can run from several starting containers at once (SCRUM-599)."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,8 @@ def _start(url, *arguments: str, **extra_env: str) -> subprocess.Popen:
     env = os.environ | {
         "DATABASE_URL": _plain(url),
         "MIGRATION_DATABASE_URL": "",
+        "MIGRATION_LOCK_TIMEOUT": "",
+        "ALLOW_UNKNOWN_DB_REVISION": "",
         "PYTHONPATH": str(BACKEND_DIR.parent),
     }
     return subprocess.Popen(
@@ -68,12 +71,32 @@ def _finish(run: subprocess.Popen) -> tuple[int, str]:
 
 
 # As in the Dockerfile's CMD.
-CONTAINER_UPGRADE = ("-x", "allow_unknown_revision=true", "upgrade", "head")
+CONTAINER_UPGRADE = ("upgrade", "head")
 
 
 def test_the_container_command_is_the_one_tested_here() -> None:
     dockerfile = (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8")
-    assert " ".join(("alembic", *CONTAINER_UPGRADE)) in dockerfile
+    assert "then alembic upgrade head || exit 1;" in dockerfile
+
+
+def test_the_lock_wait_is_shorter_than_the_healthcheck_grace() -> None:
+    compose = (BACKEND_DIR.parent / "docker-compose.yml").read_text(encoding="utf-8")
+    env_py = (BACKEND_DIR / "alembic" / "env.py").read_text(encoding="utf-8")
+    wait = re.search(r"\$\{MIGRATION_LOCK_TIMEOUT:-(\d+)s\}", compose)[1]
+    grace = re.search(r"start_period: (\d+)s", compose)[1]
+    assert f'"MIGRATION_LOCK_TIMEOUT") or "{wait}s"' in env_py
+    assert int(wait) < int(grace)
+
+
+def test_a_container_gives_up_after_the_lock_timeout(empty_database) -> None:
+    engine = create_engine(empty_database)
+    with engine.connect() as other:
+        other.execute(text("SELECT pg_advisory_xact_lock(599599)"))
+        run = _start(empty_database, *CONTAINER_UPGRADE, MIGRATION_LOCK_TIMEOUT="300ms")
+        code, output = _finish(run)
+        other.rollback()
+    engine.dispose()
+    assert code != 0 and "LockNotAvailable" in output
 
 
 def test_waiting_for_another_container_has_its_own_timeout(
@@ -127,14 +150,23 @@ def test_waiting_for_another_container_has_its_own_timeout(
     engine.dispose()
 
 
-def test_an_older_image_starts_on_a_newer_database(empty_database) -> None:
+def test_an_older_image_needs_permission_on_a_newer_database(empty_database) -> None:
     code, output = _finish(_start(empty_database, *CONTAINER_UPGRADE))
     assert code == 0, output
     engine = create_engine(empty_database)
     with engine.begin() as connection:
         connection.execute(text("UPDATE alembic_version SET version_num = 'newer'"))
 
-    code, output = _finish(_start(empty_database, *CONTAINER_UPGRADE))
+    for value in ("", "false", "1"):  # only "true" allows it
+        code, output = _finish(
+            _start(empty_database, *CONTAINER_UPGRADE, ALLOW_UNKNOWN_DB_REVISION=value)
+        )
+        assert code != 0
+        assert "set ALLOW_UNKNOWN_DB_REVISION=true" in output
+
+    code, output = _finish(
+        _start(empty_database, *CONTAINER_UPGRADE, ALLOW_UNKNOWN_DB_REVISION="true")
+    )
     assert code == 0, output
     assert "WARN" in output and "at revision newer" in output
     assert "Running upgrade" not in output
@@ -143,9 +175,11 @@ def test_an_older_image_starts_on_a_newer_database(empty_database) -> None:
     engine.dispose()
     assert version == "newer"
 
-    # Only the container asks for that: a developer still gets the error.
-    code, output = _finish(_start(empty_database, "upgrade", "head"))
-    assert code != 0 and "newer" in output
+
+def test_the_permission_changes_nothing_on_a_known_database(empty_database) -> None:
+    run = _start(empty_database, *CONTAINER_UPGRADE, ALLOW_UNKNOWN_DB_REVISION="true")
+    code, output = _finish(run)
+    assert code == 0 and "Running upgrade" in output, output
 
 
 def test_migration_database_url_is_used_when_set(empty_database) -> None:

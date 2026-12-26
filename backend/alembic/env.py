@@ -28,9 +28,10 @@ target_metadata = Base.metadata
 # Containers migrate as they start (SCRUM-599), so two can try at once. The
 # second waits here, then finds nothing left to do. Any fixed number works.
 MIGRATION_LOCK_ID = 599_599
-# Longer than any migration should take, so a waiting container does not give up
-# while another one works, but not for ever if that one hangs.
-MIGRATION_LOCK_TIMEOUT = "10min"
+# How long to wait for that turn. Keep it shorter than the healthcheck's
+# start_period (120s in docker-compose.yml): the container then stops with this
+# error instead of being called unhealthy while it still waits.
+MIGRATION_LOCK_TIMEOUT = os.environ.get("MIGRATION_LOCK_TIMEOUT") or "90s"
 # For the migrations' own locks: fail rather than hang, and block the running
 # app, when a table it is using stays locked.
 TABLE_LOCK_TIMEOUT = "60s"
@@ -68,21 +69,27 @@ def run_migrations_offline() -> None:
 
 
 def database_is_newer() -> bool:
-    """The database is at a revision this code does not have: a rollback to an
-    older image. Containers start anyway (``-x allow_unknown_revision=true``, see
-    the Dockerfile); anywhere else Alembic stops with its usual error."""
-    options = context.get_x_argument(as_dictionary=True)
-    if options.get("allow_unknown_revision") != "true":
-        return False
+    """The database is at a revision this code does not have. That is a rollback
+    to an older image, or the wrong database, so Alembic stops with its usual
+    error unless ALLOW_UNKNOWN_DB_REVISION=true (docs/setup.md, rollback)."""
     known = {script.revision for script in context.script.walk_revisions()}
     unknown = set(context.get_context().get_current_heads()) - known
-    if unknown:
-        logger.warning(
-            "The database is at revision %s, which this version does not know "
-            "(a rollback?). No migrations were applied.",
-            ", ".join(sorted(unknown)),
+    if not unknown:
+        return False
+    revisions = ", ".join(sorted(unknown))
+    if os.environ.get("ALLOW_UNKNOWN_DB_REVISION", "").strip().lower() != "true":
+        logger.error(
+            "The database is at revision %s, which this version does not know. "
+            "For a deliberate rollback set ALLOW_UNKNOWN_DB_REVISION=true.",
+            revisions,
         )
-    return bool(unknown)
+        return False  # run_migrations raises
+    logger.warning(
+        "The database is at revision %s, which this version does not know. "
+        "No migrations were applied (ALLOW_UNKNOWN_DB_REVISION=true).",
+        revisions,
+    )
+    return True
 
 
 def run_migrations_online() -> None:
@@ -105,7 +112,8 @@ def run_migrations_online() -> None:
             # lock_timeout also applies to advisory locks, so the short one for
             # tables is set after our turn has come. All end with the transaction.
             connection.execute(
-                text(f"SET LOCAL lock_timeout = '{MIGRATION_LOCK_TIMEOUT}'")
+                text("SELECT set_config('lock_timeout', :wait, true)"),
+                {"wait": MIGRATION_LOCK_TIMEOUT},
             )
             connection.execute(
                 text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID}

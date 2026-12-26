@@ -7,16 +7,21 @@ matches a stored guest hash.
 
 A session is valid until whichever comes first: ``expires_at`` (absolute
 lifetime) or ``GUEST_SESSION_IDLE_MINUTES`` since ``last_active_at``.
+
+Every time here is the database's ``now()``, written and compared in SQL, like
+the cleanup job's (SCRUM-541): the API and the job run in different containers,
+and a difference between their clocks must not end a session early.
 """
 
 from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.db.models import GuestSession
 from services.legal.registry import CURRENT, GUEST_NOTICE, check_current
@@ -27,10 +32,6 @@ MAX_TOKEN_LENGTH = 128
 # last_active_at is written at most this often per session, so a burst of
 # requests is not a burst of writes. SCRUM-541's idle limit is in minutes.
 ACTIVITY_WRITE_INTERVAL = timedelta(seconds=60)
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def generate_token() -> str:
@@ -46,28 +47,27 @@ def create_session(
     *,
     device_id: str,
     ttl: timedelta,
-    now: datetime | None = None,
 ) -> tuple[GuestSession, str]:
     """Store a new session and return it with the raw token (not committed)."""
-    current = now or utc_now()
     raw = generate_token()
     session = GuestSession(
         token_hash=hash_value(raw),
         device_hash=hash_value(device_id),
-        created_at=current,
-        last_active_at=current,
-        expires_at=current + ttl,
+        created_at=func.now(),
+        last_active_at=func.now(),
+        expires_at=func.now() + ttl,
     )
     db.add(session)
     db.flush()
     return session, raw
 
 
-def is_active(
-    session: GuestSession, *, idle: timedelta, now: datetime | None = None
-) -> bool:
-    current = now or utc_now()
-    return session.expires_at > current and session.last_active_at + idle > current
+def is_active(idle: timedelta):
+    """SQL condition: neither expired nor idle, by the database's clock."""
+    return and_(
+        GuestSession.expires_at > func.now(),
+        GuestSession.last_active_at > func.now() - idle,
+    )
 
 
 def find_active_session(
@@ -75,40 +75,39 @@ def find_active_session(
     raw_token: str,
     *,
     idle: timedelta,
-    now: datetime | None = None,
 ) -> GuestSession | None:
     """The session for a bearer token, or None if unknown, expired or idle."""
     if not raw_token.startswith(TOKEN_PREFIX) or len(raw_token) > MAX_TOKEN_LENGTH:
         return None
-    session = db.scalar(
-        select(GuestSession).where(GuestSession.token_hash == hash_value(raw_token))
+    return db.scalar(
+        select(GuestSession).where(
+            GuestSession.token_hash == hash_value(raw_token), is_active(idle)
+        )
     )
-    if session is None or not is_active(session, idle=idle, now=now):
-        return None
-    return session
 
 
-def touch(db: Session, session: GuestSession, *, now: datetime | None = None) -> bool:
+def touch(db: Session, session: GuestSession) -> bool:
     """Record activity, at most once per ``ACTIVITY_WRITE_INTERVAL``.
 
     Returns True when it wrote (and committed). The UPDATE is conditional, so
     concurrent requests of one session write once.
     """
-    current = now or utc_now()
-    if current - session.last_active_at < ACTIVITY_WRITE_INTERVAL:
-        return False
-    result = db.execute(
+    written = db.scalar(
         update(GuestSession)
         .where(
             GuestSession.id == session.id,
-            GuestSession.last_active_at < current - ACTIVITY_WRITE_INTERVAL,
+            GuestSession.last_active_at < func.now() - ACTIVITY_WRITE_INTERVAL,
         )
-        .values(last_active_at=current)
+        .values(last_active_at=func.now())
+        .returning(GuestSession.last_active_at)
         .execution_options(synchronize_session=False)
     )
+    if written is None:
+        return False
     db.commit()
-    session.last_active_at = current
-    return bool(result.rowcount)
+    # Already stored: not a pending change for a later flush to write again.
+    set_committed_value(session, "last_active_at", written)
+    return True
 
 
 def notice_accepted(session: GuestSession) -> bool:
@@ -116,13 +115,11 @@ def notice_accepted(session: GuestSession) -> bool:
     return session.notice_version == CURRENT[GUEST_NOTICE]
 
 
-def accept_notice(
-    db: Session, session: GuestSession, version: str, *, now: datetime | None = None
-) -> GuestSession:
+def accept_notice(db: Session, session: GuestSession, version: str) -> GuestSession:
     """Record acceptance of the current notice (StaleVersionError if older)."""
     text = check_current(GUEST_NOTICE, version)
     session.notice_version = text.version
     session.notice_sha256 = text.sha256
-    session.notice_accepted_at = now or utc_now()
+    session.notice_accepted_at = func.now()
     db.commit()
     return session

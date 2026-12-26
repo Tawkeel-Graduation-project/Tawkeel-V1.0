@@ -4,7 +4,7 @@ Set when a guest's chats are moved into an account: the guest token stops
 working and only the same user can repeat the claim.
 
 Revision ID: d9b3e7a1c542
-Revises: b8e5d1f3a6c9
+Revises: e7c4a9d2b516
 Create Date: 2026-12-25 12:00:00.000000
 
 """
@@ -17,7 +17,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d9b3e7a1c542"
-down_revision: Union[str, Sequence[str], None] = "b8e5d1f3a6c9"
+down_revision: Union[str, Sequence[str], None] = "e7c4a9d2b516"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

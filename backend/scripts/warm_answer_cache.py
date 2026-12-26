@@ -18,6 +18,7 @@ import sys
 import time
 
 from services.llm.factory import get_llm_provider
+from services.llm.fallback import primary_of
 from services.rag.answer_cache import AnswerCache
 from services.rag.chain import answer_question
 from services.rag.chat import RagSettings
@@ -46,7 +47,7 @@ async def warm(questions: list[str]) -> None:
         similarity=settings.rag_answer_cache_similarity,
     )
     rag = RagSettings.for_chat(settings)
-    provider = get_llm_provider(settings)
+    provider = primary_of(get_llm_provider(settings))  # never the fallback (SCRUM-487)
     embedder = OllamaEmbedder(
         model=settings.embedding_model,
         api_base=settings.embedding_api_base

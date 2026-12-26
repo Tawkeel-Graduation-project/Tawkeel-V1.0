@@ -9,6 +9,9 @@ from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
+from services.audit.actions import AuditAction
+from services.audit.service import log_event
+from services.credits.service import grant_credits
 from services.eval.results import RUN_ID, EvalRun, EvalRunSummary, get_run, list_runs
 from services.lawyers.profile import (
     ADMIN_LIST_DEFAULT_LIMIT,
@@ -40,6 +43,8 @@ from app.admin.schemas import (
     AdminLawyerResponse,
     BudgetAlertResponse,
     DailyUsageResponse,
+    GrantCreditsRequest,
+    GrantCreditsResponse,
     RejectVerificationRequest,
     UsageDay,
     UsageStatusResponse,
@@ -48,6 +53,7 @@ from app.admin.schemas import (
 )
 from app.auth.dependencies import require_admin
 from app.core.config import get_settings
+from app.credits.charging import idempotency_key
 from app.db.models import LawyerProfile, User
 from app.db.session import get_db
 from app.lawyer.schemas import VerificationDocuments
@@ -343,6 +349,46 @@ def usage_status(db: Session = Depends(get_db)) -> UsageStatusResponse:
             for a in info["alerts"]
         ],
         user_daily_token_limit=info["user_daily_token_limit"],
+    )
+
+
+# --- credits (SCRUM-542) --------------------------------------------------------
+
+
+@router.post("/credits/grant", response_model=GrantCreditsResponse)
+def grant_user_credits(
+    payload: GrantCreditsRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+    key: str = Depends(idempotency_key),
+) -> GrantCreditsResponse:
+    """Give a client extra free questions, on top of this month's allowance.
+    404 unknown or deleted user; 409 ``unlimited_role`` for a lawyer or an
+    admin. The same ``Idempotency-Key`` again grants nothing more."""
+    user = db.get(User, payload.user_id)
+    if user is None or user.deleted_at is not None or user.role == "system":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="User not found")
+    if user.role != "client":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail={
+                "code": "unlimited_role",
+                "message": "Lawyers and admins have unlimited questions",
+            },
+        )
+    balance, replayed = grant_credits(
+        db, user.id, payload.amount, idempotency_key=key, note=payload.note
+    )
+    if not replayed:
+        log_event(
+            db,
+            actor_id=admin.id,
+            action=AuditAction.CREDITS_GRANTED,
+            after={"user_id": str(user.id), "amount": payload.amount},
+        )
+    db.commit()
+    return GrantCreditsResponse(
+        user_id=user.id, granted=payload.amount, balance=balance
     )
 
 

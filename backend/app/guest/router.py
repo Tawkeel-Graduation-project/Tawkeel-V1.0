@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from services.guest.sessions import accept_notice, create_session, notice_accepted
 from services.legal.registry import CURRENT, GUEST_NOTICE, StaleVersionError
 from services.llm.exceptions import BudgetExceededError
+from services.llm.fallback import degraded_fields, track_degraded
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, bind_usage, check_budget
 from services.rag.answer_cache import AnswerCache
@@ -263,17 +264,22 @@ async def ask_legal_assistant_as_guest(
     conversation = _chat_conversation(db, session, payload)
     usage_id = str(session.id)
     check_budget(guest_session_id=usage_id, purpose=CHAT)
-    conversation_id, reply = await ask(
-        db,
-        guest_session_id=session.id,
-        conversation=conversation,
-        question=payload.question.strip(),
-        embedder=embedder,
-        provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
-        rag=_rag_settings(settings),
-        cache=cache,
+    with track_degraded() as degraded:  # SCRUM-487
+        conversation_id, reply = await ask(
+            db,
+            guest_session_id=session.id,
+            conversation=conversation,
+            question=payload.question.strip(),
+            embedder=embedder,
+            provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+            rag=_rag_settings(settings),
+            cache=cache,
+        )
+    return ChatResponse(
+        conversation_id=conversation_id,
+        reply=reply,
+        **degraded_fields(degraded.used),
     )
-    return ChatResponse(conversation_id=conversation_id, reply=reply)
 
 
 @router.post("/chat/stream")
@@ -293,17 +299,18 @@ async def ask_legal_assistant_stream_as_guest(
         check_budget(guest_session_id=usage_id, purpose=CHAT)
     except BudgetExceededError as exc:
         return chat_stream_error(exc)
+    bound = bind_usage(provider, guest_session_id=usage_id, purpose=CHAT)
     events = ask_stream(
         db,
         guest_session_id=session.id,
         conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+        provider=bound,
         rag=_rag_settings(settings),
         cache=cache,
     )
-    return chat_stream_response(events)
+    return chat_stream_response(events, bound)
 
 
 @router.get("/conversations", response_model=list[GuestConversationResponse])

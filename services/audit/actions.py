@@ -75,6 +75,8 @@ class AuditAction(StrEnum):
     # Emailed links (SCRUM-562): no values, never the token, link or password
     ACCOUNT_EMAIL_VERIFIED = "account.email_verified"
     ACCOUNT_PASSWORD_RESET = "account.password_reset"
+    # An admin granted free questions (SCRUM-542): the user and the amount only
+    CREDITS_GRANTED = "credits.granted"
 
 
 # Actions that may be logged by the system actor (UUID zero)

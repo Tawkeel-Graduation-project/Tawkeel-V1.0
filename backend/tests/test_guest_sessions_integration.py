@@ -1,5 +1,6 @@
 """Guest sessions, guest chat and isolation against PostgreSQL (SCRUM-538)."""
 
+import json
 import os
 import uuid
 from datetime import timedelta
@@ -15,6 +16,7 @@ from services.legal.registry import (
     GUEST_NOTICE,
     get_text,
 )
+from services.llm import fallback
 from services.llm.redaction.scope import current_scope
 from services.rag import chat as chat_svc
 from services.rag.presenter import AssistantReply, ReplyClaim, ReplyKind
@@ -324,6 +326,28 @@ def test_guest_stream_uses_the_same_path(client, db) -> None:
     lines = [line for line in resp.text.splitlines() if line]
     assert '"type": "started"' in lines[0]
     assert '"type": "reply"' in lines[-1]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+def test_guest_is_told_when_the_local_model_answered(client, stream) -> None:
+    async def local_answer(*_args, **_kwargs):
+        fallback._mark_degraded()  # what FallbackProvider does (SCRUM-487)
+
+    token = _start(client)
+    _accept(client, token)
+    with (
+        patch.object(chat_svc, "answer_question", local_answer),
+        patch.object(chat_svc, "present_outcome", return_value=answered()),
+    ):
+        resp = client.post(
+            "/guest/chat/stream" if stream else "/guest/chat",
+            json={"question": QUESTION},
+            headers=_auth(token),
+        )
+    assert resp.status_code == 200, resp.text
+    body = json.loads(resp.text.strip().splitlines()[-1])
+    assert (body["degraded"], body["notice_ar"]) == (True, fallback.NOTICE_AR)
+    assert body["credits_remaining"] is None  # guests aren't charged yet
 
 
 def test_quota_hook_runs_before_the_question_is_saved(client, db) -> None:

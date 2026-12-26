@@ -409,6 +409,9 @@ def test_intake_response_shows_latest_and_previous_requests(api, db) -> None:
         "created_at",
         "responded_at",
         "decline_reason",
+        "lawyer_name",
+        "lawyer_verified",
+        "declined_by_system",
     }
     assert [r["id"] for r in got["previous_requests"]] == [first["id"], second["id"]]
     assert got["previous_requests"][0]["decline_reason"] == "مشغول"

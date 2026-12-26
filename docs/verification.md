@@ -1,4 +1,4 @@
-# Lawyer verification, the admin review queue and image deletion (SCRUM-548, SCRUM-556)
+# Lawyer verification, the review queue, image deletion and the verified badge (SCRUM-548, SCRUM-556, SCRUM-550)
 
 Story SCRUM-494. Screens: SCRUM-546 (lawyer upload) and SCRUM-549 (admin review). Security review: SCRUM-683. Deleting images after the decision: SCRUM-556.
 
@@ -104,6 +104,35 @@ Reject reasons: `unreadable_document`, `mismatch_name`, `invalid_bar_card`, `sel
 Errors: 404 unknown profile; 409 `{"code": "not_pending", "status": "approved"}` when the lawyer isn't pending; 403 `{"code": "self_review"}` when the admin owns the profile (this applies to `/verify` and `/unverify` too).
 
 `/verify` and `/unverify` stay for the demo: `/verify` sets `approved` from any status (no documents needed); `/unverify` sets `not_submitted`, so the lawyer uploads and submits again (their images were deleted when they were approved, and an unverify carries no reason to show them).
+
+Unverifying also **declines every request still `sent` to the lawyer**, in the same transaction (see below).
+
+## Who reaches clients, and the verified badge (SCRUM-550)
+
+Only verified lawyers, whose account isn't deleted, appear in suggestions or can receive a request. Each path checks this itself:
+
+| Path | Rule |
+|---|---|
+| `GET /client/lawyers` | verified and not deleted (`list_verified_lawyers`) |
+| `GET /client/intakes/{id}/lawyers` (matching and its "why suggested" line) | the same list, minus lawyers who declined this intake |
+| `POST /client/intakes/{id}/send` | re-checks the lawyer itself (verified, not deleted): 404 otherwise, even if the client kept an old id |
+| Re-send after a decline | the same send check; a lawyer who declined this intake can't get it again (a system decline doesn't count) |
+| `POST /lawyer/requests/{id}/accept` | 409 `{"code": "lawyer_not_verified", "message"}` unless the lawyer is verified now. Reading requests and cases, and declining, still work |
+
+**Unverify** (`/admin/lawyers/{id}/unverify`): every request still `sent` to the lawyer is declined in the same transaction. Its audit event is `request.declined` with `{"status": "declined", "reason_given": false, "system": true}`, by the admin. The client then sees the request as `declined` with `declined_by_system: true` (and `decline_reason: null`), and can send the intake to another lawyer, or to the same one once they are verified again: a system decline doesn't count as the lawyer's decline (a real decline still blocks re-sending to that lawyer, and the matching list still leaves them out). Deleting the lawyer's data declines their sent requests the same way. Accepted requests and open cases are untouched. A notification to the client comes with SCRUM-571.
+
+**The badge** (for SCRUM-551). Every lawyer object a client or a lawyer sees carries it, and it is the lawyer's status **now**, not when the request was sent. A deleted lawyer has no name and `false`.
+
+| Response | Field |
+|---|---|
+| `GET /client/lawyers` items | `verified` (always `true` there) |
+| `GET /client/intakes/{id}/lawyers` → `lawyers[]` | `verified` (always `true`) |
+| `GET /client/requests`, `GET /client/requests/{id}` | `lawyer_verified`, next to `lawyer_name` |
+| `GET/POST /client/intakes…` → `request`, `previous_requests[]` | `lawyer_name`, `lawyer_verified` (new) |
+| `GET /client/cases`, `GET /client/cases/{id}` | `lawyer_id`, `lawyer_name`, `lawyer_verified` (new) |
+| `GET/PATCH /lawyer/profile` (the lawyer's own) and the admin lawyer views | `verified` (unchanged) |
+
+Show the badge when it is `true`. `declined_by_system: true` (on client requests and the intake's requests) means the platform declined it because the lawyer is no longer available: show "the lawyer is no longer available", not "declined", and offer another lawyer.
 
 ## Audit log
 

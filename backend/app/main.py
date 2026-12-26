@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
+from services.llm.fallback import FallbackProvider, warn_if_unreachable
 from services.llm.outbound import get_outbound_filter, register_outbound_filter
 from services.llm.redaction.crypto import require_redaction_keys
 from services.llm.redaction.outbound_filter import (
@@ -28,6 +29,7 @@ from app.client.router import router as client_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.warmup import start_warmup
+from app.credits.router import router as credits_router
 from app.guest.router import router as guest_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
@@ -63,6 +65,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     provider = get_llm_provider(settings)
     configure_meter(build_meter(settings))
     get_meter().require_configured(provider.name, provider.model_name)
+    if isinstance(provider, FallbackProvider):  # SCRUM-487: warn, never fail
+        warn_if_unreachable(provider.fallback)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)
@@ -139,6 +143,7 @@ async def sensitive_validation_exception_handler(
             "/admin/",
             "/me/",
             "/guest/",
+            "/credits",
         )
     ):
         return await request_validation_exception_handler(request, exc)
@@ -170,6 +175,7 @@ for router, prefix in (
     (tools_router, "tools"),
     (llm_router, "llm"),
     (admin_router, "admin"),
+    (credits_router, "credits"),
 ):
     app.include_router(
         router, prefix=f"/{prefix}", tags=[prefix], dependencies=CONSENTED

@@ -8,7 +8,8 @@ records its own usage row (the local one costs 0).
 Falls back on (``should_fall_back``): the provider unavailable / 5xx, a
 timeout or the total deadline, OpenAI rate limiting (429), the team's monthly
 budget (``budget_exceeded``), the outbound filter blocking the call
-(redaction failed: the local model is on our server, so the text stays here),
+(redaction failed) but only when the local model is on this machine or a
+private network (``is_private_base``), so unredacted text never leaves it,
 and auth/configuration errors at call time (logged as errors). Never on: the
 user's daily limit (``user_limit_reached``), an invalid request, or our own
 validation errors; those reach the caller unchanged.
@@ -35,6 +36,7 @@ fallback when its ``used`` is true.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import threading
 import time
@@ -43,6 +45,7 @@ from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 from services.llm.exceptions import (
     BudgetExceededError,
@@ -80,6 +83,19 @@ def should_fall_back(exc: BaseException) -> bool:
             ModelNotFoundError,
         ),
     )
+
+
+def is_private_base(url: str | None) -> bool:
+    """True when ``url``'s host is localhost or a loopback/private IP address.
+    A hostname is not resolved: it could point anywhere."""
+    host = (urlsplit(url or "").hostname or "").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private
 
 
 def _counts_against_primary(exc: BaseException) -> bool:
@@ -219,10 +235,14 @@ class FallbackProvider(BaseLLMProvider):
         primary: BaseLLMProvider,
         fallback: BaseLLMProvider,
         breaker: CircuitBreaker,
+        *,
+        fallback_is_private: bool = False,
     ) -> None:
         self.primary = primary
         self.fallback = fallback
         self.breaker = breaker
+        # May the fallback get text the outbound filter blocked? (see module)
+        self.fallback_is_private = fallback_is_private
 
     def __getattr__(self, name: str) -> Any:  # api_base, timeout, ... of primary
         return getattr(self.primary, name)
@@ -246,11 +266,20 @@ class FallbackProvider(BaseLLMProvider):
             bind_usage(self.primary, **context),
             bind_usage(self.fallback, **context),
             self.breaker,
+            fallback_is_private=self.fallback_is_private,
         )
 
     def _failed(self, exc: Exception) -> bool:
         """Note the primary's failure; True if the fallback should answer."""
-        if not should_fall_back(exc):
+        blocked_elsewhere = (
+            isinstance(exc, OutboundBlockedError) and not self.fallback_is_private
+        )
+        if blocked_elsewhere:
+            logger.warning(
+                "LLM fallback refused: the outbound filter blocked the call and "
+                "LLM_API_BASE is not a local or private address"
+            )
+        if blocked_elsewhere or not should_fall_back(exc):
             self.breaker.released()
             return False
         if isinstance(

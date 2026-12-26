@@ -6,10 +6,13 @@ its explanation), sending, re-sending after a decline; the ``verified`` /
 on unverify; and the accept guard. Runs in a rolled-back transaction.
 """
 
+import importlib.util
 import os
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -383,3 +386,95 @@ def test_a_send_racing_an_unverify_is_refused(test_engine) -> None:
             )
     finally:
         _cleanup(test_engine, {owner.id, admin.id, profile.user_id}, {wf.id})
+
+
+def test_a_send_racing_a_lawyers_deletion_is_declined(test_engine) -> None:
+    """SCRUM-550 review: deletion locks the profile before the requests, so a
+    send in progress finishes first and its request is declined with the
+    others, instead of staying ``sent`` to a deleted lawyer."""
+    with Session(test_engine, expire_on_commit=False) as setup:
+        owner = _user(setup)
+        wf, profile = _intake(setup, owner), _lawyer(setup)
+    result: dict[str, int] = {}
+
+    def delete() -> None:
+        with Session(test_engine) as session:
+            done = delete_user_personal_data(session, user_id=profile.user_id)
+            session.commit()
+            result["declined"] = done.counts["requests_declined"]
+
+    try:
+        with Session(test_engine) as sender:
+            send_request(sender, wf.id, profile.id, actor_id=owner.id)
+            worker = threading.Thread(target=delete)
+            worker.start()
+            time.sleep(0.3)  # the deletion now waits for the lawyer row
+            sender.commit()
+        worker.join(timeout=30)
+        assert result == {"declined": 1}
+        with Session(test_engine) as check:
+            request = check.scalars(
+                select(Request).where(Request.intake_id == wf.id)
+            ).one()
+            assert (request.status, request.declined_by_system) == ("declined", True)
+    finally:
+        _cleanup(test_engine, {owner.id, profile.user_id}, {wf.id})
+
+
+def test_the_migration_declines_requests_left_with_unavailable_lawyers(
+    test_engine,
+) -> None:
+    """SCRUM-550 review: requests sent before this change to a lawyer who was
+    unverified (or deleted) since are declined by the system, and audited."""
+    path = next(
+        (Path(__file__).parents[1] / "alembic" / "versions").glob("a3f6d8e1c742_*.py")
+    )
+    spec = importlib.util.spec_from_file_location("declined_by_system", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with Session(test_engine, expire_on_commit=False) as setup:
+        owner = _user(setup)
+        flows = [_intake(setup, owner) for _ in range(3)]
+        lawyers = [_lawyer(setup) for _ in range(3)]
+        for wf, lawyer in zip(flows, lawyers):
+            send_request(setup, wf.id, lawyer.id, actor_id=owner.id)
+        setup.commit()
+        # As an unverify or a deletion left them before this change.
+        unverified, deleted, kept = lawyers
+        setup.get(LawyerProfile, unverified.id).verified = False
+        setup.get(LawyerProfile, unverified.id).verification_status = "not_submitted"
+        setup.get(User, deleted.user_id).deleted_at = datetime.now(UTC)
+        setup.commit()
+    try:
+        with Session(test_engine) as session:
+            session.execute(migration.BACKFILL)
+            session.commit()
+        with Session(test_engine) as check:
+            by_lawyer = {
+                r.lawyer_id: r
+                for r in check.scalars(
+                    select(Request).where(Request.client_id == owner.id)
+                )
+            }
+            assert [
+                (by_lawyer[lw.id].status, by_lawyer[lw.id].declined_by_system)
+                for lw in lawyers
+            ] == [("declined", True), ("declined", True), ("sent", False)]
+            events = check.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == "request.declined",
+                    AuditEvent.request_id.in_([r.id for r in by_lawyer.values()]),
+                )
+            ).all()
+            assert sorted(str(e.request_id) for e in events) == sorted(
+                str(by_lawyer[lw.id].id) for lw in (unverified, deleted)
+            )
+            assert {(str(e.actor_id), e.after["system"]) for e in events} == {
+                (str(uuid.UUID(int=0)), True)
+            }
+    finally:
+        _cleanup(
+            test_engine,
+            {owner.id, *(lw.user_id for lw in lawyers)},
+            {wf.id for wf in flows},
+        )

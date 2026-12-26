@@ -29,6 +29,7 @@ from services.llm.fallback import (
     OPEN,
     CircuitBreaker,
     FallbackProvider,
+    is_private_base,
     primary_skipped,
     should_fall_back,
     track_degraded,
@@ -84,14 +85,17 @@ def breaker(clock):
     return CircuitBreaker(threshold=3, window=60, cooldown=60, clock=clock)
 
 
-def _pair(breaker, primary_answers=(), local_answers=("محلي",), **kw):
+def _pair(breaker, primary_answers=(), local_answers=("محلي",), private=True, **kw):
     primary = Scripted(name="openai", model="gpt-x", answers=list(primary_answers))
     local = Scripted(name="local", model="qwen2.5:7b", answers=list(local_answers))
     for key, value in kw.items():
         setattr(primary if key == "primary_chunks" else local, "chunks", value)
     context = UsageContext(user_id=USER, purpose=CHAT)
     provider = FallbackProvider(
-        MeteredProvider(primary, context), MeteredProvider(local, context), breaker
+        MeteredProvider(primary, context),
+        MeteredProvider(local, context),
+        breaker,
+        fallback_is_private=private,
     )
     return provider, primary, local
 
@@ -158,6 +162,43 @@ def test_these_failures_never_fall_back(meter, breaker, exc) -> None:
         provider.generate(MSGS)
     assert local.calls == 0 and not degraded.used
     assert breaker.state == CLOSED
+
+
+def test_blocked_text_never_goes_to_a_fallback_off_our_network(meter, breaker) -> None:
+    provider, primary, local = _pair(
+        breaker, [OutboundBlockedError("redaction failed")], private=False
+    )
+    with track_degraded() as degraded, pytest.raises(OutboundBlockedError):
+        provider.generate(MSGS)
+    assert local.calls == 0 and not degraded.used
+    assert breaker.state == CLOSED
+    # Its other failures still fall back (they send nothing unredacted).
+    provider, _, local = _pair(
+        breaker, [ProviderUnavailableError("HTTP 503")], private=False
+    )
+    assert provider.bind(user_id=USER).fallback_is_private is False
+    assert provider.generate(MSGS).content == "محلي"
+
+
+@pytest.mark.parametrize(
+    ("url", "private"),
+    [
+        ("http://localhost:11434", True),
+        ("http://127.0.0.1:11434/v1", True),
+        ("http://[::1]:11434", True),
+        ("http://10.0.0.5:11434", True),
+        ("http://192.168.1.20", True),
+        ("http://172.16.0.2:11434", True),
+        ("http://ollama:11434", False),  # a hostname could resolve anywhere
+        ("https://gpu.example.com", False),
+        ("http://8.8.8.8:11434", False),
+        ("http://localhost.example.com", False),
+        (None, False),
+        ("", False),
+    ],
+)
+def test_only_a_local_or_private_address_is_private(url, private) -> None:
+    assert is_private_base(url) is private
 
 
 def test_the_team_budget_falls_back_but_the_users_day_does_not(meter, breaker) -> None:
@@ -260,7 +301,10 @@ def test_the_fallback_gets_the_original_messages(
     context = UsageContext(user_id=USER, purpose=CHAT)
     local = Local(name="local", model="qwen", answers=["أحمد له حقوق"])
     provider = FallbackProvider(
-        MeteredProvider(openai, context), MeteredProvider(local, context), breaker
+        MeteredProvider(openai, context),
+        MeteredProvider(local, context),
+        breaker,
+        fallback_is_private=True,  # on our network: blocked text may go there
     )
     response = provider.generate(TEXT)
     if not fail:  # OpenAI was given the placeholder, never the name
@@ -466,6 +510,10 @@ def test_the_factory_builds_the_fallback_with_one_shared_breaker() -> None:
             == UsageContext(user_id=USER, purpose=CHAT)
         )
         assert bound.breaker is first.breaker
+        # A hostname is not trusted with text the outbound filter blocked.
+        assert first.fallback_is_private is False
+        local = _settings(llm_fallback_provider="local", llm_api_base=None)
+        assert get_llm_provider(local).fallback_is_private is True  # localhost
     finally:
         reset_breaker()
 

@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from services.llm.exceptions import LLMConfigurationError
-from services.llm.fallback import CircuitBreaker, FallbackProvider
+from services.llm.fallback import CircuitBreaker, FallbackProvider, is_private_base
 from services.llm.provider import BaseLLMProvider
 from services.llm.providers.local import LocalLLMProvider
 from services.llm.providers.mock import MockLLMProvider
@@ -128,8 +128,12 @@ def get_llm_provider(settings: Any | None = None) -> BaseLLMProvider:
     provider = MeteredProvider(factory(settings))
     if fallback_configured(settings):
         # SCRUM-487: each attempt is metered on its own (local costs 0).
+        fallback = _build_fallback(settings)
         return FallbackProvider(
-            provider, MeteredProvider(_build_fallback(settings)), get_breaker(settings)
+            provider,
+            MeteredProvider(fallback),
+            get_breaker(settings),
+            fallback_is_private=is_private_base(fallback.api_base),
         )
     return provider
 

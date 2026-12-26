@@ -225,7 +225,12 @@ def delete_user_personal_data(
         raise LookupError("No such user")
     if user.role == "admin":
         raise DeletionRefusedError(ADMIN_NOT_DELETABLE)
-    profile = db.scalar(select(LawyerProfile).where(LawyerProfile.user_id == user_id))
+    # Locked before any request, as set_verified does: send and accept hold it
+    # FOR SHARE, so they finish first (a new request is then declined below,
+    # an accepted one's case refuses the deletion) and never deadlock with us.
+    profile = db.scalar(
+        select(LawyerProfile).where(LawyerProfile.user_id == user_id).with_for_update()
+    )
     if profile is not None and open_case_exists(db, profile.id):
         raise DeletionRefusedError(OPEN_CASES)
 

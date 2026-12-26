@@ -37,7 +37,7 @@ Both use the normalized search text. Two questions (Q02 and Q10) miss in every s
 
 ## Known limits
 
-- **The app's retrieval has been measured once, locally, on Law 14/2025** (#546). The Law 12/2003 baseline was never run, and the 0.912 figure comes from an offline comparison of models.
+- **The app's retrieval has been measured once, locally, on Law 14/2025** (#546, not merged yet). The Law 12/2003 baseline was never run, and the 0.912 figure comes from an offline comparison of models.
 - **The chat reads excerpts with repair off; SCRUM-325 tested whole articles with repair on.** Its 20/20 does not carry over: if a condition in an article falls outside the excerpt, the model answers without it.
 - **The chat reads 3 articles, but the tests measure the top 5.** An article ranked 4th or 5th counts as found in the tests but never reaches the model. Read Hit@3 (already computed by `backend/scripts/eval_retrieval.py`), not only Hit@5.
 - **The citation check looks at singular article numbers, not meaning.** Dual and plural forms (المادتين، المواد) are not checked at all. A sentence that reverses its article («يجوز» where the article says «لا يجوز») passes if it cites the right number. This happened in SCRUM-325 and was caught only by reading the answers. Any change to the prompt or the model needs that manual check.
@@ -45,12 +45,12 @@ Both use the normalized search text. Two questions (Q02 and Q10) miss in every s
 - **Small samples:** 20 to 80 questions per test. One question moves a rate by 3 to 5 points, so small differences between runs mean nothing.
 - **No question set has been checked by a lawyer yet.**
 - **The chat's corpus on the shared database is still Law 12/2003,** which Law 14/2025 replaced. The 0.40 threshold was calibrated on it.
-- **Issuing articles and body articles share numbers:** 1-8 in Law 12/2003, 1-13 in Law 14/2025. For question sets that name their law, `backend/scripts/eval_retrieval.py` tells them apart (#545). The Law 12/2003 set is still scored by digits only.
+- **Issuing articles and body articles share numbers:** 1-8 in Law 12/2003, 1-13 in Law 14/2025. For question sets that name their law, `backend/scripts/eval_retrieval.py` tells them apart (#545, not merged yet). The Law 12/2003 set is still scored by digits only.
 
 ## After Law 14/2025 is loaded (SCRUM-582, SCRUM-583)
 
-1. Map the evaluation questions to Law 14/2025 articles (done in #545), and have a lawyer check the mapping.
-2. Teach `backend/scripts/eval_retrieval.py` to tell issuing articles from body articles (done in #545).
-3. Run it and record Hit@3, Hit@5 and MRR in [retrieval-baseline-report.md](retrieval-baseline-report.md) (first local run in #546; repeat on the shared database).
+1. Map the evaluation questions to Law 14/2025 articles (in #545, not merged yet), and have a lawyer check the mapping.
+2. Teach `backend/scripts/eval_retrieval.py` to tell issuing articles from body articles (in #545, not merged yet).
+3. Run it and record Hit@3, Hit@5 and MRR in [retrieval-baseline-report.md](retrieval-baseline-report.md) (first local run in #546, not merged yet; repeat on the shared database).
 4. From `backend/`, re-run `uv run python -m scripts.measure_retrieval` and recalibrate `RETRIEVAL_MIN_SCORE`.
 5. Read a sample of answers for reversed rules, using the SCRUM-283 rubric: supported, partly supported, not supported, wrong article, no citation.

@@ -42,10 +42,17 @@ def update_account(db: Session, user: User, changes: dict[str, Any]) -> list[str
     return changed
 
 
-def set_password(db: Session, user: User, new_password: str) -> None:
+def set_password(
+    db: Session,
+    user: User,
+    new_password: str,
+    *,
+    action: AuditAction = AuditAction.ACCOUNT_PASSWORD_CHANGED,
+) -> None:
     """Store the new password and end every token issued before now (see
-    app.auth.security.password_stamp)."""
+    app.auth.security.password_stamp). ``action`` is the audit entry: changed
+    while signed in, or reset with an emailed link (SCRUM-562)."""
     user.password_hash = hash_password(new_password)
     user.password_changed_at = datetime.now(UTC)
-    log_event(db, actor_id=user.id, action=AuditAction.ACCOUNT_PASSWORD_CHANGED)
+    log_event(db, actor_id=user.id, action=action)
     db.flush()

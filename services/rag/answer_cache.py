@@ -1,25 +1,28 @@
-"""Saved answers for repeated legal questions (SCRUM-462, SCRUM-691).
+"""Saved answers for fixed suggested legal questions (SCRUM-462, SCRUM-691).
 
-A model answer on a CPU takes a long time, and clients ask the same few
-questions again and again. ``AnswerCache`` keeps good answers and reuses one
-when a new question:
+A model answer on a CPU takes a long time, and clients frequently ask the
+starter questions shown on the empty chat screen. ``AnswerCache`` caches
+answers **only** for our fixed allow-list (``SUGGESTED_QUESTIONS`` by default)
+and never saves any arbitrary user-typed question, embedding, or answer:
 
-1. contains no detected personal details (name, phone, email, national ID,
-   address, or other identifier found by the redaction detector),
-2. retrieved exactly the same articles, in the same order, with the same model
-   (so a changed corpus or model never serves an old answer), and
-3. has the same normalized SHA-256 key hash, or its embedding is at least
-   ``similarity`` close to the saved entry's embedding (a rewording).
+1. ``store()`` accepts only questions whose normalized SHA-256 hash is in
+   ``allowed_questions``, whose answer is fully supported, and whose text and
+   answer claims contain no detected personal details.
+2. ``lookup()`` skips any question containing detected personal details
+   (stripping Unicode ``Cf`` format characters, Arabic diacritics/tatweel, and
+   matching explicit introductions alongside the redaction detector), then
+   reuses a pre-cached answer only for the exact same retrieved articles,
+   model, and prompt rules when the hash matches or the embedding similarity is
+   at least ``similarity``.
 
-Only answers whose claims and citations are supported and free of detected
-personal details are saved. Entries live in memory and, when ``path`` is set,
-in a versioned JSON file so they survive a restart
-(``backend/scripts/warm_answer_cache.py`` fills it for the suggested
-questions). Neither memory nor the file stores raw question text or who asked
-it — only the SHA-256 hash of the normalized question, its embedding, the
-law-based answer, and cache metadata (model, source IDs, save timestamp).
-Legacy v1 cache files (which stored raw question text) are ignored and removed
-at server startup and when the cache is loaded.
+Entries live in memory and, when ``path`` is set, in a versioned JSON file
+(``backend/scripts/warm_answer_cache.py`` fills it for ``SUGGESTED_QUESTIONS``).
+Neither memory nor the file stores raw question text or any user-typed
+question, embedding, or answer — only the SHA-256 hash of an allowed fixed
+question, its embedding, its law-grounded answer, and cache metadata (model,
+source IDs, save timestamp). Pre-SCRUM-691 (v1), damaged/unparseable cache
+files, and leftover legacy ``.tmp`` files are removed at server startup and
+when the cache is loaded.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ import re
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
@@ -47,24 +51,56 @@ from services.rag.schemas import AnswerStatus, GroundedAnswer
 
 logger = logging.getLogger(__name__)
 
+# Same as SUGGESTED_QUESTIONS in frontend/src/lib/chat/types.ts.
+# Only these fixed starter questions may be cached at runtime (SCRUM-691).
+SUGGESTED_QUESTIONS: tuple[str, ...] = (
+    "صاحب الشغل فصلني من غير ما يبلغني قبلها، ليا حق في إيه؟",
+    "ليا كام يوم إجازة في السنة؟",
+    "ينفع صاحب الشغل يخصم من مرتبي؟",
+    "فترة الاختبار في الشغل ممكن تطول قد إيه؟",
+)
+
 CACHE_SCHEMA_VERSION = 2
 DEFAULT_SIMILARITY = 0.95
 DEFAULT_MAX_ENTRIES = 500
 _PUNCTUATION_RE = re.compile(r"[^\w\s]")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-# Invisible zero-width, bidi control, and BOM characters (often inserted by
-# WhatsApp/RTL copy-paste) plus Arabic diacritics and tatweel.
-_INVISIBLE_CHARS_RE = re.compile(
-    r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
-)
 _ARABIC_MARKS_RE = re.compile(r"[\u064b-\u065f\u0670\u0640]")
-# Explicit self-introductions (matched on Arabic-folded normalized text so
+# Arabic idiom "عن طريق" ("by way of / via") trips the street-name "طريق" rule
+# and can swallow a real street address later in the same sentence; neutralize
+# only the idiom before calling the detector.
+_AN_TAREEQ_RE = re.compile(
+    r"(?<!\w)"
+    r"ع[\u064b-\u065f\u0670\u0640]*ن\s+"
+    r"ط[\u064b-\u065f\u0670\u0640]*ر[\u064b-\u065f\u0670\u0640]*"
+    r"ي[\u064b-\u065f\u0670\u0640]*ق(?=\s|$)"
+)
+
+# Explicit self-introductions (matched on Arabic-folded, Cf-stripped text so
 # alef variants, alef-maqsura, harakat, tatweel, and proclitics are covered).
 _NAME_TOKEN = r"(?:[^\s،؛؟.!?:/\-–—]{2,}|[^\s،؛؟.!?:/\-–—]\.\s*[^\s،؛؟.!?:/\-–—]{2,})"
+_AR_NON_NAME_FIRST = (
+    r"موظف|موظفه|عامل|عامله|شغال|شغاله|ساكن|ساكنه|مقيم|مقيمه|"
+    r"عايز|عايزه|محتاج|محتاجه|عندي|معايا|كنت|بقالي|اتفصلت|اتطردت|"
+    r"اتظلمت|اشتغلت|بشتغل|في|من|علي|مش|لا|لسه|مضيت|وقعت|قدمت|"
+    r"رفعت|اخدت|خدت|ماخدتش|مخدتش|طالب|طالبه|متزوج|متزوجه|حامل|"
+    r"مريض|مريضه|محامي|محاميه|صاحب|مدير|مواطن|مواطنه|سائق|مهندس"
+)
+_AR_NON_NAME_SECOND = (
+    r"في|من|علي|عن|مع|ما|مش|لا|هل|ايه|ليه|ازاي|فين|قد|كان|كانت|"
+    r"شغال|موظف|عامل|عايز|محتاج|عندي|و|او"
+)
+_EN_NON_NAME_FIRST = (
+    r"a|an|the|not|asking|working|employed|fired|looking|trying|"
+    r"having|writing|wondering|from|in|on|at|here|new|currently"
+)
 _SELF_INTRO_RE = re.compile(
     rf"(?<!\w)(?:"
-    rf"(?:[وف]?اسمي(?:\s+هو)?|my\s+name(?:\s+is|['’]s))[\s:،\-/–—]+{_NAME_TOKEN}"
-    rf"|الاسم\s*[:\-/–—]\s*{_NAME_TOKEN}"
+    rf"(?:[وف]?ب?اسمي(?:\s+هو)?|my\s+name(?:\s+is|['’]s))[\s:،\-/–—]+{_NAME_TOKEN}"
+    rf"|الاسم[\s:،\-/–—]+(?!التجاري|القانوني|الكامل|الاول){_NAME_TOKEN}"
+    rf"|i(?:\s+am|['’]m)\s+(?!(?:{_EN_NON_NAME_FIRST})\b)[A-Za-z]{{2,}}(?:\s+[A-Za-z]{{2,}})?"
+    rf"|و?انا\s+(?!(?:{_AR_NON_NAME_FIRST})\b)[\u0621-\u064a]{{2,}}\s+"
+    rf"(?!(?:{_AR_NON_NAME_SECOND})\b)[\u0621-\u064a]{{2,}}"
     rf")",
     re.IGNORECASE,
 )
@@ -90,8 +126,10 @@ def question_key_hash(question: str) -> str:
 
 
 def _strip_obfuscation(text: str) -> str:
-    """Remove zero-width/bidi controls and Arabic harakat/tatweel; fold alef wasla."""
-    cleaned = _ARABIC_MARKS_RE.sub("", _INVISIBLE_CHARS_RE.sub("", text))
+    """Remove all Unicode Cf format chars (U+061C, U+00AD, ZWSP, LRM, ...) and
+    Arabic harakat/tatweel; fold alef wasla."""
+    no_cf = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    cleaned = _ARABIC_MARKS_RE.sub("", no_cf)
     return cleaned.replace("\u0671", "ا")
 
 
@@ -106,15 +144,26 @@ def _is_exact_int(value: Any) -> bool:
     return type(value) is int
 
 
+def _has_real_detector_hit(text: str, detector: Detector) -> bool:
+    """True when ``detector`` finds a non-idiom PII span in ``text``.
+
+    Neutralizes the Arabic idiom ``عن طريق`` ("by way of / via") before
+    scanning so ordinary phrases do not trip the ``طريق`` street rule while
+    any genuine address later in the same sentence is still caught.
+    """
+    scrubbed = _AN_TAREEQ_RE.sub("عن عبر", text)
+    return bool(detector.detect(scrubbed))
+
+
 def contains_personal_data(text: str, detector: Detector | None = None) -> bool:
     """True when the redaction detector or cache guard finds personal details."""
     if not text:
         return False
     active = detector if detector is not None else _DEFAULT_DETECTOR
-    if active.detect(text):
+    if _has_real_detector_hit(text, active):
         return True
     cleaned = _strip_obfuscation(text)
-    if cleaned != text and active.detect(cleaned):
+    if cleaned != text and _has_real_detector_hit(cleaned, active):
         return True
     if _CACHE_EMAIL_RE.search(cleaned):
         return True
@@ -123,21 +172,10 @@ def contains_personal_data(text: str, detector: Detector | None = None) -> bool:
 
 
 def _answer_contains_personal_data(answer: GroundedAnswer, detector: Detector) -> bool:
+    """Check model-generated claims/clarification (not corpus citations)."""
     for claim in answer.claims:
         if contains_personal_data(claim.text, detector):
             return True
-        if any(contains_personal_data(sid, detector) for sid in claim.source_ids):
-            return True
-    for citation in answer.citations:
-        for field in (
-            citation.label,
-            citation.source_name,
-            citation.article_number,
-            citation.excerpt,
-            citation.url,
-        ):
-            if field and contains_personal_data(field, detector):
-                return True
     if answer.clarification_question and contains_personal_data(
         answer.clarification_question, detector
     ):
@@ -152,6 +190,10 @@ def _remove_file_quietly(path: Path, label: str) -> None:
         logger.warning("%s not removed: %s", label, type(exc).__name__)
 
 
+def _legacy_tmp_path(target: Path) -> Path:
+    return target.with_suffix(target.suffix + ".tmp")
+
+
 def _is_legacy_payload(data: dict[str, Any]) -> bool:
     version = data.get("version")
     if version is None and "entries" in data:
@@ -159,30 +201,57 @@ def _is_legacy_payload(data: dict[str, Any]) -> bool:
     return _is_exact_int(version) and version < CACHE_SCHEMA_VERSION
 
 
+def _remove_legacy_tmp(target: Path) -> bool:
+    """Best-effort removal of the fixed-name v1 ``.tmp`` file (never raises)."""
+    legacy_tmp = _legacy_tmp_path(target)
+    try:
+        if legacy_tmp.exists():
+            legacy_tmp.unlink(missing_ok=True)
+            return True
+    except OSError as exc:
+        logger.warning("Legacy answer cache temp purge skipped: %s", type(exc).__name__)
+    return False
+
+
 def purge_legacy_answer_cache(path: str | Path | None) -> bool:
-    """Delete a pre-SCRUM-691 (v1) cache file and leftover ``.tmp`` if present.
+    """Delete pre-SCRUM-691 (v1), damaged/unparseable cache files, and any
+    leftover fixed-name legacy ``.tmp`` file.
 
     Safe to call unconditionally on server startup even when caching is
-    disabled. Leaves valid current-version and future-version files untouched.
+    disabled or the directory is unreadable (never raises ``OSError``).
+    Leaves valid current-version and future-version files untouched.
     """
     if not path:
         return False
     target = Path(path)
-    legacy_tmp = target.with_suffix(target.suffix + ".tmp")
-    if not target.exists():
-        if legacy_tmp.exists():
-            _remove_file_quietly(legacy_tmp, "Legacy answer cache temp file")
-        return False
+    # v2 uses unique NamedTemporaryFile names, so the fixed ".tmp" is always a
+    # legacy v1 leftover and is removed independently of the main file.
+    purged = _remove_legacy_tmp(target)
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except Exception:
-        return False
-    if isinstance(data, dict) and _is_legacy_payload(data):
+        if not target.exists():
+            return purged
+        raw_bytes = target.read_bytes()
+    except OSError as exc:
+        logger.warning("Legacy answer cache purge skipped: %s", type(exc).__name__)
+        return purged
+
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        # A damaged/truncated cache file (including mid-UTF-8 Arabic bytes) may
+        # hold v1 raw questions; delete it cleanly without blocking startup.
+        _remove_file_quietly(target, "Damaged answer cache")
+        logger.info(
+            "Answer cache cleared: unreadable cache file removed (%s)",
+            type(exc).__name__,
+        )
+        return True
+
+    if not isinstance(data, dict) or _is_legacy_payload(data):
         _remove_file_quietly(target, "Legacy answer cache")
-        _remove_file_quietly(legacy_tmp, "Legacy answer cache temp file")
         logger.info("Answer cache cleared: legacy cache format ignored and removed")
         return True
-    return False
+    return purged
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
@@ -203,7 +272,7 @@ def cacheable(answer: GroundedAnswer) -> bool:
 
 
 class AnswerCache:
-    """Thread-safe, PII-free answer store; see the module docstring."""
+    """Thread-safe, allow-listed, PII-free answer store; see the module docstring."""
 
     def __init__(
         self,
@@ -212,6 +281,7 @@ class AnswerCache:
         similarity: float = DEFAULT_SIMILARITY,
         max_entries: int = DEFAULT_MAX_ENTRIES,
         detector: Detector | None = None,
+        allowed_questions: Sequence[str] | None = None,
     ) -> None:
         if not 0.0 < similarity <= 1.0:
             raise ValueError("similarity must be in (0, 1]")
@@ -222,6 +292,14 @@ class AnswerCache:
         self.max_entries = max_entries
         self._detector: Detector = (
             detector if detector is not None else _DEFAULT_DETECTOR
+        )
+        # Fail-closed default (SCRUM-691 Option B): only our fixed starter
+        # questions may ever be stored in memory or on disk.
+        allow_list = (
+            SUGGESTED_QUESTIONS if allowed_questions is None else allowed_questions
+        )
+        self._allowed_hashes: frozenset[str] = frozenset(
+            question_key_hash(q) for q in allow_list
         )
         self._lock = threading.Lock()
         self._entries: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -235,90 +313,93 @@ class AnswerCache:
     def _entry_id(key_hash: str, model: str, source_ids: Sequence[str]) -> str:
         return json.dumps([key_hash, model, list(source_ids)], ensure_ascii=False)
 
-    def _remove_legacy_file(self) -> None:
+    def _load(self) -> None:
         if self.path is None:
             return
-        _remove_file_quietly(self.path, "Legacy answer cache")
-        _remove_file_quietly(
-            self.path.with_suffix(self.path.suffix + ".tmp"),
-            "Legacy answer cache temp file",
-        )
-
-    def _load(self) -> None:
-        if self.path is None or not self.path.exists():
+        _remove_legacy_tmp(self.path)
+        try:
+            if not self.path.exists():
+                return
+            raw_bytes = self.path.read_bytes()
+        except OSError as exc:
+            logger.warning("Answer cache not loaded: %s", type(exc).__name__)
             return
+
         dirty = False
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                raise ValueError("Answer cache payload must be a JSON object")
-            version = data.get("version")
-            if _is_legacy_payload(data):
-                # SCRUM-691: v1 files held raw question text; ignore and clear them.
-                self._remove_legacy_file()
-                logger.info(
-                    "Answer cache cleared: legacy cache format ignored and removed"
-                )
-                return
-            if not (_is_exact_int(version) and version == CACHE_SCHEMA_VERSION):
-                # Do not delete newer/unknown schema versions.
-                logger.warning("Answer cache ignored: unsupported cache version")
-                return
-            entries = data.get("entries", [])
-            if not isinstance(entries, list):
-                raise ValueError("Answer cache entries must be a list")
-            if len(entries) > self.max_entries:
-                dirty = True
-            for entry in entries[-self.max_entries :]:
-                if not isinstance(entry, dict) or "key" in entry:
-                    dirty = True
-                    continue
-                key_hash = entry.get("key_hash")
-                model = entry.get("model")
-                source_ids = entry.get("source_ids")
-                embedding = entry.get("embedding")
-                saved_at = entry.get("saved_at", 0)
-                if (
-                    not isinstance(key_hash, str)
-                    or not _SHA256_HEX_RE.fullmatch(key_hash)
-                    or not isinstance(model, str)
-                    or not isinstance(source_ids, list)
-                    or not all(isinstance(s, str) for s in source_ids)
-                    or not isinstance(embedding, list)
-                    or not _valid_embedding(embedding)
-                    or not _is_exact_int(saved_at)
-                ):
-                    dirty = True
-                    continue
-                try:
-                    answer = GroundedAnswer.model_validate(entry["answer"])
-                except (KeyError, ValidationError):
-                    dirty = True
-                    continue
-                if not cacheable(answer) or _answer_contains_personal_data(
-                    answer, self._detector
-                ):
-                    dirty = True
-                    continue
-                entry_id = self._entry_id(key_hash, model, source_ids)
-                self._entries[entry_id] = {
-                    "key_hash": key_hash,
-                    "model": model,
-                    "source_ids": source_ids,
-                    "embedding": [round(float(x), 6) for x in embedding],
-                    "answer": answer.model_dump(mode="json"),
-                    "saved_at": saved_at,
-                }
-        except Exception as exc:  # a bad file must never stop the chat
+            data = json.loads(raw_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
             logger.warning("Answer cache not loaded: %s", type(exc).__name__)
-            self._entries.clear()
-        else:
-            if dirty:
-                if self._entries:
-                    self._save()
-                else:
-                    _remove_file_quietly(self.path, "Invalid answer cache")
-            logger.info("Answer cache loaded: %d answers", len(self._entries))
+            _remove_file_quietly(self.path, "Damaged answer cache")
+            return
+
+        if not isinstance(data, dict) or _is_legacy_payload(data):
+            _remove_file_quietly(self.path, "Legacy answer cache")
+            logger.info("Answer cache cleared: legacy cache format ignored and removed")
+            return
+
+        version = data.get("version")
+        if not (_is_exact_int(version) and version == CACHE_SCHEMA_VERSION):
+            # Do not delete newer/unknown schema versions.
+            logger.warning("Answer cache ignored: unsupported cache version")
+            return
+
+        entries = data.get("entries", [])
+        if not isinstance(entries, list):
+            _remove_file_quietly(self.path, "Damaged answer cache")
+            logger.warning("Answer cache not loaded: ValueError")
+            return
+
+        if len(entries) > self.max_entries:
+            dirty = True
+        for entry in entries[-self.max_entries :]:
+            if not isinstance(entry, dict) or "key" in entry:
+                dirty = True
+                continue
+            key_hash = entry.get("key_hash")
+            model = entry.get("model")
+            source_ids = entry.get("source_ids")
+            embedding = entry.get("embedding")
+            saved_at = entry.get("saved_at", 0)
+            if (
+                not isinstance(key_hash, str)
+                or not _SHA256_HEX_RE.fullmatch(key_hash)
+                or key_hash not in self._allowed_hashes
+                or not isinstance(model, str)
+                or not isinstance(source_ids, list)
+                or not all(isinstance(s, str) for s in source_ids)
+                or not isinstance(embedding, list)
+                or not _valid_embedding(embedding)
+                or not _is_exact_int(saved_at)
+            ):
+                dirty = True
+                continue
+            try:
+                answer = GroundedAnswer.model_validate(entry["answer"])
+            except (KeyError, ValidationError):
+                dirty = True
+                continue
+            if not cacheable(answer) or _answer_contains_personal_data(
+                answer, self._detector
+            ):
+                dirty = True
+                continue
+            entry_id = self._entry_id(key_hash, model, source_ids)
+            self._entries[entry_id] = {
+                "key_hash": key_hash,
+                "model": model,
+                "source_ids": source_ids,
+                "embedding": [round(float(x), 6) for x in embedding],
+                "answer": answer.model_dump(mode="json"),
+                "saved_at": saved_at,
+            }
+
+        if dirty:
+            if self._entries:
+                self._save()
+            else:
+                _remove_file_quietly(self.path, "Invalid answer cache")
+        logger.info("Answer cache loaded: %d answers", len(self._entries))
 
     def _save(self) -> None:
         if self.path is None:
@@ -397,14 +478,17 @@ class AnswerCache:
         model: str,
         answer: GroundedAnswer,
     ) -> bool:
-        """Save ``answer`` if cacheable, valid, and free of personal details."""
+        """Save ``answer`` only for an allow-listed fixed question that is
+        cacheable, has a valid embedding, and is free of personal details."""
         if not cacheable(answer) or not _valid_embedding(embedding):
+            return False
+        key_hash = question_key_hash(question)
+        if key_hash not in self._allowed_hashes:
             return False
         if contains_personal_data(question, self._detector):
             return False
         if _answer_contains_personal_data(answer, self._detector):
             return False
-        key_hash = question_key_hash(question)
         ids = [str(i) for i in source_ids]
         entry = {
             "key_hash": key_hash,

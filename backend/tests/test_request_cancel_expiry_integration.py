@@ -332,7 +332,7 @@ def test_scrum_575_who_is_suggested_again(api, db, how, suggested) -> None:
 
 @pytest.mark.parametrize(
     ("how", "readable"),
-    [("cancelled", False), ("expired", False), ("declined", True), ("accepted", True)],
+    [("cancelled", False), ("expired", False), ("declined", False), ("accepted", True)],
 )
 def test_scrum_575_what_the_lawyer_can_read_after_it_closed(
     api, db, how, readable

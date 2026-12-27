@@ -14,15 +14,15 @@
 | Identifier type | Marked | Detected today? |
 |---|---|---|
 | `person` | 24 | yes |
-| `phone` | 11 | yes, mobiles only |
+| `phone` | 11 | yes (mobile and landline) |
 | `address` | 8 | yes |
 | `email` | 6 | yes |
 | `national_id` | 5 | yes |
-| `case_number` | 5 | **no** |
-| `iban` | 4 | **no** |
-| `car_plate` | 4 | **no** |
+| `case_number` | 5 | **no** (pending merge in PR #598) |
+| `iban` | 4 | **no** (pending merge in PR #598) |
+| `car_plate` | 4 | yes |
 
-The first five types are the ones `services/llm/redaction/labels.py` knows. The last three are in the story SCRUM-481 but not in the detector yet, so they are expected to show up as gaps.
+The first six types are the ones `services/llm/redaction/labels.py` knows (`car_plate` added for SCRUM-481). `case_number` and `iban` are in PR #598 (`SCRUM-529`).
 
 **The traps** look like identifiers but aren't. Examples: a law number («القانون رقم 14 لسنة 2025») next to case numbers that look the same, a 14-digit invoice number, «السيد الوزير المختص» (a title word followed by a job), and «شارع» used without an address. They show whether the detector hides text it should leave alone.
 
@@ -69,29 +69,27 @@ cd backend
 uv run python scripts/eval_redaction.py
 ```
 
-Results for `RuleBasedDetector` (SCRUM-483), on 12 Dec 2026:
+Results for `RuleBasedDetector` (SCRUM-481 + SCRUM-483), on 27 Dec 2026:
 
-| Type | Marked | Caught | Fully hidden |
-|---|---|---|---|
-| `national_id` | 5 | 5 | 5 |
-| `phone` | 11 | 10 | 10 |
-| `email` | 6 | 5 | 5 |
-| `person` | 24 | 7 | 7 |
-| `address` | 8 | 7 | **0** |
-| `case_number` | 5 | 0 | 0 |
-| `iban` | 4 | 0 | 0 |
-| `car_plate` | 4 | 0 | 0 |
+| Type | Marked | Caught | Fully hidden | Previous (12 Dec 2026) |
+|---|---|---|---|---|
+| `national_id` | 5 | 5 | 5 | 5 |
+| `phone` | 11 | 11 | 11 | 10 |
+| `email` | 6 | 5 | 5 | 5 |
+| `person` | 24 | 24 | 24 | 7 |
+| `address` | 8 | 8 | 8 | **0** |
+| `case_number` | 5 | 0 | 0 | 0 |
+| `iban` | 4 | 0 | 0 | 0 |
+| `car_plate` | 4 | 4 | 4 | 0 |
 
-- **Leak rate:** 31 of the 40 texts with identifiers still show at least one identifier to the model.
-- **Over-redaction:** 3 of the 20 texts without identifiers had something hidden: «الوزير المختص…» as a person, and «شارع تجاري…» and «برج المراقبة…» as addresses.
+- **Leak rate:** **10 of the 40 texts** with identifiers still show at least one identifier to the model (down from 31 of 40): 1 sentence-final email (`RT-002`, pending PR #563), 5 case numbers, and 4 IBANs (pending PR #598). Combined results should be re-run once PRs #563 and #598 merge.
+- **Over-redaction:** **0 of the 20 texts** without identifiers (down from 3 of 20), 0 false-positive spans, 0 type mix-ups, and 0 hits across all 736 corpus/question rows (`labor_law.jsonl`, `laws/labor-14-2025.jsonl`, `laws/consumer-181-2018.jsonl`, `laws/personal-data-151-2020.jsonl`, `questions.jsonl`). Note: these scores reflect the 60 short synthetic texts rather than unrestricted real-world chats.
 
-What the misses show:
+What remains outside this PR:
 
-- **Names (7 of 24)** are found only after a title or role word (السيد، المدعي، الشاهد). Names after «أنا» or «اسمي», or with no lead-in word, are missed. That is the gap the NER model in SCRUM-530 is for.
-- **Addresses** are caught but never fully hidden. The detector starts at the street word and stops at the first comma, so the building number and the area stay visible: «١٤ شارع النصر، المعادي، القاهرة» becomes «١٤ [عنوان]، المعادي، القاهرة».
-- **Phone:** the one landline (02…) is missed; the rule looks only for mobile numbers.
-- **Email:** an email followed by a full stop is missed (RT-002), because the pattern rejects the trailing «.».
-- **Case numbers, IBANs and car plates** are not in the detector yet (SCRUM-481).
+- **Email:** an email followed by a full stop is missed (RT-002) — fixed in pending PR #563.
+- **Case numbers and IBANs:** fixed in pending PR #598 (`SCRUM-529`).
+- **Bare `العامل`/`الموظف` + name** without a case-narrative cue (`أصيب`/`حضر`/`اسم`, etc.) is intentionally skipped so statutory Labour Law text is not over-redacted; unintroduced names outside the rule triggers still warrant evaluation against longer real chats (and optional NER in SCRUM-530).
 
 With 60 texts, these are counts to compare versions, not exact rates. Re-run after any change to the detector.
 

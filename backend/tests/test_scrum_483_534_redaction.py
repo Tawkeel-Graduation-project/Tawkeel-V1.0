@@ -493,3 +493,382 @@ def test_allow_unredacted_skips_filter_when_redaction_keys_unset(monkeypatch) ->
         app_main.settings = orig_settings
         outbound.register_outbound_filter(orig_filter)
         get_settings.cache_clear()
+
+
+# --- SCRUM-481: names, full addresses, landlines, car plates -----------------
+
+
+def test_scrum_481_landlines_and_hotline_traps() -> None:
+    detector = RuleBasedDetector()
+    for phone in (
+        "02 2345 6789",
+        "02-2345-6789",
+        "(02) 23456789",
+        "02.2345.6789",
+        "02/23456789",
+        "020223456789",
+        "+20 2 2345 6789",
+        "0020 02 2345 6789",
+        "03 4871234",
+        "013 3221234",
+        "040 3312345",
+        "050 2234567",
+        "062 3345678",
+        "088 2312345",
+        "095 2371234",
+        "٠٢ ٢٣٤٥ ٦٧٨٩",
+    ):
+        spans = detector.detect(f"التليفون الأرضي {phone}.")
+        assert [(s.entity_type, s.text) for s in spans] == [(EntityType.PHONE, phone)]
+
+    # Colon after a phone number (not a HH:MM time) must still be caught.
+    assert [
+        (s.entity_type, s.text) for s in detector.detect("رقمي 01012345678: اتصل بيا")
+    ] == [(EntityType.PHONE, "01012345678")]
+    assert [
+        (s.entity_type, s.text) for s in detector.detect("الأرضي 02 2345 6789: شغال")
+    ] == [(EntityType.PHONE, "02 2345 6789")]
+
+    for trap in (
+        "قدمت شكوى على الخط الساخن 19588 ومحدش رد.",
+        "رقم الشكوى في جهاز حماية المستهلك 20250012345.",
+        "رقم الفاتورة 12345678901234 والمبلغ 4999 جنيه.",
+        "رقم داخلي 070 1234567.",
+        "تسلسل 02 1234 56789.",
+        "يوم 02/12/2025 14:30",
+        "بتاريخ 02.12.2025 1400",
+    ):
+        assert detector.detect(trap) == [], trap
+
+
+def test_scrum_481_car_plates_detected_with_exact_offsets() -> None:
+    detector = RuleBasedDetector()
+    for plate in (
+        "ن ص ط ٤٥٦٧",
+        "أ ب ج 1234",
+        "س م ر ٩٨٧",
+        "ق ع ل ٥٢٣١",
+        "ب ه 1234",
+        "أ\u00a0ب\u00a0ج\u00a01234",
+        "أ-ب-ج-1234",
+        "أ ب ج1234",
+        "أ ب ج\n1234",
+        "أ/ب/ج/1234",
+        "أَ بَ جَ 1234",
+        "أ\u200b ب ج 1234",
+        "أ\u200bب ج 1234",
+        "أ\u202e ب ج 1234",
+    ):
+        text = f"رقم لوحة السيارة {plate} أمام المبنى."
+        spans = [
+            s for s in detector.detect(text) if s.entity_type is EntityType.CAR_PLATE
+        ]
+        assert len(spans) == 1, repr(plate)
+        assert spans[0].text == plate
+        assert text[spans[0].start : spans[0].end] == plate
+
+    # Proclitic and compact cue-word plates.
+    assert [s.text for s in detector.detect("وأ ب ج 1234")] == ["أ ب ج 1234"]
+    assert [s.text for s in detector.detect("عربيتي أبج 1234")] == ["أبج 1234"]
+    assert [s.text for s in detector.detect("اللوحة أبج 1234")] == ["أبج 1234"]
+    assert [s.text for s in detector.detect("السيارة أبج 1234")] == ["أبج 1234"]
+    # Preposition "في" must never be split into a plate letter.
+    assert [s.text for s in detector.detect("السيارة في أ ب 1234")] == ["أ ب 1234"]
+    assert detector.detect("في س 1234") == []
+    assert detector.detect("في\nب\n1234") == []
+    # Everyday vehicle descriptions and tatweel must never be flagged as plates.
+    for trap in (
+        "عربيتي أ ـ ـ ب 1234",
+        "سيارة نقل 2020",
+        "سيارة جيب 2022",
+        "عربية دفع 2024",
+        "ميكروباص خط 100",
+        "عربيتي في 1234",
+        "عربية ده 2024",
+        "لوحة كل 1234",
+    ):
+        assert detector.detect(trap) == [], trap
+
+
+def test_scrum_481_full_addresses_and_idiom_neutralization() -> None:
+    detector = RuleBasedDetector()
+    for addr in (
+        "١٤ شارع النصر، المعادي، القاهرة",
+        "عمارة ٧ ش الجلاء، طنطا",
+        "٣ شارع الجمهورية، المنصورة",
+        "برج النيل، الدور الخامس، شقة ١٢، الزمالك",
+        "١٠ ش البحر، الإسكندرية",
+        "المنطقة العاشرة، مدينة نصر، جنب مسجد النور",
+        "٢٥ طريق مصر إسكندرية الصحراوي، مصنع رقم ٤",
+        "قرية الرحمة، مركز قطور، الغربية",
+        "شارع 26 يوليو، الزمالك، القاهرة",
+        "شارع 15 مايو، حلوان",
+        "شارع 50، مدينة نصر",
+        "ش 10 التحرير",
+        "حي 6 أكتوبر، الجيزة",
+        "المنطقة 10، مدينة نصر",
+        "برج 5، المعادي",
+        "شارع 9، المعادي، القاهرة",
+        "عمارة 7، المعادي",
+        "14 شارع د. أحمد زويل، الدقي، الجيزة",
+        "14 شارع بريد الجمهورية، طنطا",
+        "برج بريد القاهرة، الدور 3، المعادي",
+        "حى النصر، مدينة نصر",
+        "ش.النصر، المعادي",
+        "14 شارع\u00a0النصر، المعادي",
+        "برج النيل، عمارة 5، الدور 3، شقة 12، المعادي، القاهرة",
+        "١٤ شارع النصر، حدائق القبة، القاهرة",
+        "14 شارع النصر\nالمعادي\nالقاهرة",
+    ):
+        text = f"عنواني {addr}."
+        spans = [
+            s for s in detector.detect(text) if s.entity_type is EntityType.ADDRESS
+        ]
+        assert [s.text for s in spans] == [addr], repr(addr)
+
+    # Idiom "عن طريق" terminates a preceding address cleanly with 1-to-1 offsets.
+    assert [
+        (s.entity_type, s.text) for s in detector.detect("١٤ شارع النصر عن طريق البريد")
+    ] == [(EntityType.ADDRESS, "١٤ شارع النصر")]
+
+    # Idiom "عن طريق" / "سلوك طريق" is ignored without swallowing a later address.
+    mixed = (
+        "أرسلت الإنذار عن طريق البريد، "
+        "وعنواني ٥ شارع النصر، المعادي، وهاتفي 01012345678"
+    )
+    spans = detector.detect(mixed)
+    assert [
+        (s.entity_type, s.text) for s in spans if s.entity_type is EntityType.ADDRESS
+    ] == [(EntityType.ADDRESS, "٥ شارع النصر، المعادي")]
+    assert [
+        (s.entity_type, s.text) for s in spans if s.entity_type is EntityType.PHONE
+    ] == [(EntityType.PHONE, "01012345678")]
+    assert detector.detect("يمكن سلوك طريق التظلم الإداري.") == []
+
+    # Car plate starting with "ش" must not be misclassified as an address.
+    plate_spans = detector.detect("ش أ ب 1234")
+    assert [(s.entity_type, s.text) for s in plate_spans] == [
+        (EntityType.CAR_PLATE, "ش أ ب 1234")
+    ]
+
+    # Continuation segment keeps place before inline stop word or structured span.
+    inline_stop = detector.detect("١٤ شارع النصر، المعادي وهاتفي 01012345678")
+    assert [(s.entity_type, s.text) for s in inline_stop] == [
+        (EntityType.ADDRESS, "١٤ شارع النصر، المعادي"),
+        (EntityType.PHONE, "01012345678"),
+    ]
+    adj_phone = detector.detect("عنواني 14 شارع النصر 01012345678")
+    assert [(s.entity_type, s.text) for s in adj_phone] == [
+        (EntityType.ADDRESS, "14 شارع النصر"),
+        (EntityType.PHONE, "01012345678"),
+    ]
+
+    # Generic trap phrases and Egyptian corporate suffixes must not match addresses.
+    for trap in (
+        "اشتغلت في شارع تجاري كبير لمدة سنتين.",
+        "اتنقلت لحي تاني قريب من الشغل.",
+        "برج المراقبة في الموقع بيشتغل ٢٤ ساعة، ده قانوني؟",
+        "شركة النور ش.م.م",
+        "تأسست شركة الأمل ش.م.م، القاهرة",
+        "شركة الأفق ش.م.م.",
+        "شركة النيل ش.ذ.م.م",
+    ):
+        assert detector.detect(trap) == [], trap
+
+
+def test_scrum_481_person_names_and_traps() -> None:
+    detector = RuleBasedDetector()
+    cases = [
+        ("أنا محمود سعيد عبد الله وشغال في مصنع", ["محمود سعيد عبد الله"]),
+        ("انا محمود سعيد وشغال", ["محمود سعيد"]),
+        ("أنا هالة إبراهيم منصور، موظفة", ["هالة إبراهيم منصور"]),
+        ("اسمي كريم عادل فوزي، ورقمي القومي", ["كريم عادل فوزي"]),
+        ("اسمي باسم علي، محتاج استشارة", ["باسم علي"]),
+        ("الفاتورة باسم باسم علي", ["باسم علي"]),
+        ("ضد باسم علي", ["باسم علي"]),
+        ("أخي باسم حضر الجلسة", ["باسم"]),
+        ("اسمي على حسن", ["على حسن"]),
+        ("الموكل على محمود", ["على محمود"]),
+        ("أنا محمود على سعيد", ["محمود على سعيد"]),
+        ("السيد محمد على حسن", ["محمد على حسن"]),
+        ("الموكل سامح رمضان على يطالب بأجره", ["سامح رمضان على"]),
+        ("اسمى محمود سعيد", ["محمود سعيد"]),
+        ("أختى منى", ["منى"]),
+        ("بأسمي أحمد علي", ["أحمد علي"]),
+        ("والموكل أحمد علي حضر", ["أحمد علي"]),
+        ("والأستاذ طارق سليمان", ["طارق سليمان"]),
+        ("وضد حسام عبد الرحمن", ["حسام عبد الرحمن"]),
+        ("وأصيب العامل مصطفى جمال", ["مصطفى جمال"]),
+        ("ذهبت عند الحاجة فاطمة الزهراء", ["فاطمة الزهراء"]),
+        ("اسمي هبة الله محمد علي", ["هبة الله محمد علي"]),
+        ("اسمي منة الله حسن", ["منة الله حسن"]),
+        ("الموكل سعد الله أحمد", ["سعد الله أحمد"]),
+        ("أنا أحمد محمد سعيد عبد الله", ["أحمد محمد سعيد عبد الله"]),
+        ("الموكل سامح رمضان علي يطالب بأجره", ["سامح رمضان علي"]),
+        ("Hi, my name is Youssef Nabil and my manager refuses", ["Youssef Nabil"]),
+        ("أصيب العامل مصطفى جمال أثناء قيادة", ["مصطفى جمال"]),
+        ("أختي منى اشتغلت عند ست", ["منى"]),
+        (
+            "حضر الأستاذ طارق سليمان المحامي عن المدعي ياسر فتحي إسماعيل وقدم",
+            ["طارق سليمان", "ياسر فتحي إسماعيل"],
+        ),
+        ("الفاتورة باسم رانيا محمد شوقي وعنواني", ["رانيا محمد شوقي"]),
+        ("إداري الدقي ضد حسام عبد الرحمن.", ["حسام عبد الرحمن"]),
+        (
+            "الشاهد محمد عيد يقرر أن الموكلة سلوى حامد كانت تعمل",
+            ["محمد عيد", "سلوى حامد"],
+        ),
+        ("معاك إسلام، عايز أعرف", ["إسلام"]),
+        ("والمحامي القديم كان فريد الشناوي.", ["فريد الشناوي"]),
+        (
+            "أنا إيمان عبد العزيز، ومديري حازم رشدي بيضايقني",
+            ["إيمان عبد العزيز", "حازم رشدي"],
+        ),
+        ("اسمي نادية حسن وإيميلي", ["نادية حسن"]),
+        ("طعن المدعي جمال حسني على الحكم", ["جمال حسني"]),
+        ("واسمي شيماء.", ["شيماء"]),
+        ("صاحب الشغل الحاج سيد عبد الفتاح مش راضي", ["سيد عبد الفتاح"]),
+        ("حضرت السيدة فاطمة الزهراء محمود وقررت", ["فاطمة الزهراء محمود"]),
+        ("د. خالد حسن حضر المعاينة", ["خالد حسن"]),
+        ("المهندسة ريم طارق أرسلت التقرير", ["ريم طارق"]),
+    ]
+    for text, expected in cases:
+        got = [
+            s.text for s in detector.detect(text) if s.entity_type is EntityType.PERSON
+        ]
+        assert got == expected, text
+
+    for trap in (
+        "السيد الوزير المختص يصدر قراراً بتحديد الأعمال الخطرة.",
+        "المتهم الأول والمتهم الثاني حضرا الجلسة.",
+        "المحامي العام أحال القضية إلى النيابة.",
+        "أنا ساكن في المنطقة العاشرة، مدينة نصر.",
+        "ودلوقتي بيقول أنا بريء الذمة، هل موقفه سليم؟",
+        "لو مديري نزلني شغل في يوم إجازة رسمية",
+        "مديري شغلنا سبعة أيام متصلة",
+        "كلما دعت الحاجة لذلك",
+        "القوى العاملة والهجرة",
+        "ويسدد المتهم راغب التصالح بعد رفع الدعوى",
+        "باسم القانون تصدر الأحكام",
+        "ضد عيوب الصناعة",
+        "دعوى ضد الشركة",
+        "طعن ضد قرار الفصل",
+        "شكوى ضد صاحب العمل",
+        "باسم باسم باسم",
+        "أ. يجوز للعامل الحصول على إجازة",
+        "أ. في حالة الفصل التعسفي",
+        "د. عدم الالتزام بالميعاد",
+        "بند د. لا يجوز الخصم",
+        "السيد في مصر يتمتع بحق",
+        "الأستاذ لا يرد على الهاتف",
+        "م. تسري أحكام هذا القانون",
+        "م. تلتزم الشركة بأداء الأجر",
+        "م. تنص على جواز الفصل",
+        "عند الحاجة لتوقيع العقد",
+        "عند الحاجة يمكن تأجيل الجلسة",
+        "السيد ــــــــ",
+    ):
+        persons = [
+            s for s in detector.detect(trap) if s.entity_type is EntityType.PERSON
+        ]
+        assert persons == [], (trap, persons)
+
+
+def test_scrum_481_zero_false_positives_on_corpus_and_questions() -> None:
+    import pathlib
+
+    detector = RuleBasedDetector()
+    data_dir = pathlib.Path(__file__).resolve().parents[1] / "data"
+    corpus_files = (
+        data_dir / "labor_law.jsonl",
+        data_dir / "laws" / "labor-14-2025.jsonl",
+        data_dir / "laws" / "consumer-181-2018.jsonl",
+        data_dir / "laws" / "personal-data-151-2020.jsonl",
+        data_dir / "questions.jsonl",
+    )
+    hits: list[tuple[str, int, str, str]] = []
+    for path in corpus_files:
+        for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            text = row.get("text") or row.get("question") or ""
+            for s in detector.detect(text):
+                hits.append((path.name, idx, s.entity_type.value, s.text))
+    assert hits == []
+
+
+def test_scrum_481_redaction_eval_metrics_and_no_canaries() -> None:
+    import pathlib
+
+    from scripts.eval_redaction import evaluate, load_set
+
+    detector = RuleBasedDetector()
+    eval_path = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "data"
+        / "eval"
+        / "redaction_test_set.jsonl"
+    )
+    report = evaluate(load_set(eval_path), detector)
+    assert report["per_type"]["person"]["fully_hidden"] == 24
+    assert report["per_type"]["address"]["fully_hidden"] == 8
+    assert report["per_type"]["phone"]["fully_hidden"] == 11
+    assert report["per_type"]["car_plate"]["fully_hidden"] == 4
+    assert report["per_type"]["national_id"]["fully_hidden"] == 5
+    assert report["over_redaction_rate"] == 0.0
+    assert report["false_positive_spans"] == []
+    assert report["type_mixups"] == 0
+
+    # End-to-end check that raw canary values never appear in redacted outbound text.
+    flt = build_default_outbound_filter(store=InMemoryPlaceholderStore())
+    canaries = (
+        "محمود سعيد عبد الله",
+        "02 2345 6789",
+        "أ ب ج 1234",
+        "١٤ شارع النصر، المعادي، القاهرة",
+    )
+    prompt = (
+        f"أنا {canaries[0]}، تليفوني الأرضي {canaries[1]}، "
+        f"عربيتي {canaries[2]}، وساكن في {canaries[3]}."
+    )
+    with redaction_scope("conversation", uuid.uuid4()):
+        call = flt.prepare([LLMMessage.user(prompt)])
+    outbound_text = call.messages[0].content
+    for raw in canaries:
+        assert raw not in outbound_text
+    assert outbound_text == (
+        "أنا [شخص_1]، تليفوني الأرضي [هاتف_1]، "
+        "عربيتي [لوحة_سيارة_1]، وساكن في [عنوان_1]."
+    )
+    assert call.restore(outbound_text) == prompt
+
+
+def test_scrum_481_hostile_inputs_stay_linear_time() -> None:
+    import time
+
+    detector = RuleBasedDetector()
+    payloads = (
+        "شارع " + " " * 40000,
+        "شارع أ، " + "الدور " * 5000,
+        "02" + " 1" * 20000,
+        "0" * 40000,
+        "أ " * 20000 + "1234",
+        "أ" + "\u200b" * 20000 + "ب 1234",
+        "الموكل " * 6000,
+        "الموكل أحمد سعيد " * 3000,
+        "أنا " * 10000,
+        "انا " * 10000,
+        "باسم " * 8000,
+        "عن طريق " * 5000,
+        "15 شارع " + "ا" * 40000,
+        "شارع النصر" + "، الدور 1" * 4000,
+        "ش 12 02 12345678 " * 4000,
+        "01012345678 " * 4000 + "شارع النصر " * 4000,
+        "سيارة أبج 1234 " * 4000,
+    )
+    for payload in payloads:
+        t0 = time.perf_counter()
+        detector.detect(payload)
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        assert elapsed_ms < 2000, (len(payload), elapsed_ms)

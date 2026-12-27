@@ -36,6 +36,7 @@ from services.llm.redaction.labels import (
     LABELS,
     EntityType,
     entity_for_label,
+    fold_label,
     neutral_word,
     placeholder_for,
 )
@@ -56,8 +57,16 @@ _OPENS = "[［【"
 _CLOSES = "]］】"
 _DIGIT = "[0-9٠-٩۰-۹]"
 _HSPACE = " \t "
+_LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
+_LETTER_VARIANTS = {"ا": "اأإآٱ", "ه": "هة", "ي": "يى"}
+
+
+def _label_part_pattern(part: str) -> str:
+    return "".join(_LETTER_CLASSES.get(ch, re.escape(ch)) for ch in fold_label(part))
+
+
 _LABEL_RE = "|".join(
-    r"[ \t _]*".join(map(re.escape, entry.label.split("_")))
+    r"[ \t _]*".join(_label_part_pattern(p) for p in entry.label.split("_"))
     for entry in sorted(LABELS.values(), key=lambda e: -len(e.label))
 )
 _PLACEHOLDER = re.compile(
@@ -67,8 +76,14 @@ _PLACEHOLDER = re.compile(
     rf"(?P<num>{_DIGIT}{{1,6}})(?!{_DIGIT})"
     rf"(?:[{_HSPACE}]*(?P<close>[{re.escape(_CLOSES)}]))?"
 )
-_LABEL_PARTS = [entry.label.split("_") for entry in LABELS.values()]
-_LABEL_STARTS = frozenset(parts[0][0] for parts in _LABEL_PARTS)
+_LABEL_PARTS = [
+    [fold_label(p) for p in entry.label.split("_")] for entry in LABELS.values()
+]
+_LABEL_STARTS = frozenset(
+    ch
+    for parts in _LABEL_PARTS
+    for ch in _LETTER_VARIANTS.get(parts[0][0], parts[0][0])
+)
 _TAIL = re.compile(rf"[{_HSPACE}_ـ\-]*(?:{_DIGIT}{{1,6}}[{_HSPACE}]*)?")
 _MAX_HELD = 64  # never hold back more than this while a placeholder may be split
 
@@ -112,7 +127,7 @@ def _consume_label(text: str, parts: list[str]) -> int | None:
         for ch in part:
             if i == len(text):
                 return -1
-            if text[i] != ch:
+            if fold_label(text[i]) != ch:
                 return None
             i += 1
     return i
@@ -252,7 +267,12 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 # --- finding values already mapped ---------------------------------------------
 
 _MARKS = "[ً-ٰٟـ]*"
-_LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
+_CAR_PLATE_SEP_CLASS = (
+    r"[\u064b-\u065f\u0670\u0640 \t\u00a0\u200b-\u200f\u061c\ufeff"
+    r"\u202a-\u202e\u2066-\u2069\-\r\n/]"
+)
+_CAR_PLATE_SEP = _CAR_PLATE_SEP_CLASS + "*"
+_CAR_PLATE_STRIP_RE = re.compile(_CAR_PLATE_SEP_CLASS + "+")
 _DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
 
 
@@ -282,6 +302,18 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
     if entity_type in _DIGIT_ONLY and norm.isdigit():
         body = r"[ \t\-]*".join(_digit_class(d) for d in norm)
         return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
+    if entity_type is EntityType.CAR_PLATE:
+        compact = _CAR_PLATE_STRIP_RE.sub("", norm)
+        if not compact:
+            return None
+        body = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in compact) + _MARKS
+        start = (
+            r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
+            if _is_word(compact[0])
+            else ""
+        )
+        end = r"(?![^\W_])" if _is_word(compact[-1]) else ""
+        return re.compile(start + body + end)
     body = _MARKS.join(_char_pattern(ch) for ch in norm) + _MARKS
     # A word start, also after one attached letter ("وأحمد", "بـأحمد").
     start = (

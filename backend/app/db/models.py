@@ -62,6 +62,88 @@ class User(Base):
     password_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )
+    # SCRUM-562. Set when the user opens the emailed link (or resets the
+    # password, which proves the same). Login does not require it.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+
+
+EMAIL_TOKEN_PURPOSES = ("verify_email", "reset_password")
+
+
+class EmailToken(Base):
+    """One emailed link (SCRUM-562). Only the SHA-256 of the token is stored."""
+
+    __tablename__ = "email_tokens"
+    __table_args__ = (
+        CheckConstraint(
+            "purpose IN ({})".format(", ".join(f"'{p}'" for p in EMAIL_TOKEN_PURPOSES)),
+            name="ck_email_tokens_purpose",
+        ),
+        Index("ix_email_tokens_user_purpose", "user_id", "purpose"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    purpose: Mapped[str] = mapped_column(String(32))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+
+
+class RefreshToken(Base):
+    """One refresh token (SCRUM-567). Only its SHA-256 is stored.
+
+    A login starts a family; each refresh marks the token used and adds its
+    replacement with the same ``family_id`` and ``family_started_at``. Rules
+    are in ``app.auth.refresh_tokens``.
+    """
+
+    __tablename__ = "refresh_tokens"
+    __table_args__ = (
+        # get_current_user asks on every request whether a family is revoked.
+        # Without this it would read all rows of a long-lived family.
+        Index(
+            "ix_refresh_tokens_revoked_family_id",
+            "family_id",
+            postgresql_where=text("revoked_at IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    family_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    family_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(
+            "refresh_tokens.id",
+            ondelete="SET NULL",
+            name="fk_refresh_tokens_replaced_by_id",
+        ),
+        unique=True,
+        default=None,
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
 
 
 class LawyerProfile(Base):

@@ -12,6 +12,7 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
+from api_routes import MOUNTS, api_operations
 from fastapi.testclient import TestClient
 from services.legal import registry
 from services.legal.consent import record_consent
@@ -223,12 +224,11 @@ def test_register_records_both_consents_before_the_one_commit(
 def _protected_operations() -> list[tuple[str, str]]:
     """Every route in the app (from OpenAPI) that isn't exempt."""
     ops = []
-    for path, methods in app.openapi()["paths"].items():
+    for method, path in api_operations():
         if path.startswith(EXEMPT_PREFIXES):
             continue
-        for method in methods:
-            if (method.upper(), path) not in EXEMPT_OPERATIONS:
-                ops.append((method.upper(), path))
+        if (method, path) not in EXEMPT_OPERATIONS:
+            ops.append((method, path))
     return ops
 
 
@@ -253,14 +253,15 @@ def test_the_route_walk_sees_every_protected_area() -> None:
 
 @pytest.mark.parametrize(("method", "path"), PROTECTED)
 @pytest.mark.parametrize("role", ["client", "lawyer"])
+@pytest.mark.parametrize("mount", MOUNTS)
 def test_every_protected_route_requires_consent(
-    client, monkeypatch, method, path, role
+    client, monkeypatch, method, path, role, mount
 ) -> None:
     c, _, acting = client
     acting["user"] = _user(role)
     _missing(monkeypatch, MISSING)
 
-    resp = c.request(method, _concrete(path), json={})
+    resp = c.request(method, mount + _concrete(path), json={})
 
     assert resp.status_code == 403, (method, path, resp.text)
     assert resp.json()["detail"] == {

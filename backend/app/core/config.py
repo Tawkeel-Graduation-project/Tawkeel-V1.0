@@ -1,12 +1,25 @@
 """Environment-backed application settings."""
 
 import sys
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.versioning import UNVERSIONED_DEPRECATED_ON
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 # backend/ locally, /app in the image: both hold data/eval/results.
@@ -15,6 +28,25 @@ if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
 JWT_ALGORITHM = "HS256"
+EMAIL_PROVIDERS = ("console", "resend")
+
+
+def _is_public_https_url(url: str) -> bool:
+    """https with a host that is not this machine (localhost or loopback)."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if parts.scheme != "https" or not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return True  # a domain name
+    return not (address.is_loopback or address.is_unspecified)
 
 
 class ModelPrice(BaseModel):
@@ -32,10 +64,42 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret_key: SecretStr
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
+    # Refresh tokens (SCRUM-567). A token expires after this many days without a
+    # refresh; a session ends this many days after its login at the latest.
+    refresh_token_expire_days: int = Field(default=14, ge=1, le=90)
+    refresh_token_max_family_days: int = Field(default=30, ge=1, le=365)
+    # Presenting a used token again within this time, while its replacement is
+    # unused, is refused but does not revoke the session. 0 = always revoke.
+    refresh_reuse_grace_seconds: int = Field(default=30, ge=0, le=300)
+    # /auth/refresh, per process (in memory): refused requests per client IP,
+    # and successful ones per session (token family).
+    refresh_rate_limit_ip_max_failures: int = Field(default=60, ge=1, le=10_000)
+    refresh_rate_limit_per_family: int = Field(default=10, ge=1, le=1000)
+    refresh_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_ip_max_failures: int = Field(default=20, ge=1, le=100)
     login_rate_limit_email_max_failures: int = Field(default=5, ge=1, le=100)
     login_rate_limit_window_seconds: int = Field(default=900, ge=1, le=86400)
     login_rate_limit_max_tracked_keys: int = Field(default=10_000, ge=1, le=10_000)
+    # Proxies in front of the app that append to X-Forwarded-For. The client IP is
+    # the Nth entry from the right; 0 ignores the header (app.core.client_ip).
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=10)
+
+    # Email (SCRUM-562). "console" logs each email instead of sending it (local
+    # development and tests only; refused when APP_ENV=production). "resend"
+    # sends through Resend and needs RESEND_API_KEY.
+    email_provider: str = Field(default="console")
+    resend_api_key: SecretStr | None = Field(default=None)
+    resend_api_base: str = Field(default="https://api.resend.com")
+    resend_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
+    email_from: str = Field(default="Tawkeel <onboarding@resend.dev>")
+    # Where the emailed links point (the Next.js app), without a trailing slash.
+    frontend_url: str = Field(default="http://localhost:3000")
+    email_verification_token_ttl_hours: int = Field(default=24, ge=1, le=168)
+    password_reset_token_ttl_minutes: int = Field(default=30, ge=5, le=120)
+    # forgot-password and resend-verification, per process (in memory).
+    email_rate_limit_per_email: int = Field(default=3, ge=1, le=100)
+    email_rate_limit_per_ip: int = Field(default=10, ge=1, le=1000)
+    email_rate_limit_window_seconds: int = Field(default=3600, ge=60, le=86400)
 
     # Guest abuse protection & CAPTCHA (SCRUM-491, SCRUM-555)
     turnstile_enabled: bool = Field(default=False)
@@ -54,6 +118,13 @@ class Settings(BaseSettings):
     # SCRUM-541 deletes sessions past either limit.
     guest_session_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
     guest_session_idle_minutes: int = Field(default=30, ge=5, le=1440)
+    # Cleanup job (SCRUM-541, scripts.cleanup_guests): a session is
+    # deleted only this grace margin after it expires or reaches the idle
+    # limit, so a session still in use is never caught mid-request. At least 5:
+    # last_active_at can be 60 s old, and a slow answer can stream for minutes.
+    guest_cleanup_grace_minutes: int = Field(default=5, ge=5, le=120)
+    # Due sessions looked up at a time (each is deleted in its own transaction).
+    guest_cleanup_batch_size: int = Field(default=100, ge=1, le=5000)
 
     # AI endpoint rate limiting (SCRUM-520)
     ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)
@@ -77,7 +148,12 @@ class Settings(BaseSettings):
     # registered redaction filter (services.llm.outbound); the override below
     # sends it unredacted and is for local development only.
     openai_api_key: SecretStr | None = Field(default=None)
-    openai_model: str | None = Field(default=None)  # required for openai
+    # OpenAI retires models: check its deprecations page before a release
+    # (gpt-4o-mini stops on 14 January 2027). LLM_PRICES needs the same name.
+    openai_model: str | None = Field(default="gpt-6-luna")
+    # Sent as reasoning_effort, and temperature is then left out: reasoning
+    # models can refuse it. Empty for a model without reasoning.
+    openai_reasoning_effort: str | None = Field(default="none")
     openai_api_base: str = Field(default="https://api.openai.com")
     # Per attempt, and for the whole call across all attempts and waits.
     openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
@@ -144,6 +220,11 @@ class Settings(BaseSettings):
     rag_answer_cache_path: str = Field(default=".cache/rag_answers.json")
     rag_answer_cache_similarity: float = Field(default=0.95, gt=0.0, le=1.0)
 
+    # Who embeds questions and articles: ollama or openai (OPENAI_API_KEY and
+    # OPENAI_API_BASE; the question is redacted first). After changing it,
+    # re-embed the law: scripts.load_corpus --replace.
+    embedding_provider: Literal["ollama", "openai"] = Field(default="ollama")
+    openai_embedding_model: str = Field(default="text-embedding-3-small", min_length=1)
     # Embedding model for the legal RAG chain (SCRUM-459), served by Ollama.
     # None for the base URL means LLM_API_BASE, else http://localhost:11434.
     embedding_model: str = Field(default="snowflake-arctic-embed2")
@@ -153,6 +234,12 @@ class Settings(BaseSettings):
     # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
     cors_origins: list[str] = Field(
         default=["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    # The unversioned API paths announce this removal date in the Sunset header
+    # (SCRUM-568). Nothing is switched off automatically on that day.
+    api_unversioned_sunset: date = Field(
+        default=date(2027, 2, 15), ge=UNVERSIONED_DEPRECATED_ON
     )
 
     # Intake agent (SCRUM-336/337). The cap must leave room for the 10 fields.
@@ -214,6 +301,16 @@ class Settings(BaseSettings):
             raise ValueError("llm_provider must not be empty")
         return provider
 
+    @field_validator("openai_reasoning_effort")
+    @classmethod
+    def validate_openai_reasoning_effort(cls, v: str | None) -> str | None:
+        return (v or "").strip().lower() or None
+
+    @field_validator("embedding_provider", mode="before")
+    @classmethod
+    def normalize_embedding_provider(cls, v: object) -> object:
+        return (v.strip().lower() or "ollama") if isinstance(v, str) else v
+
     @field_validator("llm_model")
     @classmethod
     def validate_llm_model(cls, v: str) -> str:
@@ -221,6 +318,64 @@ class Settings(BaseSettings):
         if not model:
             raise ValueError("llm_model must not be empty")
         return model
+
+    @field_validator("email_provider")
+    @classmethod
+    def validate_email_provider(cls, v: str) -> str:
+        provider = v.strip().lower()
+        if provider not in EMAIL_PROVIDERS:
+            raise ValueError(
+                f"EMAIL_PROVIDER must be one of: {', '.join(EMAIL_PROVIDERS)}"
+            )
+        return provider
+
+    @field_validator("resend_api_key")
+    @classmethod
+    def validate_resend_api_key(cls, v: SecretStr | None) -> SecretStr | None:
+        if v is None or not v.get_secret_value().strip():
+            return None
+        if v.get_secret_value().startswith("replace_with"):
+            raise ValueError("RESEND_API_KEY must not be a placeholder value")
+        return v
+
+    @field_validator("frontend_url")
+    @classmethod
+    def validate_frontend_url(cls, v: str) -> str:
+        url = v.strip().rstrip("/")
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("FRONTEND_URL must start with http:// or https://")
+        return url
+
+    @field_validator("email_from")
+    @classmethod
+    def validate_email_from(cls, v: str) -> str:
+        sender = v.strip()
+        if not sender or "@" not in sender:
+            raise ValueError("EMAIL_FROM must contain an email address")
+        return sender
+
+    @model_validator(mode="after")
+    def validate_email_delivery(self) -> "Settings":
+        # SCRUM-562: the console sender writes live reset links to the logs and
+        # delivers nothing, so production must use a real provider.
+        if self.is_production and self.email_provider == "console":
+            raise ValueError(
+                "EMAIL_PROVIDER=console is not allowed when APP_ENV=production; "
+                "set EMAIL_PROVIDER=resend and RESEND_API_KEY"
+            )
+        if self.email_provider == "resend" and self.resend_api_key is None:
+            raise ValueError("RESEND_API_KEY is required when EMAIL_PROVIDER=resend")
+        # The emailed links carry live tokens and must open on the user's device.
+        if self.is_production and not _is_public_https_url(self.frontend_url):
+            raise ValueError(
+                "FRONTEND_URL must be an https URL and not localhost when "
+                "APP_ENV=production"
+            )
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
 
     @property
     def sqlalchemy_database_url(self) -> str:

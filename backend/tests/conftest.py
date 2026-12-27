@@ -30,12 +30,18 @@ os.environ.setdefault(
 def _reset_ai_rate_limiter():
     from app.auth.ai_rate_limit import get_ai_rate_limiter
     from app.auth.guest_abuse import get_guest_abuse_limiter
+    from app.auth.refresh_tokens import (
+        get_refresh_failure_limiter,
+        get_refresh_family_limiter,
+    )
     from app.auth.security import clear_revoked_tokens
     from app.lawyer.router import get_upload_rate_limiter
 
     caches = (
         get_ai_rate_limiter,
         get_guest_abuse_limiter,
+        get_refresh_failure_limiter,
+        get_refresh_family_limiter,
         get_upload_rate_limiter,
     )
     for cache in caches:
@@ -45,6 +51,24 @@ def _reset_ai_rate_limiter():
     for cache in caches:
         cache.cache_clear()
     clear_revoked_tokens()
+
+
+@pytest.fixture(autouse=True)
+def email_outbox():
+    """SCRUM-562: no test sends or logs real email. Every app request uses a
+    fake sender (returned here, so tests can read the emails) and a fresh
+    email rate limiter."""
+    from services.email import FakeEmailSender
+
+    from app.auth.account_email import get_email_rate_limiter, get_email_sender
+    from app.main import app
+
+    outbox = FakeEmailSender()
+    get_email_rate_limiter.cache_clear()
+    app.dependency_overrides[get_email_sender] = lambda: outbox
+    yield outbox
+    app.dependency_overrides.pop(get_email_sender, None)
+    get_email_rate_limiter.cache_clear()
 
 
 @pytest.fixture(autouse=True)

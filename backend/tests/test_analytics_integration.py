@@ -542,6 +542,16 @@ def _ledger_editable(conn):
 def test_demo_accounts_are_left_out(api, engine) -> None:
     with Session(engine) as db:
         seed(db)
+        # The demo script's accounts use a subdomain (SCRUM-443).
+        db.add(
+            User(
+                email="client@demo.tawkeel.test",
+                password_hash="x",
+                full_name="Demo",
+                role="client",
+            )
+        )
+        db.commit()
     assert counts(engine) == {}
     demo_email = "mariam.client@tawkeel.test"
     demo_lawyer = "manal_anwer.lawyer@tawkeel.test"

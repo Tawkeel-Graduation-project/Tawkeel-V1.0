@@ -5,8 +5,8 @@
 
 -- 1. Events per day.
 WITH demo AS (
-    -- The seed accounts. Nobody can sign up with a .test address.
-    SELECT id FROM users WHERE email LIKE '%@tawkeel.test'
+    -- The seed and demo accounts. Nobody can sign up with a .test address.
+    SELECT id FROM users WHERE email LIKE '%.test'
 ),
 questions AS (
     -- Answered questions: charged and not given back. A resent question has no
@@ -74,8 +74,8 @@ ORDER BY day, event, who;
 
 -- 2. The funnel for the whole period.
 WITH demo AS (
-    -- The seed accounts. Nobody can sign up with a .test address.
-    SELECT id FROM users WHERE email LIKE '%@tawkeel.test'
+    -- The seed and demo accounts. Nobody can sign up with a .test address.
+    SELECT id FROM users WHERE email LIKE '%.test'
 ),
 questions AS (
     -- Answered questions: charged and not given back. A resent question has no

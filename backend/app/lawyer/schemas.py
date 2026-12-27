@@ -32,8 +32,8 @@ class LawyerRequestResponse(BaseModel):
     Privacy (SCRUM-358): a lawyer sees only the approved summary snapshot
     (``summary``), never the intake transcript, chat messages, edit history or
     anything from before approval. Don't add conversation_id or similar here.
-    Once the client cancelled or the request expired, not even the summary
-    (SCRUM-575).
+    The summary is there only while the request waits for an answer or after it
+    was accepted: not once it was declined, cancelled or expired (SCRUM-575).
     """
 
     id: uuid.UUID
@@ -52,8 +52,8 @@ class LawyerRequestResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     @model_validator(mode="after")
-    def _hide_summary_once_withdrawn(self) -> Self:
-        if self.status in (RequestStatus.CANCELLED, RequestStatus.EXPIRED):
+    def _hide_summary_once_closed(self) -> Self:
+        if self.status not in (RequestStatus.SENT, RequestStatus.ACCEPTED):
             self.summary = None
         return self
 

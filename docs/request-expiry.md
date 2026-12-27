@@ -7,7 +7,7 @@ A request a lawyer has not answered (`sent`) can end in two more ways: the clien
 - **Time limit:** a flat 48 hours from sending, `REQUEST_EXPIRE_AFTER_HOURS`. **Noura still has to confirm the number.**
 - **Late answers:** a lawyer can still accept or decline after 48 hours, until the job has changed the status.
 - **Suggestions:** a lawyer who let a request expire is left out of `GET /client/intakes/{id}/lawyers` for that intake. Sending to them directly still works. A lawyer whose request was cancelled is still suggested.
-- **The summary:** after a cancel or an expiry the lawyer's API returns `summary: null`. After a decline the lawyer can still read it (unchanged).
+- **The summary:** after a cancel, an expiry or a decline (by the lawyer or the system) the lawyer's API returns `summary: null`. The client can still read it.
 - **Records:** one audit event (`request.cancelled` by the client, `request.expired` by the system) and the notifications in `docs/notifications.md`, in the same transaction as the change. `responded_at` stays null: the lawyer did not answer.
 
 ## Cancel endpoint

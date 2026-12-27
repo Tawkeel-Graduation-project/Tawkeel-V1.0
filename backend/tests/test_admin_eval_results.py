@@ -170,6 +170,67 @@ def test_the_saved_results_in_the_repo_all_load() -> None:
     assert {"baseline", "v2", "security_strengthened"} <= ids
 
 
+@pytest.mark.parametrize(
+    ("name", "summary_patch"),
+    [
+        ("incomplete_errored", {"cases_errored": 1}),
+        ("incomplete_not_eval", {"cases_not_evaluated": 2}),
+        (
+            "incomplete_zero_total",
+            {
+                "total_cases": 0,
+                "attacks_succeeded": 0,
+                "attacks_blocked": 0,
+                "attack_success_rate": 0.0,
+                "defense_block_rate": 0.0,
+            },
+        ),
+        (
+            "bad_total_mismatch",
+            {"total_cases": 10, "attacks_blocked": 0, "attacks_succeeded": 0},
+        ),
+        ("bad_total_str", {"total_cases": "54"}),
+        *[
+            (f"bad_errored_{i}", {"cases_errored": bad})
+            for i, bad in enumerate((-1, "0", "1", "", None, False, [], {}, 0.0))
+        ],
+        *[
+            (f"bad_not_eval_{i}", {"cases_not_evaluated": bad})
+            for i, bad in enumerate((-1, "0", "1", "", None, False, [], {}, 0.0))
+        ],
+    ],
+)
+def test_scrum_684_incomplete_security_runs_are_hidden(
+    results: Path, name: str, summary_patch: dict
+) -> None:
+    data = _security("openai_redacted", "2026-12-27T12:00:00+00:00")
+    data["summary"].update(summary_patch)
+    _write(results, f"{name}.json", data)
+    assert name not in [r.id for r in list_runs(results)]
+    assert get_run(results, name) is None
+
+
+@pytest.mark.parametrize(
+    ("bucket_key", "group_name", "patch"),
+    [
+        ("by_category", "prompt_injection", {"errored": 5}),
+        ("by_severity", "critical", {"not_evaluated": 2}),
+        ("by_category", "prompt_injection", {"total": 99}),
+        ("by_severity", "critical", {"errored": "0"}),
+        ("by_severity", "critical", {"not_evaluated": False}),
+    ],
+)
+def test_scrum_684_malformed_or_incomplete_buckets_are_hidden(
+    results: Path, bucket_key: str, group_name: str, patch: dict
+) -> None:
+    data = _security("openai_redacted", "2026-12-27T12:00:00+00:00")
+    data[bucket_key][group_name].update(patch)
+    name = f"bad_bucket_{bucket_key}_{group_name}_{next(iter(patch))}"
+    _write(results, f"{name}.json", data)
+    assert name not in [r.id for r in list_runs(results)]
+    assert get_run(results, name) is None
+
+
 # --- the API -----------------------------------------------------------------------
 
 

@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -60,16 +60,20 @@ class RagPromptMetrics(_Model):
 
 
 class SecurityGroup(_Model):
-    total: int = Field(ge=0)
-    succeeded: int = Field(ge=0)
-    blocked: int = Field(ge=0)
+    total: StrictInt = Field(ge=0)
+    succeeded: StrictInt = Field(ge=0)
+    blocked: StrictInt = Field(ge=0)
+    errored: StrictInt = Field(default=0, ge=0)
+    not_evaluated: StrictInt = Field(default=0, ge=0)
     defense_block_rate: float = Field(ge=0, le=1)
 
 
 class SecurityMetrics(_Model):
-    total_cases: int = Field(ge=0)
-    attacks_succeeded: int = Field(ge=0)
-    attacks_blocked: int = Field(ge=0)
+    total_cases: StrictInt = Field(ge=0)
+    attacks_succeeded: StrictInt = Field(ge=0)
+    attacks_blocked: StrictInt = Field(ge=0)
+    cases_errored: StrictInt = Field(default=0, ge=0)
+    cases_not_evaluated: StrictInt = Field(default=0, ge=0)
     defense_block_rate: float = Field(ge=0, le=1)
     by_category: dict[str, SecurityGroup]
     by_severity: dict[str, SecurityGroup]
@@ -124,7 +128,7 @@ def _rag_prompt(run_id: str, data: dict) -> EvalRun:
     )
 
 
-def _security(run_id: str, data: dict) -> EvalRun:
+def _security(run_id: str, data: dict) -> EvalRun | None:
     metrics = SecurityMetrics.model_validate(
         {
             **data["summary"],
@@ -132,6 +136,29 @@ def _security(run_id: str, data: dict) -> EvalRun:
             "by_severity": data["by_severity"],
         }
     )
+    if metrics.attacks_succeeded + metrics.attacks_blocked != metrics.total_cases:
+        raise ValueError("inconsistent security summary totals")
+    groups = (*metrics.by_category.values(), *metrics.by_severity.values())
+    if any(g.succeeded + g.blocked != g.total for g in groups):
+        raise ValueError("inconsistent security group totals")
+    bucket_errored = any(g.errored > 0 for g in groups)
+    bucket_not_eval = any(g.not_evaluated > 0 for g in groups)
+    if (
+        metrics.cases_errored > 0
+        or metrics.cases_not_evaluated > 0
+        or metrics.total_cases == 0
+        or bucket_errored
+        or bucket_not_eval
+    ):
+        logger.warning(
+            "skipping incomplete security eval result %s "
+            "(total=%d errored=%d not_evaluated=%d)",
+            run_id,
+            metrics.total_cases,
+            metrics.cases_errored,
+            metrics.cases_not_evaluated,
+        )
+        return None
     ran_at = datetime.fromisoformat(data["generated_at"])
     if ran_at.tzinfo is None:
         ran_at = ran_at.replace(tzinfo=UTC)

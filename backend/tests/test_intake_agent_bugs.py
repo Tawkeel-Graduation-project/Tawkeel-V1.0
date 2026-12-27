@@ -127,6 +127,36 @@ class TestNicheKeywords:
         assert niche_from_keywords([text]) == expected
 
 
+class TestNicheKeywordsLeadingWaw:
+    """SCRUM-690: a leading «و» and a mention of «شركة» must not hide labour."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "شغال في شركة ورفدوني",
+            "شغال في شركة وفصلوني",
+            "شغال في شركة ومرتبي متأخر",
+        ],
+    )
+    def test_employee_at_a_company_is_labour(self, text) -> None:
+        assert niche_from_keywords([text]) == Niche.LABOR
+
+    @pytest.mark.parametrize(
+        "text",
+        ["شريكي في الشركة", "فاتورة", "توريد", "بعتله البضاعة وفاتورة"],
+    )
+    def test_real_commercial_cases_stay_commercial(self, text) -> None:
+        assert niche_from_keywords([text]) == Niche.COMMERCIAL
+
+    def test_company_alone_still_hints_commercial(self) -> None:
+        assert niche_from_keywords(["عندي مشكلة مع شركة"]) == Niche.COMMERCIAL
+
+    def test_waw_in_the_root_still_matches(self) -> None:
+        assert niche_from_keywords(["ابويا مات وعايزين نقسم ورث"]) == (
+            Niche.PERSONAL_STATUS
+        )
+
+
 @pytest.mark.anyio
 class TestNicheFallback:
     async def test_model_gives_no_niche_but_the_story_is_clear(self) -> None:

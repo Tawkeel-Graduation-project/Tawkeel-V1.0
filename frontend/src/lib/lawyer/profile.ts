@@ -6,6 +6,8 @@
  *   GET   {API}/lawyer/profile   -> the profile
  *   PATCH {API}/lawyer/profile   { changed fields only } -> the whole profile
  *     422 -> a value the server refuses (e.g. lowest fee above highest fee)
+ *     409 -> the name or bar card number while the verification is pending
+ *            or approved: the admin checked the ID against them (SCRUM-548)
  *
  * Signing up as a lawyer creates an empty, unverified profile; the first save
  * fills it in. Only an admin sets `verified`, and only once the name, niches
@@ -28,6 +30,8 @@ export interface LawyerProfile {
   yearsExperience: number | null;
   bio: string | null;
   verified: boolean;
+  /** Checked by the admin against the bar card image (SCRUM-546). */
+  barCardNumber: string | null;
 }
 
 /** Fields the lawyer can change. `null` clears an optional field. */
@@ -39,6 +43,7 @@ export interface ProfileChanges {
   feeMax?: number | null;
   yearsExperience?: number | null;
   bio?: string | null;
+  barCardNumber?: string | null;
 }
 
 // Same limits as the API (services/lawyers/profile.py).
@@ -50,6 +55,7 @@ export const PROFILE_LIMITS = {
   yearsMax: 70,
   feeMax: 2_147_483_647,
   nichesMax: 10,
+  barCardMax: 64,
 } as const;
 
 /** Niches a lawyer can pick: the intake's list without "غير محدد". */
@@ -70,6 +76,7 @@ export type ProfileErrorCode =
   | "unauthorized"
   | "no_profile"
   | "invalid"
+  | "locked"
   | "consent_required"
   | "network"
   | "unknown";
@@ -84,6 +91,7 @@ export const profileErrorCopy: Record<ProfileErrorCode, string> = {
   unauthorized: "انتهت جلستك. يرجى تسجيل الدخول مرة أخرى.",
   no_profile: "لا يوجد ملف محامٍ مرتبط بحسابك. تواصل مع فريق توكيل.",
   invalid: "لم يقبل الخادم بعض القيم. راجع الحقول ثم أعد الحفظ.",
+  locked: "لا يمكن تغيير الاسم أو رقم القيد أثناء مراجعة مستنداتك أو بعد توثيقها.",
   consent_required: "يجب الموافقة على الشروط المحدّثة أولاً. بعد الموافقة، أعد المحاولة.",
   network: "تعذّر الاتصال بالخادم. تحقّق من اتصالك بالإنترنت ثم أعد المحاولة.",
   unknown: "حدث خطأ غير متوقع. يرجى المحاولة مرة أخرى.",
@@ -101,6 +109,7 @@ interface ProfileResponse {
   years_experience: number | null;
   bio: string | null;
   verified: boolean;
+  bar_card_number?: string | null;
 }
 
 function fromResponse(data: ProfileResponse): LawyerProfile {
@@ -114,6 +123,7 @@ function fromResponse(data: ProfileResponse): LawyerProfile {
     yearsExperience: data.years_experience,
     bio: data.bio,
     verified: data.verified,
+    barCardNumber: data.bar_card_number ?? null,
   };
 }
 
@@ -126,6 +136,7 @@ function toBody(changes: ProfileChanges): Record<string, unknown> {
   if (changes.feeMax !== undefined) body.fee_max = changes.feeMax;
   if (changes.yearsExperience !== undefined) body.years_experience = changes.yearsExperience;
   if (changes.bio !== undefined) body.bio = changes.bio;
+  if (changes.barCardNumber !== undefined) body.bar_card_number = changes.barCardNumber;
   return body;
 }
 
@@ -134,6 +145,7 @@ async function call(token: string | null, init: { method: "GET" | "PATCH"; body?
   try {
     res = await fetch(`${API_URL}/lawyer/profile`, {
       method: init.method,
+      cache: "no-store",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
@@ -142,7 +154,12 @@ async function call(token: string | null, init: { method: "GET" | "PATCH"; body?
   }
   if (!res.ok) {
     if (await noticeConsentRequired(res)) throw new ProfileApiError("consent_required");
-    const codes: Record<number, ProfileErrorCode> = { 401: "unauthorized", 404: "no_profile", 422: "invalid" };
+    const codes: Record<number, ProfileErrorCode> = {
+      401: "unauthorized",
+      404: "no_profile",
+      409: "locked",
+      422: "invalid",
+    };
     throw new ProfileApiError(codes[res.status] ?? "unknown");
   }
   return fromResponse((await res.json()) as ProfileResponse);
@@ -162,6 +179,7 @@ let practiceProfile: LawyerProfile = {
   yearsExperience: null,
   bio: null,
   verified: false,
+  barCardNumber: null,
 };
 
 function applyChanges(profile: LawyerProfile, changes: ProfileChanges): LawyerProfile {

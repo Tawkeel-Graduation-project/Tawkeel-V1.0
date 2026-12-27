@@ -631,6 +631,7 @@ async def test_case_summary_is_recorded_as_case_summary(meter) -> None:
     outcome = SimpleNamespace(
         complete=True,
         model_ok=True,
+        model_skipped=False,
         state=new_intake_state(),
         source="model",
         target_field=None,

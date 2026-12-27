@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import time
 import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -243,7 +244,9 @@ def test_rule_based_detector_matches_sentence_final_and_punctuated_emails() -> N
 
 
 def test_rule_based_detector_fails_closed_on_email_suffixes_and_punycode_tlds() -> None:
-    """PR #563 review: trailing .digits/symbols and punycode TLDs (incl. .مصر)."""
+    """PR #563 review: trailing .digits/symbols, typo domains, joined emails
+    (including dot-joined and hyphen-joined punycode), Arabic-Indic local-part
+    digits, and punycode TLDs (encoded .مصر)."""
     detector = RuleBasedDetector()
 
     cases = [
@@ -251,10 +254,41 @@ def test_rule_based_detector_fails_closed_on_email_suffixes_and_punycode_tlds() 
             "راسلني على hala@example.com.2024 أو user@example.com.1",
             ["hala@example.com", "user@example.com"],
         ),
+        ("hala@example.com2024", ["hala@example.com"]),
+        ("foo@bar.com1", ["foo@bar.com"]),
         ("a@b.com-ثم اتصل", ["a@b.com"]),
         ("client@tawkeel.eg+رقم", ["client@tawkeel.eg"]),
         ("user@example.com_note", ["user@example.com"]),
         ("user@example.com%20", ["user@example.com"]),
+        ("hala@example..com", ["hala@example..com"]),
+        ("hala@-example.com", ["hala@-example.com"]),
+        ("hala@example-.com", ["hala@example-.com"]),
+        ("a@b.com-c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@sub.mail.com-c@d.com", ["a@sub.mail.com", "c@d.com"]),
+        ("a@b.com_c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com.c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com.ab@d.com", ["a@b.com", "ab@d.com"]),
+        ("a@b.com.ab1@d.com", ["a@b.com", "ab1@d.com"]),
+        ("a@b.com.xn--a@c.com", ["a@b.com", "xn--a@c.com"]),
+        ("a@b.com.hala٢٠٢٤@d.com", ["a@b.com", "hala٢٠٢٤@d.com"]),
+        ("a@b.com.ab@d.com.ef@g.com", ["a@b.com", "ab@d.com", "ef@g.com"]),
+        ("a@b.123.ab@d.com", ["a@b.123", "ab@d.com"]),
+        ("a@b.c.ab@d.com", ["a@b.c", "ab@d.com"]),
+        ("user@mail.example.com@twitter", ["user@mail.example.com"]),
+        ("user@mail.tawkeel.eg@handle", ["user@mail.tawkeel.eg"]),
+        ("user@example.com.eg@notanemail", ["user@example.com.eg"]),
+        ("user@mail.example.com2024@notanemail", ["user@mail.example.com"]),
+        ("user@mail.xn--wgbh1c.com@twitter", ["user@mail.xn--wgbh1c.com"]),
+        ("user@example.xn--wgbh1c-c@d.com", ["user@example.xn--wgbh1c", "c@d.com"]),
+        (
+            "user@example.xn--wgbh1c-reply@example.com",
+            ["user@example.xn--wgbh1c", "reply@example.com"],
+        ),
+        ("foo@bar.XN--WGBH1C-test@evil.com", ["foo@bar.XN--WGBH1C", "test@evil.com"]),
+        ("a@b.xn--wgbh1c--c@d.com", ["a@b.xn--wgbh1c", "c@d.com"]),
+        ("a@b.com+c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com-ثم-c@d.com", ["a@b.com", "c@d.com"]),
+        ("hala٢٠٢٤@example.com", ["hala٢٠٢٤@example.com"]),
         ("a@xn--p1ai.xn--p1ai", ["a@xn--p1ai.xn--p1ai"]),
         ("بريد info@gov.xn--wgbh1c.", ["info@gov.xn--wgbh1c"]),
         ("INFO@GOV.XN--WGBH1C", ["INFO@GOV.XN--WGBH1C"]),
@@ -267,35 +301,81 @@ def test_rule_based_detector_fails_closed_on_email_suffixes_and_punycode_tlds() 
         for span in spans:
             assert text[span.start : span.end] == span.text
 
+    # Multi-label ambiguous joined emails still produce two masked spans with
+    # zero plaintext domain leak.
+    for ambiguous, leaked_domains in (
+        ("hala.mansour@example.com.omar.ali@example.org", ("@example.org",)),
+        ("a@b.com.ab.cd@e.com", ("@e.com",)),
+        ("foo@bar.xn--wgbh1c-a-b@d.com", ("@d.com",)),
+    ):
+        spans = [
+            s for s in detector.detect(ambiguous) if s.entity_type is EntityType.EMAIL
+        ]
+        assert len(spans) == 2, ambiguous
+        for domain in leaked_domains:
+            assert any(domain in s.text for s in spans), ambiguous
+
     store = InMemoryPlaceholderStore()
     flt = build_default_outbound_filter(store=store)
-    raw = "راسلني على hala@example.com.2024 أو a@b.com-ثم اتصل"
+    raw = (
+        "راسلني على hala@example.com.2024 أو a@b.com-c@d.com "
+        "أو hala٢٠٢٤@example.com أو user@example.xn--wgbh1c-c@d.com"
+    )
     with redaction_scope("conversation", uuid.uuid4()):
         call = flt.prepare([LLMMessage(role=MessageRole.USER, content=raw)])
         outbound_text = call.messages[0].content
-        assert "hala@example.com" not in outbound_text
-        assert "a@b.com" not in outbound_text
-        assert outbound_text == "راسلني على [بريد_1].2024 أو [بريد_2]-ثم اتصل"
+        for leaked in (
+            "hala@example.com",
+            "a@b.com",
+            "c@d.com",
+            "@d.com",
+            "hala٢٠٢٤@example.com",
+            "user@example.xn--wgbh1c",
+        ):
+            assert leaked not in outbound_text
+        assert (
+            outbound_text == "راسلني على [بريد_1].2024 أو [بريد_2]-[بريد_3] "
+            "أو [بريد_4] أو [بريد_5]-[بريد_3]"
+        )
         assert call.restore(outbound_text) == raw
+
+    # Pre-mapped email followed by a dot-joined copy must not leak the domain.
+    store2 = InMemoryPlaceholderStore()
+    flt2 = build_default_outbound_filter(store=store2)
+    raw2 = "user@example.com ثم hala@example.com.user@example.com"
+    with redaction_scope("conversation", uuid.uuid4()):
+        call2 = flt2.prepare([LLMMessage(role=MessageRole.USER, content=raw2)])
+        assert call2.messages[0].content == "[بريد_1] ثم [بريد_2].[بريد_1]"
+        assert "@example.com" not in call2.messages[0].content
+        assert call2.restore(call2.messages[0].content) == raw2
+
+    # Linear-time safety on 40k-char hostile inputs.
+    for hostile in (
+        "a@" + "a." * 20000 + "1",
+        "a@" + "a-" * 20000,
+        "a@b." * 10000,
+        "a.a.a." * 7000,
+        "a@" + "b.xn--a" * 5000 + "!",
+        "a@" + "b." * 10000 + "c@d.com",
+        "a@b.xn--a" + "-" * 20000 + "a@d.com",
+        "a@b.xn--a" + "-" * 20000 + ".foo@d.com",
+    ):
+        t0 = time.perf_counter()
+        detector.detect(hostile)
+        assert time.perf_counter() - t0 < 0.5
 
 
 def test_rule_based_detector_rejects_malformed_email_domains() -> None:
-    """Malformed domain labels and invalid TLDs must not match."""
+    """Truly invalid TLDs must not match (typo domains fail closed above)."""
     detector = RuleBasedDetector()
     for bad in (
-        "foo@..com",
-        "foo@bar..com",
-        "foo@-bar.com",
-        "foo@bar-.com",
         "foo@bar.123",
         "foo@bar.a1",
-        "foo@bar.com1",
         "foo@bar.xn--",
         "foo@bar.xn---",
         "foo@bar.xn---abc",
         "foo@bar.XN--",
         "foo@bar.XN---",
-        "foo@bar.xn--.com",
     ):
         email_spans = [
             s for s in detector.detect(bad) if s.entity_type is EntityType.EMAIL

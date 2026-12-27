@@ -1,4 +1,5 @@
-"""Versioned legal texts: terms, privacy notice, share-summary consent (SCRUM-558).
+"""Versioned legal texts: terms, privacy notice, share-summary consent (SCRUM-558)
+and the guest notice (SCRUM-538).
 
 Each version is a file ``texts/<doc>/<version>.ar.md`` that never changes once
 published: a change is a new file and a new entry in ``CURRENT``. Consents
@@ -15,7 +16,10 @@ TEXTS_DIR = Path(__file__).parent / "texts"
 TERMS = "terms"
 PRIVACY = "privacy"
 SHARE_SUMMARY = "share_summary"
-DOCS = (TERMS, PRIVACY, SHARE_SUMMARY)
+# Accepted once per guest session before the first question (SCRUM-538);
+# stored on the guest session, not in ``consents``.
+GUEST_NOTICE = "guest_notice"
+DOCS = (TERMS, PRIVACY, SHARE_SUMMARY, GUEST_NOTICE)
 # Accepted once per account; the rest of the app needs the current ones.
 ACCOUNT_DOCS = (TERMS, PRIVACY)
 
@@ -23,7 +27,14 @@ CURRENT: dict[str, str] = {
     TERMS: "terms-2026-12-v1",
     PRIVACY: "privacy-2026-12-v1",
     SHARE_SUMMARY: "share-summary-2026-12-v1",
+    GUEST_NOTICE: "guest-notice-2026-12-v1",
 }
+
+# DRAFT — PENDING LEGAL REVIEW. The current guest notice (guest-notice-2026-12-v1)
+# was written by the team, not a lawyer; its text starts with a DRAFT banner.
+# Publish the approved text as a new file and version (v2, which also makes
+# every guest accept it again) and remove the document from this set.
+DRAFT_PENDING_LEGAL_REVIEW: frozenset[str] = frozenset({GUEST_NOTICE})
 
 
 @dataclass(frozen=True)

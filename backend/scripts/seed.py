@@ -4,7 +4,7 @@ Run from backend/:  uv run python -m scripts.seed
 """
 
 import os
-from datetime import datetime, time
+from datetime import UTC, datetime, time
 
 from argon2 import PasswordHasher
 from services.legal.consent import missing_account_consents, record_consent
@@ -117,6 +117,13 @@ def _ensure_consents(session: Session, user: User) -> None:
         record_consent(session, user.id, doc)
 
 
+def _ensure_verified(user: User) -> None:
+    """Demo accounts never show as unverified (SCRUM-562); their .test
+    addresses cannot receive the verification email."""
+    if user.email_verified_at is None:
+        user.email_verified_at = datetime.now(UTC)
+
+
 def seed(session: Session) -> int:
     hasher = PasswordHasher()
     created = 0
@@ -125,6 +132,7 @@ def seed(session: Session) -> int:
         exists = session.scalar(select(User).where(User.email == data["email"]))
         if exists:
             _ensure_consents(session, exists)
+            _ensure_verified(exists)
             continue
 
         user = User(
@@ -132,6 +140,7 @@ def seed(session: Session) -> int:
             email=data["email"],
             role=data["role"],
             password_hash=hasher.hash(DEMO_PASSWORD),
+            email_verified_at=datetime.now(UTC),
         )
         session.add(user)
         session.flush()  # gives the user its id

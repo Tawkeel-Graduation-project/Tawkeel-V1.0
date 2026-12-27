@@ -15,6 +15,7 @@ import { SidebarNav } from "./sidebar-nav";
 const roleSubtitle: Record<Role, string> = {
   client: "بوابة العملاء",
   lawyer: "مساحة عمل المحامي",
+  admin: "لوحة الإدارة",
 };
 
 /**
@@ -65,7 +66,9 @@ function ShellFrame({ role, children }: { role: Role; children: React.ReactNode 
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar role={role} onOpenMenu={() => setDrawerOpen(true)} />
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 focus:outline-none sm:px-6 lg:px-8 lg:py-8">
-          <ConsentGate>{children}</ConsentGate>
+          {/* Admins run the platform and are exempt from the user consents,
+              as in the backend's require_consent. */}
+          {role === "admin" ? children : <ConsentGate>{children}</ConsentGate>}
         </main>
       </div>
     </div>
@@ -114,7 +117,7 @@ function Topbar({ role, onOpenMenu }: { role: Role; onOpenMenu: () => void }) {
       <Brand className="lg:hidden" />
 
       <div className="ms-auto flex items-center gap-2 sm:gap-3">
-        <Badge tone={role === "lawyer" ? "primary" : "secondary"}>{roleLabel[role]}</Badge>
+        <Badge tone={role === "lawyer" ? "primary" : role === "admin" ? "info" : "secondary"}>{roleLabel[role]}</Badge>
         <Button
           variant="ghost"
           size="sm"

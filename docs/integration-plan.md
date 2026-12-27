@@ -63,6 +63,10 @@ for the screen), `notes` (`code` + `message_ar`) and `lawyers` (the
 `GET /client/lawyers` fields plus `rating`, `within_budget`, `nearest` and
 `explanation`).
 
+Both lists carry `verified` (SCRUM-551). It is always `true` today, since only
+verified lawyers are listed, but the lawyer card shows its "موثّق" badge from
+this field and never assumes it.
+
 `explanation` (SCRUM-353) is one Arabic line built from a fixed template in
 `services/matching/explanation.py`, from the lawyer's profile only: niche
 label, fees ("وتبدأ في حدود ميزانيتك" or "الأقرب لميزانيتك"), years of experience,
@@ -73,6 +77,18 @@ Tests: `test_matching_rules`, `test_matching_explanation`,
 `test_matching_integration`. The screen still
 uses `GET /client/lawyers`; switching it is SCRUM-611.
 
+### Admin evaluation screens (SCRUM-438, SCRUM-439)
+
+An admin signs in and lands on `/admin`. Run history (`/admin/eval`) calls
+`GET /admin/eval/runs`; one run's results (`/admin/eval/{id}`) call
+`GET /admin/eval/runs/{id}` (404 if there is no such run). Both are admin only
+(403 for clients and lawyers) and read the JSON files the eval scripts save in
+`EVAL_RESULTS_DIR` (`rag_prompt_eval.py` and `eval_security.py` runs). They
+return metrics only: no system prompts, attack texts or per-case outputs. The
+backend image ships the files in `backend/data/eval/results`; a new run shows
+up after it is committed and the image is rebuilt. Tests:
+`test_admin_eval_results`.
+
 ## 2. What deployment must configure (SCRUM-441)
 
 The two halves only talk to each other when all of these are set. Each one,
@@ -82,6 +98,7 @@ if missed, breaks the demo without an obvious error:
 |---------|-------|----------------|
 | `NEXT_PUBLIC_API_URL` | frontend build | **If missing, the frontend silently runs in browser-only practice (mock) mode.** Logins, intakes and requests then live in one browser's storage and never reach the backend. Set it at **build** time (it is baked into the Next.js bundle). |
 | `CORS_ORIGINS` | backend | JSON list that must include the deployed frontend origin, e.g. `'["https://tawkeel.example"]'`. The default only allows `localhost:3000`, so the browser blocks every call from the deployed site. |
+| `TRUSTED_PROXY_HOPS` | backend | `1` on Render, and on a VPS behind one nginx. If missed, every visitor counts as the proxy's IP and shares one login and guest limit. Check it after deploying ([how](configuration.md#client-ip-behind-a-proxy)). |
 | `LLM_PROVIDER=ollama`, `LLM_MODEL`, `LLM_API_BASE` | backend | The default provider is `mock`: the assistant and intake agent give canned answers. |
 | `EMBEDDING_MODEL`, `EMBEDDING_API_BASE` | backend | Needed for search; without it every question ends in "no reliable source". |
 | `RETRIEVAL_MIN_SCORE` | backend | Calibrated value (`.env.example` suggests `0.40`; use `scripts.measure_retrieval`). |
@@ -91,12 +108,85 @@ if missed, breaks the demo without an obvious error:
 settings to the backend, and has **no frontend or Ollama service**. Deployment
 needs those added, or set some other way.
 
+On a VPS, keep the backend's port on loopback (`127.0.0.1:8000:8000`, as in
+`docker-compose.yml`) and expose only the proxy: ports published by Docker bypass
+`ufw` and iptables `INPUT` rules ([details](configuration.md#client-ip-behind-a-proxy)).
+
 **Data, with no manual database edits.** Run these once on the deployed database, in order:
 
 1. `uv run alembic upgrade head`: creates the tables.
 2. `uv run python -m scripts.seed`: creates the demo accounts (password `Demo12345!`), including **verified** lawyers (`manal_anwer.lawyer@tawkeel.test`, `esraa_basic.lawyer@tawkeel.test`, …) and clients (`mariam.client@tawkeel.test`, …).
 3. `uv run python -m scripts.load_corpus`: loads the labour-law articles with their embeddings.
 4. Optional: `uv run python -m scripts.warm_answer_cache` pre-answers the suggested questions, so the demo doesn't wait 25–30 s on a CPU.
+
+### Guest data cleanup (SCRUM-541)
+
+Guest sessions end after 30 idle minutes or 24 hours (SCRUM-538), but their
+data is only deleted when the cleanup command runs, at least
+`GUEST_CLEANUP_GRACE_MINUTES` (default 5, minimum 5) after that by the
+database's clock, the same clock the API uses for guest sessions. **Schedule it every 15
+minutes**; without it, guest chats are never deleted.
+
+- In the backend image: `python -m scripts.cleanup_guests` (the image has no
+  `uv`; its virtualenv is on `PATH`).
+- From a checkout, in `backend/`: `uv run python -m scripts.cleanup_guests`.
+- `--dry-run` only reports what would be deleted. `--batch-size N` overrides
+  `GUEST_CLEANUP_BATCH_SIZE`.
+
+It needs the **same environment as the backend** (it loads the same settings,
+so `DATABASE_URL`, `JWT_SECRET_KEY` and the other required keys must be set).
+It logs one line of counts and the duration, and exits with code 1 on failure
+so the scheduler marks the run failed. Two runs at once are safe (each skips
+the sessions the other has locked), but a lock that stops runs piling up is
+still recommended. Each session is deleted in its own transaction; one lost to
+a deadlock is logged, counted as `failed=` and left for the next run, and the
+exit code stays 0.
+
+Each run also deletes redaction mappings older than the grace margin whose
+conversation no longer exists (`orphan_mappings=` in the log line): an answer
+still in progress can store one after its chat was deleted.
+
+**Render Cron Job.** Create a Cron Job service from the same image as the
+backend (same repository, `backend/Dockerfile`, repository root as the build
+context):
+
+| Field | Value |
+|-------|-------|
+| Schedule | `*/15 * * * *` (Render schedules are in UTC; every 15 minutes is the same in any timezone) |
+| Docker Command (under Advanced) | `python -m scripts.cleanup_guests` |
+| Environment | link the backend's environment group |
+
+Render cron jobs are paid (at least $1 a month per cron job; no free
+instance type). Render waits for a run to finish before starting the next
+one, so no lock is needed there.
+
+**Linux VPS (crontab).** Use `flock -n` so a run that is still going makes the
+next one skip instead of piling up. This uses the repository's `docker compose`
+setup. The container gets only the variables listed under the `app` service in
+`docker-compose.yml` (the four `GUEST_*` settings are there), with their values
+from `.env`; anything else in `.env` is not passed on:
+
+```cron
+*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
+```
+
+Without Docker, from a checkout, loading the backend's env file first (cron
+has a minimal `PATH`, so give `uv`'s full path):
+
+```cron
+*/15 * * * * flock -n /tmp/tawkeel-guest-cleanup.lock sh -c 'set -a; . /srv/tawkeel/.env; set +a; cd /srv/tawkeel/backend && exec /usr/local/bin/uv run python -m scripts.cleanup_guests' >> /var/log/tawkeel-guest-cleanup.log 2>&1
+```
+
+Replace `/srv/tawkeel` with the checkout path. Check the log for the
+`Guest cleanup done:` line, or run once by hand with `--dry-run`.
+
+> **⚠️ Render free plan and the January demo.** A **free Render Postgres
+> database is deleted 30 days after it is created** (it stops working at 30
+> days and its data is removed after a further 14-day grace period; no
+> backups). A **free Render web service sleeps after 15 minutes without
+> traffic**, and the first request after that waits for it to start again. For
+> the demo, create the database less than 30 days before it (or use a paid
+> plan) and open the site a few minutes before presenting.
 
 ## 3. Gaps and risks found
 

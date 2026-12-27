@@ -24,7 +24,7 @@
  * be demoed before the backend exists. The mock is NOT secure.
  */
 import { errorCode } from "@/lib/legal/api";
-import type { Role, SessionUser } from "./types";
+import type { RegisterRole, SessionUser } from "./types";
 
 export interface Session {
   user: SessionUser;
@@ -38,7 +38,7 @@ export interface RegisterInput {
   email: string;
   phone?: string;
   password: string;
-  role: Role;
+  role: RegisterRole;
   /** The versions of the texts the user was shown and accepted (GET /legal/…). */
   termsVersion: string;
   privacyVersion: string;
@@ -134,7 +134,7 @@ const real = {
         id: me.id,
         name: me.full_name ?? me.email,
         email: me.email,
-        role: me.role === "lawyer" ? "lawyer" : "client",
+        role: me.role === "lawyer" || me.role === "admin" ? me.role : "client",
       },
       token: token.access_token,
       expiresAt: Date.now() + token.expires_in * 1000,

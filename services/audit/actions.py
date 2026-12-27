@@ -55,11 +55,31 @@ class AuditAction(StrEnum):
     LAWYER_VERIFIED = "lawyer.verified"
     LAWYER_UNVERIFIED = "lawyer.unverified"
 
+    # Verification review (SCRUM-548): ids, kinds and reason codes only, never
+    # the image bytes or the rejection note
+    VERIFICATION_SUBMITTED = "verification.submitted"
+    VERIFICATION_APPROVED = "verification.approved"
+    VERIFICATION_REJECTED = "verification.rejected"
+    VERIFICATION_DOC_VIEWED = "verification.doc_viewed"
+    # The purge job deleted a lawyer's images (SCRUM-556): reason and counts
+    VERIFICATION_DOCUMENTS_PURGED = "verification.documents_purged"
+
     # A lawyer changed weekly slots or time off; counts only (SCRUM-378)
     AVAILABILITY_UPDATED = "availability.updated"
 
     # The user deleted their data; row counts only (SCRUM-560)
     USER_DATA_DELETED = "user.data_deleted"
+    # Account settings (SCRUM-565): changed field names only, never values
+    ACCOUNT_UPDATED = "account.updated"
+    ACCOUNT_PASSWORD_CHANGED = "account.password_changed"
+    # Emailed links (SCRUM-562): no values, never the token, link or password
+    ACCOUNT_EMAIL_VERIFIED = "account.email_verified"
+    ACCOUNT_PASSWORD_RESET = "account.password_reset"
+    # A used refresh token came back, so its session was revoked (SCRUM-567):
+    # family and token ids only, never the token
+    AUTH_REFRESH_TOKEN_REUSED = "auth.refresh_token_reused"
+    # The same within the grace period: refused, but the session goes on
+    AUTH_REFRESH_GRACE_USED = "auth.refresh_grace_used"
 
 
 # Actions that may be logged by the system actor (UUID zero)
@@ -67,6 +87,7 @@ SYSTEM_ACTIONS = frozenset(
     {
         AuditAction.REQUEST_EXPIRED,
         AuditAction.LLM_PII_REDACTED,
+        AuditAction.VERIFICATION_DOCUMENTS_PURGED,
     }
 )
 

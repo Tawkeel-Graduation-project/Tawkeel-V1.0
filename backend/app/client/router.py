@@ -35,7 +35,7 @@ from services.rag.chat import (
     ask_stream,
     stream_error_event,
 )
-from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.rag.embedder import build_embedder
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
     LawyerUnavailableError,
@@ -143,6 +143,7 @@ def list_client_lawyers(db: Session = Depends(get_db)) -> list[ClientLawyerRespo
             fee_max=profile.fee_max,
             years_experience=profile.years_experience,
             bio=profile.bio,
+            verified=profile.verified,
             availability=[WeeklySlotBody.of(s) for s in slots.get(profile.id, [])],
         )
         for profile, user in lawyers
@@ -330,13 +331,7 @@ def get_chat_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProv
 
 def get_chat_embedder(settings: Settings = Depends(get_settings)) -> QueryEmbedder:
     """Embedding model for the legal assistant chat (overridable in tests)."""
-    return OllamaEmbedder(
-        model=settings.embedding_model,
-        api_base=settings.embedding_api_base
-        or settings.llm_api_base
-        or DEFAULT_API_BASE,
-        timeout=settings.llm_timeout_seconds,
-    )
+    return build_embedder(settings)
 
 
 def _chat_conversation(
@@ -398,7 +393,7 @@ async def ask_legal_assistant_stream(
     try:  # SCRUM-484: before the question is saved
         check_budget(user_id=current_user.id, purpose=CHAT)
     except BudgetExceededError as exc:
-        return _ndjson(_single_event(stream_error_event(exc)))
+        return chat_stream_error(exc)
     events = ask_stream(
         db,
         user_id=current_user.id,
@@ -409,6 +404,13 @@ async def ask_legal_assistant_stream(
         rag=_rag_settings(settings),
         cache=cache,
     )
+    return chat_stream_response(events)
+
+
+def chat_stream_response(events) -> StreamingResponse:
+    """NDJSON response for ``ask_stream`` events; shared with the guest chat
+    (SCRUM-538). A failure after streaming started becomes one ``error``
+    event instead of a cut stream."""
 
     async def lines():
         try:
@@ -419,6 +421,11 @@ async def ask_legal_assistant_stream(
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
 
     return _ndjson(lines())
+
+
+def chat_stream_error(exc: Exception) -> StreamingResponse:
+    """A one-event stream for an error found before streaming (budget)."""
+    return _ndjson(_single_event(stream_error_event(exc)))
 
 
 async def _single_event(event: dict):
@@ -645,6 +652,7 @@ def match_client_intake_lawyers(
                 fee_max=profile.fee_max,
                 years_experience=profile.years_experience,
                 bio=profile.bio,
+                verified=profile.verified,
                 availability=[WeeklySlotBody.of(s) for s in match.candidate.slots],
                 rating=match.candidate.rating,
                 within_budget=match.within_budget,

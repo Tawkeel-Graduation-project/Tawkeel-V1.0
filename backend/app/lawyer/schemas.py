@@ -6,6 +6,7 @@ from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from services.lawyers.profile import (
+    BAR_CARD_MAX,
     BIO_MAX,
     CITY_MAX,
     FEE_MAX,
@@ -15,6 +16,8 @@ from services.lawyers.profile import (
     NICHE_KEYS,
     YEARS_MAX,
 )
+from services.lawyers.verification import documents_expire_at
+from services.lawyers.verification_states import RejectionReason, VerificationStatus
 from services.requests.service import DECLINE_REASON_MAX_LENGTH
 from services.requests.states import RequestStatus
 
@@ -111,9 +114,11 @@ class UpdateCaseNotesRequest(BaseModel):
 
 
 class LawyerProfileResponse(LawyerSummaryResponse):
-    """The lawyer's own profile: the card clients see, plus ``verified``."""
+    """The lawyer's own profile: the card clients see, plus ``verified`` and
+    the bar card number the admin checks (SCRUM-548)."""
 
     verified: bool
+    bar_card_number: str | None
 
     @classmethod
     def of(cls, profile: LawyerProfile, user: User, **extra: Any) -> Self:
@@ -127,6 +132,7 @@ class LawyerProfileResponse(LawyerSummaryResponse):
             years_experience=profile.years_experience,
             bio=profile.bio,
             verified=profile.verified,
+            bar_card_number=profile.bar_card_number,
             **extra,
         )
 
@@ -156,6 +162,9 @@ class UpdateLawyerProfileRequest(BaseModel):
     fee_max: int | None = Field(default=None, ge=0, le=FEE_MAX, strict=True)
     years_experience: int | None = Field(default=None, ge=0, le=YEARS_MAX, strict=True)
     bio: str | None = None
+    # full_name and bar_card_number can't change while the verification is
+    # pending or approved (409): the admin checked the ID against them.
+    bar_card_number: str | None = None
 
     @field_validator("full_name")
     @classmethod
@@ -192,3 +201,52 @@ class UpdateLawyerProfileRequest(BaseModel):
         if value is None:
             return None
         return _text(value, "bio", BIO_MAX, single_line=False) or None
+
+    @field_validator("bar_card_number")
+    @classmethod
+    def _bar_card_number(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _text(value, "bar_card_number", BAR_CARD_MAX, single_line=True) or None
+
+
+# --- verification (SCRUM-548) ------------------------------------------------
+
+
+class VerificationDocuments(BaseModel):
+    """Which images are on file. The images themselves never go back to the
+    lawyer; only admins can open them."""
+
+    bar_card: bool
+    id_front: bool
+    id_back: bool
+    selfie: bool
+
+
+class VerificationStateResponse(BaseModel):
+    """``GET /lawyer/verification``. ``rejection_reason_code`` and
+    ``rejection_note`` are set only while rejected."""
+
+    status: VerificationStatus
+    submitted_at: UTCDateTime | None
+    decided_at: UTCDateTime | None
+    rejection_reason_code: RejectionReason | None
+    rejection_note: str | None
+    documents: VerificationDocuments
+    # Rejected only: the images are deleted at this time unless the lawyer
+    # submits again; after it, every image must be uploaded again (SCRUM-556).
+    documents_expire_at: UTCDateTime | None
+
+    @classmethod
+    def of(
+        cls, profile: LawyerProfile, documents: dict[str, bool], retention_days: int
+    ) -> Self:
+        return cls(
+            status=profile.verification_status,
+            submitted_at=profile.submitted_at,
+            decided_at=profile.decided_at,
+            rejection_reason_code=profile.rejection_reason_code,
+            rejection_note=profile.rejection_note,
+            documents=VerificationDocuments(**documents),
+            documents_expire_at=documents_expire_at(profile, retention_days),
+        )

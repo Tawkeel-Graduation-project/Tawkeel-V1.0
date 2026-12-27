@@ -1,34 +1,98 @@
-"""Guest session start endpoint with CAPTCHA and abuse limits (SCRUM-491, 555)."""
+"""Guest access to the legal assistant (SCRUM-491, 555, 538).
+
+``POST /guest/session`` (Turnstile + rate limits) returns an opaque bearer
+token. With it a guest accepts the guest notice once per session and asks the
+legal assistant through the same code as clients (``services.rag.chat``,
+including redaction). Guests only ever see their own session's
+conversations; every user route rejects the guest token.
+"""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+import uuid
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, ConfigDict, Field
+from services.guest.sessions import accept_notice, create_session, notice_accepted
+from services.legal.registry import CURRENT, GUEST_NOTICE, StaleVersionError
+from services.llm.exceptions import BudgetExceededError
+from services.llm.provider import BaseLLMProvider
+from services.llm.usage import CHAT, bind_usage, check_budget
+from services.rag.answer_cache import AnswerCache
+from services.rag.chat import QA_CONVERSATION, ask, ask_stream
+from services.rag.retrieval import QueryEmbedder
 from services.security.captcha import (
     CaptchaVerificationError,
     CaptchaVerifier,
     TurnstileVerifier,
 )
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from app.auth.guest_abuse import (
-    GuestAbuseLimiter,
-    get_guest_abuse_limiter,
-    issue_guest_token,
+from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
+from app.client.router import (
+    _rag_settings,
+    chat_stream_error,
+    chat_stream_response,
+    get_answer_cache,
+    get_chat_embedder,
+    get_chat_provider,
 )
+from app.client.schemas import ChatRequest, ChatResponse
 from app.core.config import Settings, get_settings
+from app.core.timestamps import UTCDateTime
+from app.db.models import Conversation, GuestSession
+from app.db.session import get_db
+from app.guest.dependencies import get_guest_session
+from app.guest.quota import enforce_guest_question_quota
 
 router = APIRouter()
 
 
 class GuestSessionStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     device_id: str = Field(min_length=8, max_length=128)
     captcha_token: str | None = Field(default=None, max_length=4096)
 
 
+class GuestNotice(BaseModel):
+    """The guest notice this session must accept (text: GET /legal/guest_notice)."""
+
+    version: str
+    accepted: bool
+
+
 class GuestSessionStartResponse(BaseModel):
     guest_token: str
-    expires_in: int
     token_type: str = "bearer"
+    # Absolute lifetime in seconds; the session also ends after
+    # idle_timeout_seconds without a request.
+    expires_in: int
+    idle_timeout_seconds: int
+    notice: GuestNotice
+
+
+class GuestSessionResponse(BaseModel):
+    expires_at: UTCDateTime
+    last_active_at: UTCDateTime
+    idle_timeout_seconds: int
+    notice: GuestNotice
+
+
+class AcceptGuestNoticeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = Field(min_length=1, max_length=64)
+
+
+class GuestConversationResponse(BaseModel):
+    id: uuid.UUID
+    type: str
+    created_at: UTCDateTime
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 def get_captcha_verifier(
@@ -52,6 +116,22 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _notice(session: GuestSession) -> GuestNotice:
+    return GuestNotice(version=CURRENT[GUEST_NOTICE], accepted=notice_accepted(session))
+
+
+def _session_response(
+    session: GuestSession, settings: Settings
+) -> GuestSessionResponse:
+    expires_at: datetime = session.expires_at
+    return GuestSessionResponse(
+        expires_at=expires_at,
+        last_active_at=session.last_active_at,
+        idle_timeout_seconds=settings.guest_session_idle_minutes * 60,
+        notice=_notice(session),
+    )
+
+
 @router.post(
     "/session",
     response_model=GuestSessionStartResponse,
@@ -60,6 +140,9 @@ def _client_ip(request: Request) -> str:
 def start_guest_session(
     payload: GuestSessionStartRequest,
     request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
     limiter: GuestAbuseLimiter = Depends(get_guest_abuse_limiter),
     verifier: CaptchaVerifier | None = Depends(get_captcha_verifier),
 ) -> GuestSessionStartResponse:
@@ -92,5 +175,160 @@ def start_guest_session(
                 },
             ) from exc
 
-    token, ttl = issue_guest_token(device_id=payload.device_id, ip=ip)
-    return GuestSessionStartResponse(guest_token=token, expires_in=ttl)
+    ttl = settings.guest_session_ttl_seconds
+    session, token = create_session(
+        db, device_id=payload.device_id, ttl=timedelta(seconds=ttl)
+    )
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    return GuestSessionStartResponse(
+        guest_token=token,
+        expires_in=ttl,
+        idle_timeout_seconds=settings.guest_session_idle_minutes * 60,
+        notice=_notice(session),
+    )
+
+
+@router.get("/session", response_model=GuestSessionResponse)
+def get_guest_session_status(
+    session: GuestSession = Depends(get_guest_session),
+    settings: Settings = Depends(get_settings),
+) -> GuestSessionResponse:
+    """The caller's session: when it ends, and whether the notice is accepted."""
+    return _session_response(session, settings)
+
+
+@router.post("/notice", response_model=GuestSessionResponse)
+def accept_guest_notice(
+    payload: AcceptGuestNoticeRequest,
+    db: Session = Depends(get_db),
+    session: GuestSession = Depends(get_guest_session),
+    settings: Settings = Depends(get_settings),
+) -> GuestSessionResponse:
+    """Accept the guest notice the guest was shown (GET /legal/guest_notice).
+    409 ``stale_version`` with the current version if it is not current."""
+    try:
+        accept_notice(db, session, payload.version)
+    except StaleVersionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "stale_version", "versions": exc.versions},
+        ) from exc
+    return _session_response(session, settings)
+
+
+def _own_conversation(
+    db: Session, session: GuestSession, conversation_id: uuid.UUID
+) -> Conversation:
+    """This session's conversation, else 404 (another session's conversation
+    looks exactly like one that does not exist)."""
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.guest_session_id == session.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found"
+        )
+    return conversation
+
+
+def _chat_conversation(
+    db: Session, session: GuestSession, payload: ChatRequest
+) -> Conversation | None:
+    if payload.conversation_id is None:
+        return None
+    conversation = _own_conversation(db, session, payload.conversation_id)
+    if conversation.type != QA_CONVERSATION:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Only a legal Q&A conversation can be continued here",
+        )
+    return conversation
+
+
+@router.post("/chat", response_model=ChatResponse)
+async def ask_legal_assistant_as_guest(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    session: GuestSession = Depends(enforce_guest_question_quota),
+    settings: Settings = Depends(get_settings),
+    provider: BaseLLMProvider = Depends(get_chat_provider),
+    embedder: QueryEmbedder = Depends(get_chat_embedder),
+    cache: AnswerCache | None = Depends(get_answer_cache),
+) -> ChatResponse:
+    """Same as ``POST /client/chat``, for a guest who accepted the notice."""
+    conversation = _chat_conversation(db, session, payload)
+    usage_id = str(session.id)
+    check_budget(guest_session_id=usage_id, purpose=CHAT)
+    conversation_id, reply = await ask(
+        db,
+        guest_session_id=session.id,
+        conversation=conversation,
+        question=payload.question.strip(),
+        embedder=embedder,
+        provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+        rag=_rag_settings(settings),
+        cache=cache,
+    )
+    return ChatResponse(conversation_id=conversation_id, reply=reply)
+
+
+@router.post("/chat/stream")
+async def ask_legal_assistant_stream_as_guest(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    session: GuestSession = Depends(enforce_guest_question_quota),
+    settings: Settings = Depends(get_settings),
+    provider: BaseLLMProvider = Depends(get_chat_provider),
+    embedder: QueryEmbedder = Depends(get_chat_embedder),
+    cache: AnswerCache | None = Depends(get_answer_cache),
+):
+    """Same as ``POST /client/chat/stream``, for a guest who accepted the notice."""
+    conversation = _chat_conversation(db, session, payload)
+    usage_id = str(session.id)
+    try:
+        check_budget(guest_session_id=usage_id, purpose=CHAT)
+    except BudgetExceededError as exc:
+        return chat_stream_error(exc)
+    events = ask_stream(
+        db,
+        guest_session_id=session.id,
+        conversation=conversation,
+        question=payload.question.strip(),
+        embedder=embedder,
+        provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+        rag=_rag_settings(settings),
+        cache=cache,
+    )
+    return chat_stream_response(events)
+
+
+@router.get("/conversations", response_model=list[GuestConversationResponse])
+def list_guest_conversations(
+    db: Session = Depends(get_db),
+    session: GuestSession = Depends(get_guest_session),
+) -> list[GuestConversationResponse]:
+    """This session's conversations, newest first."""
+    records = db.scalars(
+        select(Conversation)
+        .where(Conversation.guest_session_id == session.id)
+        .order_by(Conversation.created_at.desc())
+    ).all()
+    return [GuestConversationResponse.model_validate(c) for c in records]
+
+
+@router.get(
+    "/conversations/{conversation_id}", response_model=GuestConversationResponse
+)
+def get_guest_conversation(
+    conversation_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    session: GuestSession = Depends(get_guest_session),
+) -> GuestConversationResponse:
+    """One of this session's conversations; 404 for any other."""
+    return GuestConversationResponse.model_validate(
+        _own_conversation(db, session, conversation_id)
+    )

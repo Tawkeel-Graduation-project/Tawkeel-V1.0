@@ -265,3 +265,63 @@ describe("showsErrorBar", () => {
     expect(showsErrorBar(OFFLINE_AR, { ...failed, status: "complete" })).toBe(true);
   });
 });
+
+describe("guest chat (SCRUM-539)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function guestAsk(res: Response) {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "http://api.test");
+    vi.resetModules();
+    const api = await import("./api");
+    const fetchMock = vi.fn().mockResolvedValue(res);
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await api.askLegalAssistantStream("سؤال", null, "gst_abc", {}, undefined, "guest").catch((e) => e);
+    return { api, fetchMock, result };
+  }
+
+  it("asks /guest/chat/stream with the guest token, never /client", async () => {
+    const reply = {
+      kind: "answered",
+      claims: [{ text: "جواب.", source_ids: ["1"], supported: true }],
+      citations: [],
+      has_unsupported_claims: false,
+      clarification_question: null,
+      notice: null,
+    };
+    const body = [
+      JSON.stringify({ type: "started", conversation_id: "c1" }),
+      JSON.stringify({ type: "reply", reply }),
+    ].join("\n");
+    const { fetchMock, result } = await guestAsk(new Response(`${body}\n`, { status: 200 }));
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://api.test/guest/chat/stream");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer gst_abc");
+    expect(result).toMatchObject({ conversationId: "c1" });
+  });
+
+  it("guest 401 guest_session_invalid: its own error kind", async () => {
+    const { api, result } = await guestAsk(
+      json(401, { detail: { code: "guest_session_invalid", message_ar: "انتهت جلسة الزائر." } }),
+    );
+    expect(result).toBeInstanceOf(api.ChatApiError);
+    expect(result.message).toBe("guest_session_invalid");
+  });
+
+  it("403 notice_required: its own error kind, so the notice is shown again", async () => {
+    const { api, result } = await guestAsk(
+      json(403, { detail: { code: "notice_required", message_ar: "يرجى الموافقة.", version: "v1" } }),
+    );
+    expect(result).toBeInstanceOf(api.ChatApiError);
+    expect(result.message).toBe("notice_required");
+    const fields = api.failedFields(result);
+    expect(fields.errorMessage).toBe(api.GUEST_NOTICE_REQUIRED_AR);
+  });
+
+  it("a guest 429 still shows the backend's Arabic message", async () => {
+    const { result } = await guestAsk(
+      json(429, { detail: { code: "rate_limited", message_ar: "طلبات كثيرة.", retryable: true } }),
+    );
+    expect(result).toMatchObject({ message: "service", messageAr: "طلبات كثيرة.", code: "rate_limited" });
+  });
+});

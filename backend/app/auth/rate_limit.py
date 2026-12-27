@@ -13,6 +13,15 @@ from typing import Callable, Protocol
 from app.core.config import get_settings
 
 
+def retry_after_seconds(deadline: float, now: float, window_seconds: int) -> int:
+    """Whole seconds until ``deadline``, from 1 to the window.
+
+    ``(start + window) - start`` can come out a hair above the window in floating
+    point, which rounding up would turn into one second too many.
+    """
+    return max(1, min(window_seconds, math.ceil(deadline - now)))
+
+
 class RateLimiter(Protocol):
     """Operations needed by the login endpoint."""
 
@@ -172,7 +181,7 @@ class InMemoryRateLimiter:
             deadline, key = self._blocked_expirations[0]
             state = self._entries.get(key)
             if state is not None and state.blocked_until == deadline:
-                return max(1, math.ceil(deadline - now))
+                return retry_after_seconds(deadline, now, self.window_seconds)
             heapq.heappop(self._blocked_expirations)
         return 1
 
@@ -211,8 +220,8 @@ class InMemoryRateLimiter:
             if len(timestamps) < threshold:
                 return None
 
-            seconds = math.ceil(min(timestamps) + self.window_seconds - now)
-            return max(1, seconds)
+            deadline = min(timestamps) + self.window_seconds
+            return retry_after_seconds(deadline, now, self.window_seconds)
 
     def _retry_after_locked(self, key: str, now: float) -> int | None:
         state = self._entries.get(key)
@@ -226,7 +235,8 @@ class InMemoryRateLimiter:
         if len(state.failures) + len(state.reservations) < self._threshold(key):
             return None
         oldest = min((*state.failures, *state.reservations.values()))
-        return max(1, math.ceil(oldest + self.window_seconds - now))
+        deadline = oldest + self.window_seconds
+        return retry_after_seconds(deadline, now, self.window_seconds)
 
     def _state_for_update(self, key: str, now: float) -> _FailureState | None:
         state = self._entries.get(key)

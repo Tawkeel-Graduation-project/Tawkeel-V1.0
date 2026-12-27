@@ -9,10 +9,10 @@ import { LegalTextDetails, useLegalText, type LegalTextState } from "@/component
 import { cn } from "@/lib/cn";
 import { AuthError, register } from "@/lib/auth/api";
 import { useAuth } from "@/lib/auth/auth-context";
-import type { Role } from "@/lib/auth/types";
+import type { RegisterRole } from "@/lib/auth/types";
 import { isEgyptianMobile, isEmail, normalizeDigits, PASSWORD_MIN, passwordError } from "@/lib/auth/validation";
 
-const roleChoices: { role: Role; title: string; text: string; icon: React.ElementType }[] = [
+const roleChoices: { role: RegisterRole; title: string; text: string; icon: React.ElementType }[] = [
   { role: "client", title: "عميل", text: "أبحث عن إجابة قانونية أو محامٍ مناسب.", icon: UserRound },
   { role: "lawyer", title: "محامٍ", text: "أستقبل الطلبات وأُدير القضايا.", icon: Briefcase },
 ];
@@ -22,7 +22,7 @@ type Errors = Partial<Record<Field, string>>;
 
 export default function RegisterPage() {
   const { startSession } = useAuth();
-  const [role, setRole] = useState<Role | null>(null);
+  const [role, setRole] = useState<RegisterRole | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");

@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  BarChart3,
   Briefcase,
   CalendarDays,
   FileText,
@@ -10,9 +11,10 @@ import {
   Scale,
   Search,
   Send,
+  ShieldCheck,
   UserRound,
 } from "lucide-react";
-import type { Role } from "./auth/types";
+import { roleHome, type Role } from "./auth/types";
 
 export interface NavItem {
   label: string;
@@ -59,7 +61,7 @@ export const navigation: Record<Role, NavSection[]> = {
     },
     {
       title: "الحساب",
-      items: [{ label: "الملف الشخصي", href: "/client/profile", icon: UserRound }],
+      items: [{ label: "إعدادات الحساب", href: "/client/profile", icon: UserRound }],
     },
   ],
   lawyer: [
@@ -94,7 +96,28 @@ export const navigation: Record<Role, NavSection[]> = {
     },
     {
       title: "الحساب",
-      items: [{ label: "الملف المهني", href: "/lawyer/profile", icon: Scale }],
+      items: [
+        { label: "الملف المهني", href: "/lawyer/profile", icon: Scale },
+        { label: "التحقق من الهوية", href: "/lawyer/verification", icon: ShieldCheck },
+      ],
+    },
+  ],
+  admin: [
+    {
+      items: [
+        {
+          label: "مراجعة التحقق",
+          href: "/admin/verification",
+          icon: ShieldCheck,
+          description: "مستندات المحامين المنتظرة للتحقق: اعتماد أو رفض مع ذكر السبب",
+        },
+        {
+          label: "التقييم",
+          href: "/admin/eval",
+          icon: BarChart3,
+          description: "نتائج تشغيلات التقييم ومقاييسها",
+        },
+      ],
     },
   ],
 };
@@ -105,7 +128,7 @@ export function flatNav(role: Role): NavItem[] {
 
 /** Active if exact match, or a nested route (but the role home only matches exactly). */
 export function isActive(pathname: string, href: string, role: Role) {
-  const home = role === "client" ? "/client" : "/lawyer";
+  const home = roleHome[role];
   if (href === home) return pathname === home;
   return pathname === href || pathname.startsWith(href + "/");
 }

@@ -1,0 +1,13 @@
+questions: 20  records: 448
+
+strategy  search        chunks   hit@1   hit@3   hit@5     MRR
+--------------------------------------------------------------
+article   raw              448    0.65    0.85    0.90   0.748
+article   normalized       448    0.75    0.90    0.90   0.819
+item      raw              840    0.65    0.75    0.80   0.716
+item      normalized       840    0.75    0.75    0.85   0.778
+
+article/raw misses in top 5: Q02, Q10
+article/normalized misses in top 5: Q02, Q10
+item/raw misses in top 5: Q01, Q02, Q05, Q10
+item/normalized misses in top 5: Q02, Q05, Q10

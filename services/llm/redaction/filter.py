@@ -324,8 +324,18 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
                 pieces.append(_INVISIBLE_OPT)
         body = "".join(pieces)
         if "/" in norm:
-            start = r"(?<![\d/])"
-            end = r"(?![\d/])"
+            parts = [p.strip() for p in norm.split("/")]
+            could_be_month_year = (
+                len(parts) == 2
+                and parts[0].isdigit()
+                and parts[1].isdigit()
+                and (
+                    (1900 <= int(parts[0]) <= 2099 and 1 <= int(parts[1]) <= 12)
+                    or (1900 <= int(parts[1]) <= 2099 and 1 <= int(parts[0]) <= 12)
+                )
+            )
+            start = r"(?<![\d/])" if could_be_month_year else r"(?<!\d)"
+            end = r"(?![\d/])" if could_be_month_year else r"(?!\d)"
         else:
             start = r"(?<!\d)" if norm[0].isdigit() else r"(?<![^\W_])"
             end = r"(?!\d)" if norm[-1].isdigit() else r"(?![^\W_])"
@@ -465,11 +475,19 @@ class PlaceholderFilter:
 
 
 def _non_overlapping(hits: list[_Hit]) -> list[_Hit]:
-    """Where hits overlap the longest wins; in text order."""
+    """Where hits overlap the longest wins; in text order (O(k log k))."""
+    import bisect
+
+    starts: list[int] = []
+    ends: list[int] = []
     chosen: list[_Hit] = []
     for hit in sorted(hits, key=lambda h: (-(h.end - h.start), h.start)):
-        if all(hit.end <= c.start or hit.start >= c.end for c in chosen):
-            chosen.append(hit)
+        idx = bisect.bisect_left(starts, hit.end)
+        if idx > 0 and ends[idx - 1] > hit.start:
+            continue
+        starts.insert(idx, hit.start)
+        ends.insert(idx, hit.end)
+        chosen.append(hit)
     return sorted(chosen, key=lambda h: h.start)
 
 
@@ -479,13 +497,27 @@ def _redact(
     patterns: list[tuple[StoredPlaceholder, re.Pattern[str]]],
     by_key: dict[tuple[EntityType, str], str],
 ) -> str:
+    from services.llm.redaction.detector_rules import is_stored_case_number_allowed
+    from services.llm.redaction.normalize import to_ascii_digits
+
     hits = list(spans)
+    norm_text: str | None = None
     for row, pattern in patterns:
-        hits += [
-            _Hit(m.start(), m.end(), row.entity_type, row.placeholder, m.group())
-            for m in pattern.finditer(text)
-            if m.end() > m.start()
-        ]
+        is_case = row.entity_type is EntityType.CASE_NUMBER
+        is_slash = is_case and "/" in row.value
+        for m in pattern.finditer(text):
+            if m.end() <= m.start():
+                continue
+            if is_case:
+                if norm_text is None:
+                    norm_text = to_ascii_digits(text)
+                if not is_stored_case_number_allowed(
+                    text, m.start(), m.end(), is_slash=is_slash, norm=norm_text
+                ):
+                    continue
+            hits.append(
+                _Hit(m.start(), m.end(), row.entity_type, row.placeholder, m.group())
+            )
     chosen = _non_overlapping(hits)
 
     out: list[str] = []

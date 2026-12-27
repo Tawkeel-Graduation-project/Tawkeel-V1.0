@@ -175,24 +175,30 @@ The app and every cron job stay off until someone has checked the data. **`expir
 
 1. **Read the counts** the restore printed. `rows` and `images` are what the backup had. `users_deleted`, `images_deleted`: deletions applied again. `users_not_in_backup`: they registered after the backup, nothing to do.
 2. **Newer code than the backup?** Only now, move to it and run `uv run alembic upgrade head` from `backend/`.
-3. **Start the app** and check it. `/health/ready` must answer 200. That only proves the database answers, not that the data is there, so do step 4 too:
+3. **Delete the old guest sessions again,** before the app starts. The deletion list does not name guests, so the guest chats that the cleanup deleted after the backup are back until this runs:
+
+```bash
+docker compose -p tawkeel-restored run --rm --no-deps app python -m scripts.cleanup_guests
+```
+
+4. **Start the app** and check it. `/health/ready` must answer 200. That only proves the database answers, not that the data is there, so do step 5 too:
 
 ```bash
 docker compose -p tawkeel-restored up -d --wait && curl -i http://localhost:8000/health/ready
 ```
 
-4. **Look at the data:** sign in as an admin, open a few lawyers, a case and an image in the review queue. If an image doesn't open, `VERIFICATION_ENCRYPTION_KEY` is wrong.
-5. **`pending_without_images` above 0:** lawyers who were decided after the backup. They are `pending` again, but their images were deleted and stay deleted. In the review queue, approve them if you know they had been approved; otherwise reject with "unreadable document", so they can upload again.
-6. **Requests that would expire.** This changes nothing and prints how many:
+5. **Look at the data:** sign in as an admin, open a few lawyers, a case and an image in the review queue. If an image doesn't open, `VERIFICATION_ENCRYPTION_KEY` is wrong.
+6. **`pending_without_images` above 0:** lawyers who were decided after the backup. They are `pending` again, but their images were deleted and stay deleted. In the review queue, approve them if you know they had been approved; otherwise reject with "unreadable document", so they can upload again.
+7. **Requests that would expire.** This changes nothing and prints how many:
 
 ```bash
 docker compose -p tawkeel-restored run --rm --no-deps app python -m scripts.expire_requests --dry-run
 ```
 
    Many? The lawyers had no chance to answer during the outage. Set `REQUEST_EXPIRE_AFTER_HOURS` higher for a few days (at most 720), and run the dry run again.
-7. **Turn the cron jobs on again, one at a time, in this order:** the deletion list, a backup (run it once by hand), the image purge (`--dry-run` first), and **`expire_requests` last**. The lines need `-p tawkeel-restored` too.
-8. **Tell people.** What was written after the backup is gone: sign-ups, requests, messages, and credits used or granted. Anyone who changed their password since must use the old one, then change it again.
-9. Keep the old volumes until everyone agrees the restore is good. Then delete them, because they hold personal data.
+8. **Turn the cron jobs on again, one at a time, in this order:** the deletion list, a backup (run it once by hand), the guest cleanup, the image purge (`--dry-run` first), and **`expire_requests` last**. The lines need `-p tawkeel-restored` too.
+9. **Tell people.** What was written after the backup is gone: sign-ups, requests, messages, and credits used or granted. Anyone who changed their password since must use the old one, then change it again.
+10. Keep the old volumes until everyone agrees the restore is good. Then delete them, because they hold personal data.
 
 ## Deletions
 

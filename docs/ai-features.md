@@ -34,7 +34,7 @@ flowchart TD
 - **Retrieval:** vector search only, one chunk per article.
 - **Citations:** the code, not the model, checks that each sentence cites an article that was found. A sentence that fails is marked «غير موثّقة».
 - **Refusal:** it happens in two places. The code refuses below the score threshold, and the model may also answer "no source" or ask one clarifying question.
-- **Answer cache:** caches answers only for our fixed starter questions (`SUGGESTED_QUESTIONS`), never arbitrary user-typed questions, embeddings, or answers (SCRUM-691). Entries store a SHA-256 hash of the normalized starter question (never raw question text) and are reused for non-personal questions with the same articles, model, and prompt rules when the hash matches or the embedding is at least 0.95 similar.
+- **Answer cache:** caches answers only for our fixed starter questions (`SUGGESTED_QUESTIONS`), never arbitrary user-typed questions, embeddings, or answers (SCRUM-691). Entries store a SHA-256 hash of the normalized starter question (never raw question text) and are reused for non-personal questions with the same articles, model, and prompt rules when the hash matches or the embedding is at least 0.95 similar. Startup purges legacy, damaged, or unrecognized files only at the active `RAG_ANSWER_CACHE_PATH`; if a server previously used a different path, delete old cache files manually.
 
 ### Code and settings
 

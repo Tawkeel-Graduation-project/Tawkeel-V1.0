@@ -46,6 +46,7 @@ from pydantic import ValidationError
 
 from services.llm.redaction.detector import Detector
 from services.llm.redaction.detector_rules import RuleBasedDetector
+from services.llm.redaction.labels import EntityType
 from services.rag.embedder import normalize_for_embedding
 from services.rag.schemas import AnswerStatus, GroundedAnswer
 
@@ -66,12 +67,15 @@ DEFAULT_MAX_ENTRIES = 500
 _PUNCTUATION_RE = re.compile(r"[^\w\s]")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _ARABIC_MARKS_RE = re.compile(r"[\u064b-\u065f\u0670\u0640]")
-# Arabic idiom "عن طريق" ("by way of / via") trips the street-name "طريق" rule
-# and can swallow a real street address later in the same sentence; neutralize
-# only the idiom before calling the detector.
+_ANSWER_PII_TYPES: frozenset[EntityType] = frozenset(
+    {EntityType.PHONE, EntityType.NATIONAL_ID, EntityType.EMAIL}
+)
+# Arabic idiom "عن طريق" ("by way of / via", including attached proclitics
+# such as "وعن طريق") trips the street-name "طريق" rule and can swallow a real
+# street address later in the same sentence; neutralize only the idiom first.
 _AN_TAREEQ_RE = re.compile(
     r"(?<!\w)"
-    r"ع[\u064b-\u065f\u0670\u0640]*ن\s+"
+    r"[وفبل]?ع[\u064b-\u065f\u0670\u0640]*ن\s+"
     r"ط[\u064b-\u065f\u0670\u0640]*ر[\u064b-\u065f\u0670\u0640]*"
     r"ي[\u064b-\u065f\u0670\u0640]*ق(?=\s|$)"
 )
@@ -81,10 +85,12 @@ _AN_TAREEQ_RE = re.compile(
 _NAME_TOKEN = r"(?:[^\s،؛؟.!?:/\-–—]{2,}|[^\s،؛؟.!?:/\-–—]\.\s*[^\s،؛؟.!?:/\-–—]{2,})"
 _AR_NON_NAME_FIRST = (
     r"موظف|موظفه|عامل|عامله|شغال|شغاله|ساكن|ساكنه|مقيم|مقيمه|"
-    r"عايز|عايزه|محتاج|محتاجه|عندي|معايا|كنت|بقالي|اتفصلت|اتطردت|"
+    r"عايز|عايزه|عاوز|عاوزه|محتاج|محتاجه|عندي|معايا|كنت|بقالي|اتفصلت|اتطردت|"
     r"اتظلمت|اشتغلت|بشتغل|في|من|علي|مش|لا|لسه|مضيت|وقعت|قدمت|"
-    r"رفعت|اخدت|خدت|ماخدتش|مخدتش|طالب|طالبه|متزوج|متزوجه|حامل|"
-    r"مريض|مريضه|محامي|محاميه|صاحب|مدير|مواطن|مواطنه|سائق|مهندس"
+    r"رفعت|اخدت|خدت|ماخدتش|مخدتش|طالب|طالبه|متزوج|متزوجه|متجوز|متجوزه|حامل|"
+    r"مريض|مريضه|محامي|محاميه|صاحب|مدير|مواطن|مواطنه|سائق|مهندس|"
+    r"ليا|لي|ينفع|ممكن|هل|عشان|لو|لما|معنديش|ماليش|مليش|بسال|سؤال|سوال|"
+    r"استفسار|مطلقه"
 )
 _AR_NON_NAME_SECOND = (
     r"في|من|علي|عن|مع|ما|مش|لا|هل|ايه|ليه|ازاي|فين|قد|كان|كانت|"
@@ -171,23 +177,45 @@ def contains_personal_data(text: str, detector: Detector | None = None) -> bool:
     return bool(_SELF_INTRO_RE.search(folded))
 
 
+def _has_structured_pii(text: str, detector: Detector) -> bool:
+    """True when ``text`` contains a phone number, national ID, or email.
+
+    Starter answers come only from our fixed allow-listed questions and law
+    citations, so limiting the answer scan to structured identifiers avoids
+    blocking ordinary legal wording such as "العمل الموكل إليه",
+    "بأي طريق من طرق الإثبات", or "وعن طريق البريد المسجل".
+    """
+    if not text:
+        return False
+    if any(span.entity_type in _ANSWER_PII_TYPES for span in detector.detect(text)):
+        return True
+    cleaned = _strip_obfuscation(text)
+    if cleaned != text and any(
+        span.entity_type in _ANSWER_PII_TYPES for span in detector.detect(cleaned)
+    ):
+        return True
+    return bool(_CACHE_EMAIL_RE.search(cleaned))
+
+
 def _answer_contains_personal_data(answer: GroundedAnswer, detector: Detector) -> bool:
-    """Check model-generated claims/clarification (not corpus citations)."""
+    """Check model-generated claims/clarification for structured PII only."""
     for claim in answer.claims:
-        if contains_personal_data(claim.text, detector):
+        if _has_structured_pii(claim.text, detector):
             return True
-    if answer.clarification_question and contains_personal_data(
+    if answer.clarification_question and _has_structured_pii(
         answer.clarification_question, detector
     ):
         return True
     return False
 
 
-def _remove_file_quietly(path: Path, label: str) -> None:
+def _remove_file_quietly(path: Path, label: str) -> bool:
     try:
         path.unlink(missing_ok=True)
+        return True
     except OSError as exc:
         logger.warning("%s not removed: %s", label, type(exc).__name__)
+        return False
 
 
 def _legacy_tmp_path(target: Path) -> Path:
@@ -237,20 +265,23 @@ def purge_legacy_answer_cache(path: str | Path | None) -> bool:
 
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        # A damaged/truncated cache file (including mid-UTF-8 Arabic bytes) may
-        # hold v1 raw questions; delete it cleanly without blocking startup.
-        _remove_file_quietly(target, "Damaged answer cache")
-        logger.info(
-            "Answer cache cleared: unreadable cache file removed (%s)",
-            type(exc).__name__,
-        )
-        return True
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        # A damaged/truncated cache file (including mid-UTF-8 Arabic bytes or
+        # deeply nested JSON) may hold v1 raw questions; delete it cleanly
+        # without blocking startup.
+        removed = _remove_file_quietly(target, "Damaged answer cache")
+        if removed:
+            logger.info(
+                "Answer cache cleared: unreadable cache file removed (%s)",
+                type(exc).__name__,
+            )
+        return removed or purged
 
     if not isinstance(data, dict) or _is_legacy_payload(data):
-        _remove_file_quietly(target, "Legacy answer cache")
-        logger.info("Answer cache cleared: legacy cache format ignored and removed")
-        return True
+        removed = _remove_file_quietly(target, "Legacy answer cache")
+        if removed:
+            logger.info("Answer cache cleared: legacy cache format ignored and removed")
+        return removed or purged
     return purged
 
 
@@ -328,20 +359,23 @@ class AnswerCache:
         dirty = False
         try:
             data = json.loads(raw_bytes.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             logger.warning("Answer cache not loaded: %s", type(exc).__name__)
             _remove_file_quietly(self.path, "Damaged answer cache")
             return
 
         if not isinstance(data, dict) or _is_legacy_payload(data):
-            _remove_file_quietly(self.path, "Legacy answer cache")
-            logger.info("Answer cache cleared: legacy cache format ignored and removed")
+            if _remove_file_quietly(self.path, "Legacy answer cache"):
+                logger.info(
+                    "Answer cache cleared: legacy cache format ignored and removed"
+                )
             return
 
         version = data.get("version")
         if not (_is_exact_int(version) and version == CACHE_SCHEMA_VERSION):
-            # Do not delete newer/unknown schema versions.
+            # Do not delete or overwrite newer/unknown schema versions.
             logger.warning("Answer cache ignored: unsupported cache version")
+            self.path = None
             return
 
         entries = data.get("entries", [])

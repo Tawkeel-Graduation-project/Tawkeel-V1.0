@@ -1082,6 +1082,129 @@ class TestAnswerCachePiiProtection:
             "CANARY_SECRET_PATH_DETAIL" not in r.getMessage() for r in caplog.records
         )
 
+    def test_pr597_failed_unlink_does_not_report_removal(
+        self, tmp_path, monkeypatch, caplog
+    ) -> None:
+        """PR #597 Thread #7: failed unlink must return False and never log removed."""
+        import logging
+        from pathlib import Path
+
+        legacy_path = tmp_path / "v1.json"
+        legacy_path.write_text('{"entries": [{"key": "سارة منصور"}]}', encoding="utf-8")
+        damaged_path = tmp_path / "damaged.json"
+        damaged_path.write_text("{broken", encoding="utf-8")
+
+        def fail_unlink(self_path: Path, missing_ok: bool = False) -> None:  # noqa: ARG001
+            raise PermissionError("read-only folder")
+
+        monkeypatch.setattr(Path, "unlink", fail_unlink)
+        with caplog.at_level(logging.INFO, logger="services.rag.answer_cache"):
+            assert purge_legacy_answer_cache(legacy_path) is False
+            assert purge_legacy_answer_cache(damaged_path) is False
+            assert len(AnswerCache(legacy_path)) == 0
+
+        assert legacy_path.exists()
+        assert damaged_path.exists()
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("not removed" in m for m in messages)
+        assert all("ignored and removed" not in m for m in messages)
+        assert all("unreadable cache file removed" not in m for m in messages)
+
+    def test_pr597_deeply_nested_json_does_not_crash_startup(self, tmp_path) -> None:
+        """PR #597 Thread #8: RecursionError from corrupt nested JSON is handled."""
+        bad_purge = tmp_path / "nested_purge.json"
+        bad_purge.write_text("[" * 200_000, encoding="utf-8")
+        assert purge_legacy_answer_cache(bad_purge) is True
+        assert not bad_purge.exists()
+
+        bad_load = tmp_path / "nested_load.json"
+        bad_load.write_text("[" * 200_000, encoding="utf-8")
+        cache = AnswerCache(bad_load)
+        assert len(cache) == 0
+        assert not bad_load.exists()
+
+    @pytest.mark.parametrize(
+        "claim_text",
+        [
+            "ولا يجوز فصله من العمل الموكل إليه.",
+            "يثبت العامل حقه بأي طريق من طرق الإثبات.",
+            "وعن طريق البريد المسجل",
+        ],
+    )
+    def test_pr597_ordinary_legal_wording_in_starter_answers_is_cached(
+        self, tmp_path, claim_text: str
+    ) -> None:
+        """PR #597 Thread #9: starter answers limit PII scanning to phone/ID/email."""
+        path = tmp_path / "rag_answers.json"
+        cache = AnswerCache(path)
+        ans = good_answer(claim_text)
+        assert cache.store(SUGGESTED_QUESTIONS[0], VEC, ["a"], "qwen", ans)
+        assert len(cache) == 1
+        assert len(AnswerCache(path)) == 1
+        assert not contains_personal_data("هل يجوز الإخطار وعن طريق البريد المسجل؟")
+
+    def test_pr597_national_id_in_answer_is_still_refused(self, tmp_path) -> None:
+        """PR #597 Thread #9 companion: structured national ID stays blocked."""
+        path = tmp_path / "rag_answers.json"
+        cache = AnswerCache(path)
+        ans = good_answer("الرقم القومي المسجل 29901011234567.")
+        assert not cache.store(SUGGESTED_QUESTIONS[0], VEC, ["a"], "qwen", ans)
+        assert len(cache) == 0
+        assert not path.exists()
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "أنا ليا كام يوم إجازة في السنة؟",
+            "أنا ينفع صاحب الشغل يخصم من مرتبي؟",
+        ],
+    )
+    def test_pr597_normal_ana_questions_hit_cache(
+        self, tmp_path, question: str
+    ) -> None:
+        """PR #597 Thread #10: everyday أنا questions hit cache; intros stay blocked."""
+        path = tmp_path / "rag_answers.json"
+        cache = AnswerCache(path)
+        assert cache.store(SUGGESTED_QUESTIONS[1], VEC, ["a"], "qwen", good_answer())
+        assert not contains_personal_data(question)
+        assert cache.lookup(question, VEC, ["a"], "qwen") is not None
+        assert contains_personal_data("أنا سارة منصور، ليا كام يوم إجازة؟")
+        assert (
+            cache.lookup("أنا سارة منصور، ليا كام يوم إجازة؟", VEC, ["a"], "qwen")
+            is None
+        )
+
+    def test_pr597_newer_schema_version_is_never_overwritten(self, tmp_path) -> None:
+        """PR #597 Thread #12: unsupported newer schema sets path=None (memory-only)."""
+        path = tmp_path / "future.json"
+        original = json.dumps({"version": 3, "entries": []}, ensure_ascii=False)
+        path.write_text(original, encoding="utf-8")
+
+        cache = AnswerCache(path)
+        assert len(cache) == 0
+        assert cache.path is None
+        assert cache.store(SUGGESTED_QUESTIONS[0], VEC, ["a"], "qwen", good_answer())
+        assert len(cache) == 1
+        assert path.read_text(encoding="utf-8") == original
+
+    def test_pr597_suggested_questions_match_frontend_types(self) -> None:
+        """Manal's non-blocking note: keep SUGGESTED_QUESTIONS synced with types.ts."""
+        import re
+        from pathlib import Path
+
+        ts_path = (
+            Path(__file__).resolve().parents[2]
+            / "frontend"
+            / "src"
+            / "lib"
+            / "chat"
+            / "types.ts"
+        )
+        ts_text = ts_path.read_text(encoding="utf-8")
+        block = ts_text.split("export const SUGGESTED_QUESTIONS", 1)[1]
+        frontend_questions = tuple(re.findall(r'question:\s*"([^"]+)"', block))
+        assert frontend_questions == SUGGESTED_QUESTIONS
+
 
 @pytest.mark.anyio
 class TestScrum691ClientAndGuestChatCache:

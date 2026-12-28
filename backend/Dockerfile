@@ -22,11 +22,21 @@ COPY services ./services
 COPY backend/data/eval/results ./data/eval/results
 RUN python - <<'PY'
 import json, pathlib
+
+def _strip(obj):
+    if isinstance(obj, dict):
+        return {
+            k: _strip(v)
+            for k, v in obj.items()
+            if k not in ("system_prompt", "results")
+        }
+    if isinstance(obj, list):
+        return [_strip(item) for item in obj]
+    return obj
+
 for path in pathlib.Path("data/eval/results").glob("*.json"):
     data = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(data, dict):
-        for key in ("system_prompt", "results"):
-            data.pop(key, None)
+    data = _strip(data)
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 PY
 

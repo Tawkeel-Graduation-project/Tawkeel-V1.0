@@ -26,6 +26,7 @@ from services.llm.exceptions import (
     ModelNotFoundError,
     ProviderAuthError,
     ProviderRateLimitedError,
+    ProviderRefusalError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
@@ -268,14 +269,29 @@ class LocalLLMProvider(BaseLLMProvider):
             raise LLMProviderError(f"No choices returned from {self._label}")
 
         choice = choices[0]
-        content = choice.get("message", {}).get("content", "")
+        message = choice.get("message") or {}
+        refusal = message.get("refusal")
+        content = message.get("content")
         finish_reason = choice.get("finish_reason", "stop")
-        usage_dict = body.get("usage", {})
+        usage_dict = body.get("usage") or {}
         usage = TokenUsage(
             prompt_tokens=usage_dict.get("prompt_tokens", 0),
             completion_tokens=usage_dict.get("completion_tokens", 0),
             total_tokens=usage_dict.get("total_tokens", 0),
         )
+        if refusal and not (content and content.strip()):
+            raise ProviderRefusalError(
+                f"{self._label} refused the request",
+                usage=(
+                    usage
+                    if usage.total_tokens
+                    or usage.prompt_tokens
+                    or usage.completion_tokens
+                    else None
+                ),
+            )
+        if content is None:
+            content = ""
 
         return LLMResponse(
             content=content,

@@ -51,6 +51,7 @@ OUTPUT_FAILURES = [
     AnswerFailure.INVALID_JSON,
     AnswerFailure.SCHEMA_MISMATCH,
     AnswerFailure.SEMANTIC_INVALID,
+    AnswerFailure.PROVIDER_REFUSAL,
 ]
 
 

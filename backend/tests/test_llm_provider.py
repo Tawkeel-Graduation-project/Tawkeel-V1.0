@@ -330,3 +330,206 @@ async def test_local_provider_health_check_offline() -> None:
     )
     healthy = await provider.health_check()
     assert healthy is False
+
+
+def test_provider_maps_message_refusal_to_provider_refusal_error(monkeypatch) -> None:
+    """PR #560 Thread #7: OpenAI message.refusal raises ProviderRefusalError."""
+    import io
+    import json
+
+    from services.llm import outbound
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.providers.openai import OpenAIProvider
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _FakeResp(io.BytesIO):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+            return False
+
+    body = json.dumps(
+        {
+            "model": "gpt-6-luna",
+            "choices": [
+                {
+                    "message": {"content": None, "refusal": "RAW_REFUSAL_SECRET"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5},
+        }
+    ).encode("utf-8")
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _FakeResp(body))
+    local = LocalLLMProvider(model_name="test-model", api_base="http://localhost:11434")
+    with pytest.raises(ProviderRefusalError) as exc_info:
+        local.generate([LLMMessage.user("hello")])
+    assert "RAW_REFUSAL_SECRET" not in str(exc_info.value)
+    assert "RAW_REFUSAL_SECRET" not in exc_info.value.message_ar
+    assert exc_info.value.retryable is False
+
+    prior = outbound.get_outbound_filter()
+    fake_filter = type("_Pass", (), {"prepare": lambda _s, msgs: _PassCall(msgs)})()
+    outbound.register_outbound_filter(fake_filter)  # type: ignore[arg-type]
+    try:
+        oai = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-fake")
+        with pytest.raises(ProviderRefusalError):
+            oai.generate([LLMMessage.user("hello")])
+
+        null_body = json.dumps(
+            {
+                "model": "gpt-6-luna",
+                "choices": [{"message": {"content": None}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 5,
+                    "completion_tokens": 0,
+                    "total_tokens": 5,
+                },
+            }
+        ).encode("utf-8")
+        monkeypatch.setattr(
+            "urllib.request.urlopen", lambda *_a, **_kw: _FakeResp(null_body)
+        )
+        res = oai.generate([LLMMessage.user("hello")])
+        assert res.content == ""
+    finally:
+        outbound.register_outbound_filter(prior)
+
+
+def test_provider_refusal_metering_whitespace_structured_and_presenter(
+    monkeypatch,
+) -> None:
+    """Round 5: billed refusals keep usage/estimate, whitespace content still
+    raises, structured classifies PROVIDER_REFUSAL without retry, and presenter
+    maps it to ANSWER_FAILED."""
+    import asyncio
+    import io
+    import json
+    from unittest.mock import MagicMock
+
+    from pydantic import BaseModel
+    from services.llm import usage as llm_usage
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.structured import FailureKind, generate_structured
+    from services.llm.usage import MeteredProvider
+    from services.rag.chain import AnswerFailure, AnswerOutcome
+    from services.rag.presenter import ReplyKind, present_outcome
+
+    class _FakeResp(io.BytesIO):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+            return False
+
+    # Whitespace-only content with refusal must still raise ProviderRefusalError
+    # and attach the reported usage.
+    ws_body = json.dumps(
+        {
+            "model": "gpt-6-luna",
+            "choices": [
+                {
+                    "message": {"content": "   ", "refusal": "declined"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+        }
+    ).encode("utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _FakeResp(ws_body))
+    local = LocalLLMProvider(model_name="test-model", api_base="http://localhost:11434")
+    with pytest.raises(ProviderRefusalError) as exc_info:
+        local.generate([LLMMessage.user("hello")])
+    assert exc_info.value.usage is not None
+    assert exc_info.value.usage.prompt_tokens == 12
+    assert exc_info.value.usage.total_tokens == 15
+
+    # MeteredProvider records reported usage when present.
+    meter = MagicMock()
+    ctx = llm_usage.UsageContext(purpose=llm_usage.EVAL)
+    metered = MeteredProvider(local, ctx)
+    prior_meter = llm_usage._meter
+    llm_usage.configure_meter(meter)
+    try:
+        with pytest.raises(ProviderRefusalError):
+            metered.generate([LLMMessage.user("hello")])
+        assert meter.record.call_count == 1
+        rec_args, rec_kwargs = meter.record.call_args
+        assert rec_args[3] is not None
+        assert rec_args[3].prompt_tokens == 12
+        assert rec_args[3].total_tokens == 15
+        assert rec_kwargs["outcome"] == "error"
+
+        # When usage is missing from the refusal payload, MeteredProvider falls back
+        # to prompt token estimation so billed prompt tokens are not recorded as 0.
+        no_usage_body = json.dumps(
+            {
+                "model": "gpt-6-luna",
+                "choices": [
+                    {
+                        "message": {"content": "", "refusal": "declined"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        monkeypatch.setattr(
+            "urllib.request.urlopen", lambda *_a, **_kw: _FakeResp(no_usage_body)
+        )
+        meter.reset_mock()
+        with pytest.raises(ProviderRefusalError):
+            metered.generate([LLMMessage.user("some prompt text")])
+        assert meter.record.call_count == 1
+        _, rec_kwargs2 = meter.record.call_args
+        assert rec_kwargs2["estimated_prompt"] > 0
+        assert rec_kwargs2["outcome"] == "error"
+    finally:
+        llm_usage.configure_meter(prior_meter)
+
+    # generate_structured maps ProviderRefusalError -> PROVIDER_REFUSAL (1 try).
+    class _Dummy(BaseModel):
+        answer: str
+
+    calls = {"n": 0}
+
+    class _RefuseProvider(LocalLLMProvider):
+        def generate(self, messages, parameters=None):  # noqa: ARG002
+            calls["n"] += 1
+            raise ProviderRefusalError("refused")
+
+        async def agenerate(self, messages, parameters=None):  # noqa: ARG002
+            calls["n"] += 1
+            raise ProviderRefusalError("refused")
+
+    sr = asyncio.run(
+        generate_structured(
+            _RefuseProvider(model_name="m", api_base="http://localhost:11434"),
+            [LLMMessage.user("hi")],
+            _Dummy,
+        )
+    )
+    assert sr.ok is False
+    assert sr.failure == FailureKind.PROVIDER_REFUSAL
+    assert calls["n"] == 1
+
+    # present_outcome maps AnswerFailure.PROVIDER_REFUSAL -> ANSWER_FAILED.
+    outcome = AnswerOutcome.failed(AnswerFailure.PROVIDER_REFUSAL)
+    reply = present_outcome(outcome)
+    assert reply.kind == ReplyKind.ANSWER_FAILED

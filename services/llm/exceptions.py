@@ -46,6 +46,20 @@ class ProviderUnavailableError(LLMProviderError):
     """Raised when the provider endpoint is unreachable or timed out."""
 
 
+class ProviderRefusalError(LLMProviderError):
+    """The provider declined to generate content via its safety refusal field."""
+
+    code = "answer_failed"
+    message_ar = "تعذّر توليد إجابة لهذا الطلب."
+    retryable = False
+
+    def __init__(
+        self, message: str = "Provider refused the request", *, usage=None
+    ) -> None:
+        self.usage = usage
+        super().__init__(message)
+
+
 class ProviderTimeoutError(ProviderUnavailableError):
     """The provider did not answer within ``LLM_TIMEOUT_SECONDS``."""
 

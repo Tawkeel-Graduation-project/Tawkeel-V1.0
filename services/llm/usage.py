@@ -46,6 +46,7 @@ from zoneinfo import ZoneInfo
 from services.llm.exceptions import (
     BudgetExceededError,
     LLMConfigurationError,
+    ProviderRefusalError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
@@ -497,14 +498,15 @@ class MeteredProvider(BaseLLMProvider):
         messages: list[LLMMessage],
         exc: Exception,
     ) -> None:
-        # A timed-out request may still have been processed (and billed).
-        timed_out = isinstance(exc, ProviderTimeoutError)
+        # A timed-out or refused request may still have been processed (and billed).
+        usage = exc.usage if isinstance(exc, ProviderRefusalError) else None
+        bill_prompt = isinstance(exc, (ProviderTimeoutError, ProviderRefusalError))
         meter.record(
             context,
             self.name,
             self.model_name,
-            None,
-            estimated_prompt=_prompt_estimate(messages) if timed_out else 0,
+            usage,
+            estimated_prompt=_prompt_estimate(messages) if bill_prompt else 0,
             estimated_completion=0,
             outcome="error",
         )

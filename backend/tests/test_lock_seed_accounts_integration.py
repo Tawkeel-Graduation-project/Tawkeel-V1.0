@@ -6,12 +6,13 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 from services.accounts.service import set_password
+from services.audit.timeline import SYSTEM_ACTOR_ID
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.auth.rate_limit import InMemoryRateLimiter, get_login_rate_limiter
 from app.auth.security import hash_password, verify_password
-from app.db.models import AuditEvent, User
+from app.db.models import AuditEvent, LawyerProfile, User
 from app.db.session import get_db
 from app.main import app
 from scripts import lock_seed_accounts as module
@@ -145,6 +146,66 @@ def test_changed_and_other_accounts_are_left_alone(db, capsys) -> None:
     out = capsys.readouterr().out
     assert "LEFT ALONE" in out and f"{ADMIN} (admin)" in out
     assert other.email not in out
+
+
+def _verified(db: Session) -> set[str]:
+    db.expire_all()
+    return set(
+        db.scalars(
+            select(User.email)
+            .join(LawyerProfile, LawyerProfile.user_id == User.id)
+            .where(LawyerProfile.verified.is_(True))
+        )
+    )
+
+
+def test_yes_unverifies_the_seed_lawyers_and_no_other(db, capsys) -> None:
+    seeded = {e for e in _verified(db) if e.endswith("@tawkeel.test")}
+    assert len(seeded) == 3
+    others = {"real@example.com", f"{uuid.uuid4().hex}@demo.tawkeel.test"}
+    for email in others:
+        user = User(role="lawyer", email=email, password_hash="x")
+        db.add(user)
+        db.flush()
+        db.add(LawyerProfile(user_id=user.id, verified=True))
+    # A new password doesn't make the lawyer real.
+    changed = min(seeded)
+    set_password(db, _user(db, changed), "chosen by the team 1")
+    db.commit()
+
+    assert main([]) == 0
+    assert _verified(db) >= seeded | others
+    assert f"WOULD UNVERIFY: {changed}" in capsys.readouterr().out
+
+    assert main(["--yes"]) == 0
+    assert _verified(db) & (seeded | others) == others
+    assert "3 lawyer(s) unverified" in capsys.readouterr().out
+    profiles = {
+        str(p.id): p
+        for p in db.scalars(
+            select(LawyerProfile)
+            .join(User, LawyerProfile.user_id == User.id)
+            .where(User.email.in_(seeded))
+        )
+    }
+    assert {p.verification_status for p in profiles.values()} == {"not_submitted"}
+
+    def events() -> list[str]:
+        return [
+            event.after["lawyer_profile_id"]
+            for event in db.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.actor_id == SYSTEM_ACTOR_ID,
+                    AuditEvent.action == "lawyer.unverified",
+                )
+            )
+            if event.after["lawyer_profile_id"] in profiles
+        ]
+
+    assert sorted(events()) == sorted(profiles)
+    assert main(["--yes"]) == 0  # a second run finds nothing left to do
+    assert "0 lawyer(s) unverified" in capsys.readouterr().out
+    assert len(events()) == 3
 
 
 def test_a_failure_locks_no_account(db, monkeypatch) -> None:

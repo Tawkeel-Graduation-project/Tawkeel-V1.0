@@ -2,11 +2,13 @@
 
 ``/health`` only says that the process runs, and stays the host's liveness
 check: restarting the app does not repair a model that is down. This one tries
-each thing a legal answer needs. Only an admin starts the checks, with
-``GET /admin/health/ready``, and sees ``ok``, ``failed`` or ``skipped`` per part;
+each thing a legal answer needs. A background timer runs the checks every
+``REFRESH_SECONDS`` (``app.health.keep_readiness_fresh``), and an admin can with
+``GET /admin/health/ready``, which shows ``ok``, ``failed`` or ``skipped`` per part;
 the reason for a failure is in the server log. Results are reused for
 ``CACHE_SECONDS``. The public endpoint only repeats the last result, as ready or
-not, so an anonymous request never reaches the database or a model.
+not, so an anonymous request never reaches the database or a model. A result older
+than ``MAX_AGE_SECONDS`` counts as not ready: the timer has stopped or is stuck.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from pydantic import BaseModel
+from services.llm.exceptions import ModelUnverifiedError
 from services.llm.provider import BaseLLMProvider
 from services.rag.retrieval import QueryEmbedder
 from sqlalchemy import select, text
@@ -36,6 +39,10 @@ from app.db.vector_store import validate_embedding
 logger = logging.getLogger(__name__)
 
 CACHE_SECONDS = 30.0
+REFRESH_SECONDS = 60.0
+# More than REFRESH_SECONDS + CACHE_SECONDS + CHECK_TIMEOUT_SECONDS, the oldest a
+# result gets while the timer works.
+MAX_AGE_SECONDS = 180.0
 PROVIDER_TIMEOUT_SECONDS = 5.0
 # Ollama unloads an idle embedding model, and loading it again on a CPU can take
 # much longer than 5 seconds.
@@ -68,10 +75,10 @@ def quick_settings(settings: Settings) -> Settings:
 
 
 def embeddings_settings(settings: Settings) -> Settings:
-    """Like ``quick_settings``, with time for a local model to load."""
-    return quick_settings(settings).model_copy(
-        update={"llm_timeout_seconds": EMBEDDINGS_TIMEOUT_SECONDS}
-    )
+    """Like ``quick_settings``, with time for a local model to load, but never
+    more than a real question gets."""
+    timeout = min(EMBEDDINGS_TIMEOUT_SECONDS, settings.llm_timeout_seconds)
+    return quick_settings(settings).model_copy(update={"llm_timeout_seconds": timeout})
 
 
 class ReadinessResponse(BaseModel):
@@ -176,15 +183,24 @@ class _Probe(Generic[T]):
     for that one instead of starting another next to it."""
 
     def __init__(self, name: str) -> None:
-        self._executor = ThreadPoolExecutor(1, thread_name_prefix=f"readiness-{name}")
+        self._name = f"readiness-{name}"
+        self._executor: ThreadPoolExecutor | None = None
         self.running: Future[T] | None = None
 
     async def run(self, check: Callable[[], T]) -> T:
         if self.running is None or self.running.done():
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(1, thread_name_prefix=self._name)
             self.running = self._executor.submit(check)
         return await asyncio.wait_for(
             asyncio.wrap_future(self.running), CHECK_TIMEOUT_SECONDS
         )
+
+    def close(self) -> None:
+        """Let the thread end, without waiting for a check that hangs."""
+        if self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            self._executor = None
 
 
 class Readiness:
@@ -202,6 +218,19 @@ class Readiness:
         """The last result, however old; None before the first run."""
         return self._last[1] if self._last else None
 
+    @property
+    def is_fresh(self) -> bool:
+        """The last result is recent enough to believe."""
+        return (
+            self._last is not None
+            and time.monotonic() - self._last[0] <= MAX_AGE_SECONDS
+        )
+
+    def close(self) -> None:
+        """At shutdown. A later check starts new threads."""
+        for probe in (self._database_probe, self._embeddings_probe, self._llm_probe):
+            probe.close()
+
     async def _database(
         self, session_factory: SessionFactory
     ) -> dict[str, CheckStatus]:
@@ -217,6 +246,9 @@ class Readiness:
     ) -> CheckStatus:
         try:
             await probe.run(check)
+        except ModelUnverifiedError as exc:
+            logger.warning("Readiness: %s skipped: %s", name, exc)
+            return "skipped"
         except Exception as exc:
             return _failed(name, exc)
         return "ok"

@@ -4,6 +4,7 @@ No database: dependencies are mocked, as in test_legal_consent.py.
 """
 
 import re
+import time
 import uuid
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
@@ -136,7 +137,7 @@ def test_both_paths_run_the_same_handler() -> None:
 
 def test_health_and_docs_stay_unversioned(client, monkeypatch) -> None:
     ready = ReadinessDetails(status="ready", checks={})
-    monkeypatch.setattr(readiness, "_last", (0.0, ready))
+    monkeypatch.setattr(readiness, "_last", (time.monotonic(), ready))
     for path in sorted(UNVERSIONED_ONLY):
         resp = client.get(path)
         assert resp.status_code == 200, path

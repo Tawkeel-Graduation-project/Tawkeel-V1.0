@@ -4,6 +4,7 @@ database, model or network here."""
 import asyncio
 import logging
 import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,15 +12,17 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from services.llm.exceptions import LLMConfigurationError
+from services.llm.exceptions import LLMConfigurationError, ModelUnverifiedError
 from services.llm.providers.mock import MockLLMProvider
 
 import app as app_package
+import app.main as app_main
 from app import health
 from app.auth.dependencies import get_current_user
 from app.core import readiness as ready
 from app.core.config import Settings
 from app.db.models import User
+from app.db.session import get_db
 from app.db.vector_store import EMBEDDING_DIMENSIONS
 from app.health import get_readiness_probes
 from app.main import app
@@ -201,6 +204,113 @@ def test_skipped_is_not_a_failure(get) -> None:
     assert get(database=DATABASE_OK | {"migrations": "skipped"}).status_code == 200
 
 
+def test_an_unverified_model_is_skipped_and_never_ok(get, caplog) -> None:
+    class Unverified(MockLLMProvider):
+        async def health_check(self) -> bool:
+            raise ModelUnverifiedError("may not read models")
+
+    with caplog.at_level(logging.WARNING):
+        response = get(provider=Unverified())
+    assert response.json()["checks"]["llm"] == "skipped"
+    assert "llm skipped: may not read models" in caplog.text
+
+
+def _stand_ins(monkeypatch, embedder: Embedder, provider=MockLLMProvider) -> None:
+    monkeypatch.setattr(health, "readiness", ready.Readiness())
+    monkeypatch.setattr(ready, "check_database", lambda _factory: dict(DATABASE_OK))
+    monkeypatch.setattr(
+        health, "get_readiness_probes", lambda: (lambda: embedder, provider)
+    )
+
+
+def test_the_running_app_becomes_ready_without_a_login(monkeypatch) -> None:
+    _stand_ins(monkeypatch, Embedder())
+    monkeypatch.setattr(app_main, "keep_readiness_fresh", health.keep_readiness_fresh)
+    refuse = Mock(side_effect=AssertionError("the app's database pool was used"))
+    monkeypatch.setitem(app.dependency_overrides, get_db, refuse)
+    with TestClient(app) as client:
+        deadline = time.monotonic() + 10
+        while client.get("/health/ready").status_code != 200:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+
+@pytest.mark.anyio
+async def test_the_timer_repeats_one_run_at_a_time_and_survives_errors(
+    monkeypatch, caplog
+) -> None:
+    running, most, runs = 0, 0, 0
+
+    class Counting(ready.Readiness):
+        async def check(self, *parts):
+            nonlocal running, most, runs
+            runs += 1
+            if runs == 2:
+                raise RuntimeError("secret sk-1")
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.03)  # longer than the interval
+            running -= 1
+
+    monkeypatch.setattr(health, "readiness", Counting())
+    monkeypatch.setattr(health, "REFRESH_SECONDS", 0.01)
+    async with health.keep_readiness_fresh():
+        async with asyncio.timeout(10):
+            while runs < 4:
+                await asyncio.sleep(0.01)
+    assert most == 1
+    assert "did not run: RuntimeError" in caplog.text and "sk-1" not in caplog.text
+    stopped = runs
+    await asyncio.sleep(0.05)
+    assert runs == stopped
+
+
+def test_an_old_result_is_not_ready(get, monkeypatch) -> None:
+    checked_at = get().json()["checked_at"]
+    client, now = TestClient(app), time.monotonic()
+    for age, code, status in (
+        (ready.MAX_AGE_SECONDS - 5, 200, "ready"),
+        (ready.MAX_AGE_SECONDS + 5, 503, "not_ready"),
+    ):
+        last = (now - age, health.readiness.last)
+        monkeypatch.setattr(health.readiness, "_last", last)
+        response = client.get("/health/ready")
+        assert response.status_code == code
+        assert response.json() == {"status": status, "checked_at": checked_at}
+
+
+def test_a_working_timer_never_lets_a_result_get_too_old() -> None:
+    oldest = ready.REFRESH_SECONDS + ready.CACHE_SECONDS + ready.CHECK_TIMEOUT_SECONDS
+    assert oldest < ready.MAX_AGE_SECONDS
+
+
+def test_shutdown_ends_the_probe_threads_and_the_engine(monkeypatch) -> None:
+    _stand_ins(monkeypatch, Embedder())
+    disposed = Mock()
+    monkeypatch.setattr(health, "dispose_probe_engine", disposed)
+    _sign_in("admin")
+    checker = health.readiness
+    probes = (checker._database_probe, checker._embeddings_probe, checker._llm_probe)
+    try:
+        for _ in range(2):  # the second start works too
+            monkeypatch.setattr(checker, "_last", None)
+            app.dependency_overrides[get_readiness_probes] = lambda: (
+                Embedder,
+                MockLLMProvider,
+            )
+            with TestClient(app) as client:
+                assert client.get("/admin/health/ready").status_code == 200
+                threads = [t for p in probes for t in p._executor._threads]
+                assert len(threads) == 3
+            for thread in threads:
+                thread.join(5)
+                assert not thread.is_alive()
+            assert [p._executor for p in probes] == [None] * 3
+    finally:
+        app.dependency_overrides.clear()
+    assert disposed.call_count == 2
+
+
 def test_reasons_stay_out_of_the_response_and_secrets_out_of_the_log(
     get, caplog
 ) -> None:
@@ -244,6 +354,9 @@ def test_embeddings_get_time_for_a_cold_start(monkeypatch) -> None:
     """Ollama may have to load the model; OpenAI does not."""
     build_embedder, _build_provider = get_readiness_probes()
     assert build_embedder().timeout == 60.0 < ready.CHECK_TIMEOUT_SECONDS
+    for configured, expected in ((120, 60), (60, 60), (20, 20)):
+        settings = ready.embeddings_settings(Settings(llm_timeout_seconds=configured))
+        assert settings.llm_timeout_seconds == expected
     online = ready.embeddings_settings(Settings(openai_timeout_seconds=30))
     assert online.openai_timeout_seconds == online.openai_total_deadline_seconds == 5
 

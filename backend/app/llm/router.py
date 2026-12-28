@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from services.llm.exceptions import ModelUnverifiedError
 from services.llm.factory import get_llm_provider
 from services.llm.models import LLMParameters
 from services.llm.provider import BaseLLMProvider
@@ -123,11 +124,15 @@ async def check_llm_health(
     provider: BaseLLMProvider = Depends(get_health_provider),
 ) -> LLMHealthResponse:
     """Check connectivity and reachability of the configured LLM provider."""
-    is_healthy = await provider.health_check()
+    try:
+        is_healthy = await provider.health_check()
+        health = "healthy" if is_healthy else "unreachable"
+    except ModelUnverifiedError:
+        is_healthy, health = False, "unverified"
     return LLMHealthResponse(
         provider=provider.name,
         model=provider.model_name,
-        status="healthy" if is_healthy else "unreachable",
+        status=health,
         healthy=is_healthy,
     )
 

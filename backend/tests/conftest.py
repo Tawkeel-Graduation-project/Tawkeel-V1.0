@@ -53,6 +53,19 @@ def _reset_ai_rate_limiter():
     clear_revoked_tokens()
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_readiness_timer():
+    """SCRUM-444: the app checks its database and models every minute. No test
+    app does; the readiness tests start the timer themselves, with stand-ins."""
+    from contextlib import nullcontext
+
+    import app.main
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(app.main, "keep_readiness_fresh", nullcontext)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def email_outbox():
     """SCRUM-562: no test sends or logs real email. Every app request uses a

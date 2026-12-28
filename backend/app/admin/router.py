@@ -67,7 +67,7 @@ async def readiness_details(
     result: ReadinessDetails = Depends(readiness_result),
 ) -> ReadinessDetails:
     """Run the readiness checks and show each part (SCRUM-444); a result up to 30
-    seconds old is reused. ``GET /health/ready`` then repeats the outcome."""
+    seconds old is reused. A timer runs them too, for ``GET /health/ready``."""
     return result
 
 

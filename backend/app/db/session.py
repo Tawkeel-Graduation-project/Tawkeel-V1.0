@@ -64,6 +64,13 @@ def probe_session() -> Session:
     return Session(_get_probe_engine())
 
 
+def dispose_probe_engine() -> None:
+    """At shutdown; a later ``probe_session`` makes a new engine."""
+    if _get_probe_engine.cache_info().currsize:
+        _get_probe_engine().dispose()
+        _get_probe_engine.cache_clear()
+
+
 def get_db() -> Generator[Session, None, None]:
     """FastAPI dependency that yields a database session.
 

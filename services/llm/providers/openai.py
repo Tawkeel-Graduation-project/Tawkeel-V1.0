@@ -10,14 +10,16 @@ redacted before it leaves.
 """
 
 import asyncio
+import json
 import logging
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from typing import Any
 
-from services.llm.exceptions import LLMConfigurationError
+from services.llm.exceptions import LLMConfigurationError, ModelUnverifiedError
 from services.llm.models import (
     LLMMessage,
     LLMParameters,
@@ -29,7 +31,27 @@ from services.llm.providers.local import LocalLLMProvider
 
 DEFAULT_OPENAI_API_BASE = "https://api.openai.com"
 
+MAX_ERROR_BYTES = 8192
+
 logger = logging.getLogger(__name__)
+
+
+def _only_model_read_is_missing(exc: urllib.error.HTTPError) -> bool:
+    """A 403 that says the key lacks the Models: Read permission and nothing else.
+    Anything unclear is False. The body can echo part of the key: never log it."""
+    try:
+        error = json.loads(exc.read(MAX_ERROR_BYTES))["error"]
+        code, message = error.get("code"), error["message"]
+        if code not in (None, "missing_scope"):
+            return False
+        # "... Missing scopes: api.model.read. Check that you have ..."
+        listed = re.search(r"Missing scopes?: *([\w.]+(?: *, *[\w.]+)*)", message)
+    except Exception:
+        return False
+    if listed is None:
+        return False
+    scopes = {scope.strip().rstrip(".") for scope in listed[1].split(",")}
+    return scopes == {"api.model.read"}
 
 
 class OpenAIProvider(LocalLLMProvider):
@@ -105,9 +127,10 @@ class OpenAIProvider(LocalLLMProvider):
         return super()._build_request(payload, stream=stream)
 
     async def health_check(self) -> bool:
-        """The key works and this model exists: a retired one fails here. A 403
-        is not a failure: a restricted key can be allowed to chat but not to read
-        models, so the model is then assumed to work and the log says so."""
+        """The key works and this model exists: a retired one fails here. So does
+        a 403 (an unsupported country, a blocked project), except when the key only
+        lacks the permission to read models: it may still be allowed to chat, so
+        that raises ``ModelUnverifiedError``."""
 
         def _check() -> bool:
             model = urllib.parse.quote(self._model_name, safe="")
@@ -118,14 +141,15 @@ class OpenAIProvider(LocalLLMProvider):
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     return resp.status == 200
             except urllib.error.HTTPError as exc:
-                exc.close()
-                if exc.code != 403:
-                    return False
-                logger.warning(
-                    "OpenAI health check: the key may not read models (403), so "
-                    "the model was not verified. Give it the Models: Read permission."
-                )
-                return True
+                with exc:
+                    unverified = exc.code == 403 and _only_model_read_is_missing(exc)
+                if unverified:
+                    raise ModelUnverifiedError(
+                        "the key may not read models, so the model was not verified; "
+                        "give it the Models: Read permission"
+                    ) from None
+                logger.warning("OpenAI health check: HTTP %d", exc.code)
+                return False
             except Exception:  # like the local check: any error is a "no"
                 return False
 

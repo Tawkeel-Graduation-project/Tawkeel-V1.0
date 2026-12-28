@@ -178,7 +178,9 @@ def _locked_account(
             )
         return account
     period = cairo_month(now).key
-    if account.period != period:
+    # Only forward ("YYYY-MM" sorts by date): a request that read the clock
+    # before the new month's grant, then waited for the lock, changes nothing.
+    if account.period is None or account.period < period:
         top_up = policy.monthly - account.balance
         if top_up > 0:
             _add(
@@ -309,6 +311,47 @@ def grant_credits(
         return prior.balance_after, True
     row = _add(db, account, amount, CreditReason.ADMIN_GRANT, key, now, note=note)
     return row.balance_after, False
+
+
+def restore_allowance(
+    db: Session,
+    user_id: uuid.UUID,
+    *,
+    idempotency_key: str,
+    now: datetime | None = None,
+) -> int:
+    """Bring a user's balance back up to what their latest monthly grant left,
+    as an ``admin_grant`` row: for ``scripts.reset_demo`` only. Returns the
+    credits added (0 with no account or nothing spent). The caller commits."""
+    account = db.scalar(
+        select(CreditAccount)
+        .where(CreditAccount.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if account is None:
+        return 0
+    allowance = db.scalar(
+        select(CreditLedger.balance_after)
+        .where(
+            CreditLedger.account_id == account.id,
+            CreditLedger.reason == CreditReason.MONTHLY_GRANT,
+        )
+        .order_by(CreditLedger.created_at.desc(), CreditLedger.id.desc())
+        .limit(1)
+    )
+    missing = (allowance or 0) - account.balance
+    if missing <= 0:
+        return 0
+    _add(
+        db,
+        account,
+        missing,
+        CreditReason.ADMIN_GRANT,
+        f"admin:{idempotency_key}",
+        now or datetime.now(UTC),
+    )
+    return missing
 
 
 def balance_of(

@@ -18,15 +18,21 @@ import sys
 import time
 
 from services.llm.factory import get_llm_provider
+from services.llm.fallback import primary_of
+from services.llm.outbound import register_outbound_filter
+from services.llm.redaction.outbound_filter import build_default_outbound_filter
+from services.llm.redaction.store import InMemoryPlaceholderStore
+from services.llm.usage import configure_meter
 from services.rag.answer_cache import AnswerCache
 from services.rag.chain import answer_question
 from services.rag.chat import RagSettings
-from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.rag.embedder import build_embedder
 from services.rag.retrieval import PgVectorRetriever
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.llm.metering import build_meter
 
 # Same as SUGGESTED_QUESTIONS in frontend/src/lib/chat/types.ts.
 SUGGESTED_QUESTIONS = [
@@ -46,14 +52,14 @@ async def warm(questions: list[str]) -> None:
         similarity=settings.rag_answer_cache_similarity,
     )
     rag = RagSettings.for_chat(settings)
-    provider = get_llm_provider(settings)
-    embedder = OllamaEmbedder(
-        model=settings.embedding_model,
-        api_base=settings.embedding_api_base
-        or settings.llm_api_base
-        or DEFAULT_API_BASE,
-        timeout=settings.llm_timeout_seconds,
+    # Needed by openai (chat or embeddings): the app's redaction, with the
+    # placeholders kept in memory only, and the spending guard.
+    register_outbound_filter(
+        build_default_outbound_filter(store=InMemoryPlaceholderStore())
     )
+    configure_meter(build_meter(settings))
+    provider = primary_of(get_llm_provider(settings))  # never the fallback (SCRUM-487)
+    embedder = build_embedder(settings)
     engine = create_engine(settings.sqlalchemy_database_url)
     with Session(engine) as db:
         for question in questions:

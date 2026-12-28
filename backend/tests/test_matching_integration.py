@@ -7,20 +7,28 @@ test made.
 
 import os
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from services.intake.agent import new_intake_state
 from services.intake.summary import approve_summary
 from services.matching.rules import RANKING_RULE_AR
+from services.matching.service import match_intake
 from services.security.deletion import delete_user_personal_data
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
-from app.db.models import Conversation, LawyerProfile, Request, User, Workflow
+from app.db.models import (
+    Conversation,
+    GuestSession,
+    LawyerProfile,
+    Request,
+    User,
+    Workflow,
+)
 from app.db.session import get_db
 from app.main import app
 
@@ -133,8 +141,13 @@ def _lawyer(
     return profile
 
 
-def _intake(db: Session, owner: User, approve: bool = True) -> Workflow:
-    conversation = Conversation(user_id=owner.id, type="qa")
+def _intake(
+    db: Session,
+    owner: User,
+    approve: bool = True,
+    conversation: Conversation | None = None,
+) -> Workflow:
+    conversation = conversation or Conversation(user_id=owner.id, type="qa")
     db.add(conversation)
     db.flush()
     intake = new_intake_state()
@@ -168,6 +181,48 @@ def _ours(resp, *lawyers: LawyerProfile) -> list[dict]:
     return [item for item in resp.json()["lawyers"] if item["id"] in mine]
 
 
+def test_scrum_443_claimed_guest_chat_gets_lawyers(api, db) -> None:
+    """The chat began as a guest's: no user until the new account claimed it
+    (SCRUM-544: user_id set and guest_session_id cleared in one UPDATE)."""
+    client, act_as = api
+    guest = GuestSession(
+        token_hash=uuid.uuid4().hex,
+        device_hash="d",
+        expires_at=datetime.now(UTC) + timedelta(days=1),
+    )
+    db.add(guest)
+    db.flush()
+    chat = Conversation(guest_session_id=guest.id, type="qa")
+    db.add(chat)
+    db.commit()
+    assert chat.user_id is None
+
+    owner, lawyer = _user(db), _lawyer(db, rating=4.0)
+    db.execute(
+        update(Conversation)
+        .where(Conversation.id == chat.id)
+        .values(user_id=owner.id, guest_session_id=None)
+        .execution_options(synchronize_session=False)  # as a separate request
+    )
+    wf = _intake(db, owner, conversation=chat)
+    act_as(owner)
+
+    resp = client.get(f"/client/intakes/{wf.id}/lawyers")
+
+    assert resp.status_code == 200
+    assert len(_ours(resp, lawyer)) == 1
+
+
+def test_scrum_443_match_uses_the_client_it_is_given(db) -> None:
+    """Not the chat's owner, which is NULL for a guest's chat."""
+    owner, lawyer = _user(db), _lawyer(db, rating=4.0)
+    wf = _intake(db, owner)
+    wf.conversation_id = None
+    db.flush()
+    found = match_intake(db, wf, client_id=owner.id, now=datetime.now(UTC))
+    assert lawyer.id in found.profiles
+
+
 def test_scrum_352_owner_gets_the_ranked_list(api, db) -> None:
     client, act_as = api
     owner = _user(db)
@@ -197,6 +252,8 @@ def test_scrum_352_owner_gets_the_ranked_list(api, db) -> None:
     assert ours[2]["rating"] is None
     assert all(item["within_budget"] is True for item in ours)
     assert all(item["nearest"] is False for item in ours)
+    # SCRUM-551: every suggested lawyer carries the verified badge flag.
+    assert all(item["verified"] is True for item in resp.json()["lawyers"])
     # SCRUM-353: the "why suggested" line, from profile data only.
     assert ours[0]["explanation"] == (
         "تخصص عمل وعمال، الأتعاب 300–600 ج.م وتبدأ في حدود ميزانيتك، "

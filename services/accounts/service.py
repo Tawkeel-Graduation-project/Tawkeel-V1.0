@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.auth.refresh_tokens import revoke_all
 from app.auth.security import hash_password
 from app.db.models import User
 from services.audit.actions import AuditAction
@@ -49,10 +50,15 @@ def set_password(
     *,
     action: AuditAction = AuditAction.ACCOUNT_PASSWORD_CHANGED,
 ) -> None:
-    """Store the new password and end every token issued before now (see
-    app.auth.security.password_stamp). ``action`` is the audit entry: changed
-    while signed in, or reset with an emailed link (SCRUM-562)."""
+    """Store the new password and end every token issued before now: access
+    tokens (see app.auth.security.password_stamp) and refresh tokens.
+    ``action`` is the audit entry: changed while signed in, or reset with an
+    emailed link (SCRUM-562)."""
     user.password_hash = hash_password(new_password)
     user.password_changed_at = datetime.now(UTC)
+    # The flush locks the user row, so a refresh or login running at the same
+    # time has either committed its token (revoked here) or will see the change.
+    db.flush()
+    revoke_all(db, user.id)
     log_event(db, actor_id=user.id, action=action)
     db.flush()

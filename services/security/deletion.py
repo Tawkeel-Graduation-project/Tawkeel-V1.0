@@ -32,18 +32,21 @@ from app.db.models import (
     CreditLedger,
     Document,
     EmailToken,
+    GuestSession,
     LawyerProfile,
     LlmUsage,
     Meeting,
     Message,
     Notification,
     RedactionPlaceholder,
+    RefreshToken,
     Request,
     User,
     Workflow,
 )
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
+from services.guest.deletion import delete_guest_session_data
 from services.lawyers.verification_states import VerificationStatus
 from services.requests.service import decline_sent_requests
 from services.requests.states import RequestStatus
@@ -104,6 +107,11 @@ POLICY: dict[str, tuple[str, str]] = {
     "email_tokens": (
         DELETE,
         "pending verification and password reset links (SCRUM-562)",
+    ),
+    "refresh_tokens": (DELETE, "the user's signed-in sessions (SCRUM-567)"),
+    "guest_sessions": (
+        DELETE,
+        "guest sessions whose chats the user moved into the account (SCRUM-544)",
     ),
     "llm_usage": (ANONYMIZE, "user_id set to null; kept for budget accounting"),
     "credit_accounts": (
@@ -261,6 +269,14 @@ def delete_user_personal_data(
         ),
     )
 
+    # 0. Guest sessions this user claimed. First: it expires loaded objects, and
+    # the lock order is user, guest session, conversations, as in the claim.
+    for session_id in _ids(
+        db, select(GuestSession.id).where(GuestSession.claimed_by_user_id == user_id)
+    ):
+        for key, count in delete_guest_session_data(session_id, db).items():
+            counts[key] = counts.get(key, 0) + count
+
     # 1. Kept rows that point at rows about to go: scrub text, unlink.
     linked_to_deleted = or_(
         AuditEvent.case_id.in_(case_ids),
@@ -289,6 +305,7 @@ def delete_user_personal_data(
 
     # 2. Leaves first.
     run("email_tokens", delete(EmailToken).where(EmailToken.user_id == user_id))
+    run("refresh_tokens", delete(RefreshToken).where(RefreshToken.user_id == user_id))
     run(
         "notifications",
         delete(Notification).where(

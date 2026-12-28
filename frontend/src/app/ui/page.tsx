@@ -26,6 +26,7 @@ import {
   type AsyncStatus,
 } from "@/components/ui";
 import { Brand } from "@/components/shell/brand";
+import { VerifiedBadge } from "@/components/lawyer/verified-badge";
 import { AppError } from "@/lib/errors";
 import { formatCurrencyEGP, formatDateTime, formatNumber } from "@/lib/format";
 
@@ -83,6 +84,7 @@ export default function UiGallery() {
           <Badge tone="warning">بانتظار الموافقة</Badge>
           <Badge tone="danger">مرفوض</Badge>
           <Badge tone="info">جديد</Badge>
+          <VerifiedBadge />
         </div>
       </Section>
 

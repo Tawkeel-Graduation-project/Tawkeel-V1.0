@@ -58,10 +58,10 @@ Changing the email needs email verification, which comes with PR #552. Until the
 
 `new_password` follows the registration rules (8–128 characters) and must differ from the current one.
 
-On success: 200 with a new token, the same shape as `/auth/login`. **Replace the stored token with it.** Every other token of this user (other devices and tabs) stops working at once:
+On success: 200 with a new access and refresh token, the same shape as `/auth/login`. **Replace both stored tokens.** Every other token of this user (other devices and tabs), refresh tokens included, stops working at once:
 
 ```json
-{"access_token": "eyJ…", "token_type": "bearer", "expires_in": 1800}
+{"access_token": "eyJ…", "token_type": "bearer", "expires_in": 1800, "refresh_token": "…", "refresh_expires_in": 1209600}
 ```
 
 Errors (`detail`):
@@ -73,8 +73,8 @@ The audit log gets `account.password_changed` (no values).
 
 ## How older tokens are revoked
 
-Each token carries a `pwc` claim: when the user's password last changed (`users.password_changed_at`, in microseconds), absent if it never changed. `get_current_user` reads the user on every request anyway and refuses a token whose `pwc` isn't the current one. So a password change, or a reset with an emailed link (SCRUM-562), ends every older token in every worker and after a restart, with nothing kept in memory. `/auth/logout` still revokes one token through the in-memory list (SCRUM-569); a password change also adds the current token to that list.
+Each token carries a `pwc` claim: when the user's password last changed (`users.password_changed_at`, in microseconds), absent if it never changed. `get_current_user` reads the user on every request anyway and refuses a token whose `pwc` isn't the current one. So a password change, or a reset with an emailed link (SCRUM-562), ends every older token in every worker and after a restart, with nothing kept in memory. The same transaction revokes all the user's [refresh tokens](auth.md#refresh-tokens-scrum-567). `/auth/logout` still revokes one token through the in-memory list (SCRUM-569); a password change also adds the current token to that list.
 
 ## Data deletion
 
-Delete-my-data clears `phone` with the rest of the user row. `password_changed_at` stays: it is a date, not personal data.
+Delete-my-data deletes the user's refresh tokens and clears `phone` with the rest of the user row. `password_changed_at` stays: it is a date, not personal data.

@@ -419,8 +419,9 @@ async def ask_legal_assistant_stream(
     / 409 ``duplicate_request`` as JSON, never mid-stream); ``started`` and
     ``reply`` carry ``credits_remaining``. No answer (an ``error`` event, a
     failure reply, a disconnect before any ``claim``, or before the body
-    starts): the credit is given back. A disconnect after a ``claim`` was
-    sent keeps it: the client has part of the answer, saved as the reply.
+    starts): the credit is given back. After a disconnect once a ``claim`` was
+    sent the answer is still finished and saved in the conversation, and the
+    credit is kept (given back if that answer failed).
     """
     conversation = _chat_conversation(db, payload, current_user)
     try:  # SCRUM-484: before the question is saved
@@ -438,6 +439,7 @@ async def ask_legal_assistant_stream(
         provider=bound,
         rag=_rag_settings(settings),
         cache=cache,
+        on_left=credit.settle,
     )
     return chat_stream_response(events, bound, credit, remaining)
 
@@ -458,8 +460,9 @@ def chat_stream_response(
     state = {"conversation_id": None, "delivered": False}
 
     def close() -> None:
-        """Settle what the stream left open (a disconnect): keep the credit once
-        a claim was sent, else give it back. A no-op once settled."""
+        """Settle what the stream left open: keep the credit once a claim was
+        sent, else give it back. A no-op once settled, as ``ask_stream`` does
+        itself when the client leaves (``on_left``)."""
         kind = ReplyKind.ANSWERED if state["delivered"] else None
         credit.settle(kind, state["conversation_id"])
 

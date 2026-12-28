@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -211,24 +211,6 @@ def _finish(db: Session, conversation_id: uuid.UUID, reply: AssistantReply) -> N
     db.commit()
 
 
-def _keep_partial(
-    db: Session, conversation_id: uuid.UUID, sent: list[ReplyClaim]
-) -> None:
-    """The client left after some sentences: save those as the reply. The credit
-    is kept for them (SCRUM-542), and a resend is told to refresh to see it."""
-    try:
-        db.rollback()  # the answer may have left the session mid-transaction
-        partial = AssistantReply(
-            kind=ReplyKind.ANSWERED,
-            claims=sent,
-            has_unsupported_claims=not all(c.supported for c in sent),
-        )
-        _finish(db, conversation_id, partial)
-    except Exception:  # never hide why the stream stopped
-        db.rollback()
-        logger.exception("Saving a partial answer failed")
-
-
 async def ask(
     db: Session,
     *,
@@ -294,6 +276,16 @@ def stream_error_event(exc: BaseException) -> dict[str, Any]:
     }
 
 
+def _saved_kind(task: asyncio.Task[AssistantReply]) -> ReplyKind | None:
+    """What a finished answer was saved as; None when nothing was saved."""
+    if task.cancelled():
+        return None
+    if (exc := task.exception()) is not None:
+        logger.error("Answer failed after the client left (%s)", type(exc).__name__)
+        return None
+    return task.result().kind
+
+
 async def ask_stream(
     db: Session,
     *,
@@ -305,6 +297,7 @@ async def ask_stream(
     provider: BaseLLMProvider,
     rag: RagSettings,
     cache: AnswerCache | None = None,
+    on_left: Callable[[ReplyKind | None, uuid.UUID], Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Like ``ask``, but yields the answer while it is being written (SCRUM-462).
 
@@ -314,6 +307,12 @@ async def ask_stream(
        once for a saved answer); none for a refusal or a failure;
     3. ``{"type": "reply", "reply": AssistantReply}`` at the end: the final
        answer with its citations, which replaces the sentences shown so far.
+
+    A client that leaves before the first ``claim`` stops the model call and
+    nothing is saved. After a ``claim`` the question stays charged, so the
+    answer is still finished and saved, with its citations: the client finds
+    it in the conversation. ``on_left`` then gets the kind of the saved reply,
+    or None, and the conversation id (SCRUM-542).
 
     Model failures end in a ``reply`` with a notice. Anything that still
     escapes is turned by the endpoint into ``stream_error_event``, except
@@ -326,8 +325,9 @@ async def ask_stream(
     yield {"type": "started", "conversation_id": str(conversation_id)}
 
     claims: asyncio.Queue[GroundedClaim] = asyncio.Queue()
-    task = asyncio.create_task(
-        answer_question(
+
+    async def answer() -> AssistantReply:
+        outcome = await answer_question(
             clarified or question,
             embedder=embedder,
             retriever=PgVectorRetriever(db),
@@ -341,20 +341,23 @@ async def ask_stream(
             on_claim=claims.put_nowait,
             cache=cache,
             allow_clarification=clarified is None,
-        ),
+        )
+        reply = present_outcome(outcome)
+        _finish(db, conversation_id, reply)
+        return reply
+
+    task = asyncio.create_task(
+        answer(),
         context=redaction_context("conversation", conversation_id),  # SCRUM-532
     )
-
-    sent: list[ReplyClaim] = []
-    cut = False
 
     def claim_event(claim: GroundedClaim) -> dict[str, Any]:
         shown = ReplyClaim(
             text=claim.text, source_ids=claim.source_ids, supported=claim.supported
         )
-        sent.append(shown)
         return {"type": "claim", "claim": shown.model_dump(mode="json")}
 
+    left, sent = True, False
     try:
         while not task.done():
             waiter = asyncio.ensure_future(claims.get())
@@ -362,20 +365,21 @@ async def ask_stream(
                 {waiter, task}, return_when=asyncio.FIRST_COMPLETED
             )
             if waiter in done:
+                sent = True  # before the yield, as the route does
                 yield claim_event(waiter.result())
             else:
                 waiter.cancel()
         while not claims.empty():  # sentences finished just before the end
+            sent = True
             yield claim_event(claims.get_nowait())
-        outcome = task.result()
-    except (GeneratorExit, asyncio.CancelledError):
-        cut = True
-        raise
+        left = False
+        reply = task.result()
     finally:
-        if not task.done():  # client went away: stop the model call
-            task.cancel()
-            # And wait for it: a retrieval thread may still hold ``db``, which
-            # the caller uses next to settle the credit (SCRUM-542). Shielded,
+        if left:
+            if not sent:  # nothing was shown: stop the model call
+                task.cancel()
+            # Wait for it either way: a retrieval thread may still hold ``db``,
+            # which is used next to settle the credit (SCRUM-542). Shielded,
             # so anyio doesn't cancel the wait again on every tick (a busy
             # loop); a plain cancel meanwhile is dropped. The one that brought
             # us here is still raised.
@@ -385,8 +389,7 @@ async def ask_stream(
                         await asyncio.wait({task})
                 except asyncio.CancelledError:
                     pass
-        if cut and sent:
-            _keep_partial(db, conversation_id, sent)
-    reply = present_outcome(outcome)
-    _finish(db, conversation_id, reply)
+            kind = _saved_kind(task)
+            if on_left is not None:
+                on_left(kind, conversation_id)
     yield {"type": "reply", "reply": reply.model_dump(mode="json")}

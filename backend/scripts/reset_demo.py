@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+import uuid
 from dataclasses import dataclass, field
 
+from services.credits.service import restore_allowance
 from services.security.deletion import SCRUBBED, TEXT_BEARING_ACTIONS
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -86,6 +88,8 @@ RESET_RULES: dict[str, str] = {
         "text is scrubbed"
     ),
     "llm_usage": "kept for the budget; unlinked, so the daily limit starts again",
+    "credit_accounts": "kept; the balance is back at the month's allowance",
+    "credit_ledger": "kept (append-only); the credits given back are a new row",
 }
 
 
@@ -173,6 +177,13 @@ def reset_demo(session: Session, password: str) -> ResetResult:
         update(LlmUsage)
         .where(LlmUsage.user_id.in_(DEMO_USER_IDS))
         .values(user_id=None),
+    )
+
+    result.counts["credits given back"] = sum(
+        restore_allowance(
+            session, user_id, idempotency_key=f"demo-reset:{uuid.uuid4()}"
+        )
+        for user_id in DEMO_USER_IDS
     )
 
     # 2. Leaves first. Only rows owned by demo accounts: a real person's row

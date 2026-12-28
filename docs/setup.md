@@ -30,7 +30,7 @@ uv sync --locked
 set -a; . ../.env; set +a
 export PYTHONPATH=..
 uv run alembic upgrade head
-uv run python -m scripts.seed
+ALLOW_DEV_SEED=1 uv run python -m scripts.seed
 uv run uvicorn app.main:app --reload --reload-dir . --reload-dir ../services
 ```
 
@@ -38,7 +38,7 @@ uv run uvicorn app.main:app --reload --reload-dir . --reload-dir ../services
 
 Run `set -a; . ../.env; set +a` in the same shell after changing to `backend/`. It works in bash and zsh, exports the assignments, and ignores the comments and blank lines in `.env`. Alembic and the seed script read `DATABASE_URL` from the shell environment only; they do not load `.env` themselves. `export PYTHONPATH=..` puts the repository root on the import path, because the app, the seed script and the models import the shared `services/` package that sits next to `backend/` (the Docker image sets `PYTHONPATH=/app` for the same reason).
 
-The seed command is for development only. It creates synthetic client, lawyer, and admin accounts with `.test` email addresses. Login accepts these reserved addresses; registration still validates email addresses with `EmailStr`.
+The seed command is for development only. It refuses a database that is not local, and does nothing without `ALLOW_DEV_SEED=1`. **A tunnel looks local:** with `ssh -L` or a cloud proxy, a deployed database is reached at `localhost`, so the host check cannot catch it. Check where `DATABASE_URL` really goes, and set `ALLOW_DEV_SEED` only for that one command, never in `.env` or your shell profile. For a deployed database use `scripts.seed --demo` (see [demo-scenario.md](demo-scenario.md)). The plain command creates synthetic client, lawyer, and admin accounts with `.test` email addresses. Login accepts these reserved addresses; registration still validates email addresses with `EmailStr`. Seeded lawyers are only shown to seeded clients: a client you register yourself is treated as real and doesn't see any `.test` lawyer (`services/accounts/demo.py`).
 
 Check health from another terminal:
 
@@ -60,7 +60,7 @@ The frontend talks to the backend only when `frontend/.env.local` sets the API U
 echo 'NEXT_PUBLIC_API_URL=http://localhost:8000' > frontend/.env.local
 ```
 
-Restart `npm run dev` after changing it. Visit [http://localhost:3000](http://localhost:3000) for the landing page and the application, and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
+Restart `npm run dev` after changing it. (The API is also served under `/v1`; the frontend moves there after the demo, see [api-versioning.md](api-versioning.md).) Visit [http://localhost:3000](http://localhost:3000) for the landing page and the application, and [http://localhost:3000/ui](http://localhost:3000/ui) for the shared UI component catalog.
 
 To run the app in Compose instead of uvicorn, first apply migrations from `backend/` as above, stop the local uvicorn process, and start the app service from the repository root:
 
@@ -81,10 +81,10 @@ cd backend
 set -a; . ../.env; set +a
 export PYTHONPATH=..
 uv run alembic upgrade head
-uv run python -m scripts.seed
+ALLOW_DEV_SEED=1 uv run python -m scripts.seed
 ```
 
-The seed script is idempotent for existing users and should only be used with a development database. As in the setup steps above, load `.env` into the shell before running either command; Alembic and the seed script read `DATABASE_URL` from the shell environment only.
+The seed script is idempotent for existing users and only runs on a local database with `ALLOW_DEV_SEED=1`, because its password is published in this repository. On a deployed database run `uv run python -m scripts.seed --demo` with `DEMO_PASSWORD` set; [demo-scenario.md](demo-scenario.md) has the accounts and the reset command. As in the setup steps above, load `.env` into the shell before running either command; Alembic and the seed script read `DATABASE_URL` from the shell environment only.
 
 ## Local AI: legal assistant and intake agent
 
@@ -123,7 +123,7 @@ From `backend/`, with the database up, migrated, and the shell set up as above:
 uv run python -m scripts.load_corpus
 ```
 
-It embeds and stores the 208 articles of Labour Law No. 12 of 2003 (`backend/data/labor_law.jsonl`) and skips articles already loaded. Note: that law was replaced by Labour Law No. 14 of 2025 (in force since 1 September 2025); loading the new law is open work.
+It embeds and stores the 208 articles of Labour Law No. 12 of 2003 (`backend/data/labor_law.jsonl`) and skips articles already loaded. Note: that law was replaced by Labour Law No. 14 of 2025 (in force since 1 September 2025); pass its file to load it (`data/laws/labor-14-2025.jsonl`). After changing the embedding model, add `--replace` ([ai.md](ai.md#online-model-openai)).
 
 ### 4. Optional: prepare the suggested questions
 

@@ -36,7 +36,7 @@ from services.rag.chat import (
     ask_stream,
     stream_error_event,
 )
-from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.rag.embedder import build_embedder
 from services.rag.presenter import ReplyKind
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
@@ -188,10 +188,13 @@ def cancel_client_request(
 
 
 @router.get("/lawyers", response_model=list[ClientLawyerResponse])
-def list_client_lawyers(db: Session = Depends(get_db)) -> list[ClientLawyerResponse]:
+def list_client_lawyers(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+) -> list[ClientLawyerResponse]:
     """Verified lawyers the client can send a request to (SCRUM-344), with
     their weekly slots (SCRUM-378; Africa/Cairo local times, no blocks)."""
-    lawyers = list_verified_lawyers(db)
+    lawyers = list_verified_lawyers(db, current_user.id)
     slots = weekly_slots_by_lawyer(db, [profile.id for profile, _ in lawyers])
     return [
         ClientLawyerResponse(
@@ -391,13 +394,7 @@ def get_chat_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProv
 
 def get_chat_embedder(settings: Settings = Depends(get_settings)) -> QueryEmbedder:
     """Embedding model for the legal assistant chat (overridable in tests)."""
-    return OllamaEmbedder(
-        model=settings.embedding_model,
-        api_base=settings.embedding_api_base
-        or settings.llm_api_base
-        or DEFAULT_API_BASE,
-        timeout=settings.llm_timeout_seconds,
-    )
+    return build_embedder(settings)
 
 
 def _chat_conversation(
@@ -460,8 +457,9 @@ async def ask_legal_assistant_stream(
     / 409 ``duplicate_request`` as JSON, never mid-stream); ``started`` and
     ``reply`` carry ``credits_remaining``. No answer (an ``error`` event, a
     failure reply, a disconnect before any ``claim``, or before the body
-    starts): the credit is given back. A disconnect after a ``claim`` was
-    sent keeps it (the client has part of the answer).
+    starts): the credit is given back. After a disconnect once a ``claim`` was
+    sent the answer is still finished and saved in the conversation, and the
+    credit is kept (given back if that answer failed).
     """
     conversation = _chat_conversation(db, payload, current_user)
     try:  # SCRUM-484: before the question is saved
@@ -479,6 +477,7 @@ async def ask_legal_assistant_stream(
         provider=bound,
         rag=_rag_settings(settings),
         cache=cache,
+        on_left=credit.settle,
     )
     return chat_stream_response(events, bound, credit, remaining)
 
@@ -499,8 +498,9 @@ def chat_stream_response(
     state = {"conversation_id": None, "delivered": False}
 
     def close() -> None:
-        """Settle what the stream left open (a disconnect): keep the credit once
-        a claim was sent, else give it back. A no-op once settled."""
+        """Settle what the stream left open: keep the credit once a claim was
+        sent, else give it back. A no-op once settled, as ``ask_stream`` does
+        itself when the client leaves (``on_left``)."""
         kind = ReplyKind.ANSWERED if state["delivered"] else None
         credit.settle(kind, state["conversation_id"])
 
@@ -797,7 +797,7 @@ def match_client_intake_lawyers(
     fixed Arabic "why suggested" line from profile data only (SCRUM-353)."""
     run = _owned_intake(db, intake_id, current_user)
     try:
-        found = match_intake(db, run, now=datetime.now(UTC))
+        found = match_intake(db, run, client_id=current_user.id, now=datetime.now(UTC))
     except SummaryNotApprovedError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

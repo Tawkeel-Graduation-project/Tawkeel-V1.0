@@ -417,7 +417,7 @@ async def ask_legal_assistant_stream(
     ``reply`` carry ``credits_remaining``. No answer (an ``error`` event, a
     failure reply, a disconnect before any ``claim``, or before the body
     starts): the credit is given back. A disconnect after a ``claim`` was
-    sent keeps it (the client has part of the answer).
+    sent keeps it: the client has part of the answer, saved as the reply.
     """
     conversation = _chat_conversation(db, payload, current_user)
     try:  # SCRUM-484: before the question is saved

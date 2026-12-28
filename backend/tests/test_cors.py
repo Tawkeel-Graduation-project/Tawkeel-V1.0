@@ -28,3 +28,17 @@ def test_frontend_origin_is_allowed() -> None:
 def test_other_origins_are_not() -> None:
     resp = preflight("https://evil.example")
     assert "access-control-allow-origin" not in resp.headers
+
+
+def test_a_question_may_carry_its_idempotency_key() -> None:
+    with TestClient(app) as client:
+        resp = client.options(
+            "/v1/client/chat",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,idempotency-key",
+            },
+        )
+    assert resp.status_code == 200
+    assert "idempotency-key" in resp.headers["access-control-allow-headers"].lower()

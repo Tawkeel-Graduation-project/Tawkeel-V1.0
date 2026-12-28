@@ -13,6 +13,7 @@ answering fails, and no transaction is held during the slow call.
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -32,11 +33,14 @@ from services.rag.presenter import (
     MESSAGES_AR,
     AssistantReply,
     ReplyClaim,
+    ReplyKind,
     present_outcome,
 )
 from services.rag.retrieval import PgVectorRetriever, QueryEmbedder
 from services.rag.schemas import GroundedClaim
 from services.rag.sources import SourceType
+
+logger = logging.getLogger(__name__)
 
 QA_CONVERSATION = "qa"
 _NOTICE_TEXTS = frozenset(str(text) for text in MESSAGES_AR.values())
@@ -192,6 +196,24 @@ def _finish(db: Session, conversation_id: uuid.UUID, reply: AssistantReply) -> N
     db.commit()
 
 
+def _keep_partial(
+    db: Session, conversation_id: uuid.UUID, sent: list[ReplyClaim]
+) -> None:
+    """The client left after some sentences: save those as the reply. The credit
+    is kept for them (SCRUM-542), and a resend is told to refresh to see it."""
+    try:
+        db.rollback()  # the answer may have left the session mid-transaction
+        partial = AssistantReply(
+            kind=ReplyKind.ANSWERED,
+            claims=sent,
+            has_unsupported_claims=not all(c.supported for c in sent),
+        )
+        _finish(db, conversation_id, partial)
+    except Exception:  # never hide why the stream stopped
+        db.rollback()
+        logger.exception("Saving a partial answer failed")
+
+
 async def ask(
     db: Session,
     *,
@@ -303,10 +325,14 @@ async def ask_stream(
         context=redaction_context("conversation", conversation_id),  # SCRUM-532
     )
 
+    sent: list[ReplyClaim] = []
+    cut = False
+
     def claim_event(claim: GroundedClaim) -> dict[str, Any]:
         shown = ReplyClaim(
             text=claim.text, source_ids=claim.source_ids, supported=claim.supported
         )
+        sent.append(shown)
         return {"type": "claim", "claim": shown.model_dump(mode="json")}
 
     try:
@@ -322,6 +348,9 @@ async def ask_stream(
         while not claims.empty():  # sentences finished just before the end
             yield claim_event(claims.get_nowait())
         outcome = task.result()
+    except (GeneratorExit, asyncio.CancelledError):
+        cut = True
+        raise
     finally:
         if not task.done():  # client went away: stop the model call
             task.cancel()
@@ -336,6 +365,8 @@ async def ask_stream(
                         await asyncio.wait({task})
                 except asyncio.CancelledError:
                     pass
+        if cut and sent:
+            _keep_partial(db, conversation_id, sent)
     reply = present_outcome(outcome)
     _finish(db, conversation_id, reply)
     yield {"type": "reply", "reply": reply.model_dump(mode="json")}

@@ -333,6 +333,53 @@ class TestAskStream:
                 await pending
         assert stopped.is_set()
 
+    async def test_a_client_gone_after_a_sentence_keeps_it_as_the_reply(self) -> None:
+        """SCRUM-542 review: the credit is kept once a sentence was sent, so
+        what was sent is saved; a resend then has a reply to refresh to."""
+        import asyncio
+
+        async def fake_answer(question, *, on_claim, **kwargs):
+            on_claim(grounded("مهلة الإخطار شهران."))
+            await asyncio.sleep(10)  # still writing when the client leaves
+
+        db = Mock(spec=Session)
+        with patch.object(chat_svc, "answer_question", fake_answer):
+            events = ask_stream(
+                db,
+                user_id=uuid.uuid4(),
+                conversation=None,
+                question="ما مهلة الإخطار؟",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+            )
+            assert (await events.__anext__())["type"] == "started"
+            assert (await events.__anext__())["type"] == "claim"
+            await events.aclose()  # the client went away
+        saved = [m for m in added(db, Message) if m.sender == "assistant"]
+        assert [m.content for m in saved] == ["مهلة الإخطار شهران."]
+
+    async def test_a_client_gone_before_any_sentence_saves_no_reply(self) -> None:
+        import asyncio
+
+        async def fake_answer(question, **kwargs):
+            await asyncio.sleep(10)
+
+        db = Mock(spec=Session)
+        with patch.object(chat_svc, "answer_question", fake_answer):
+            events = ask_stream(
+                db,
+                user_id=uuid.uuid4(),
+                conversation=None,
+                question="ما مهلة الإخطار؟",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+            )
+            await events.__anext__()
+            await events.aclose()
+        assert [m.sender for m in added(db, Message)] == ["user"]
+
     async def test_a_cancelled_stream_waits_without_spinning(self) -> None:
         """SCRUM-542 review: under Starlette's task group anyio cancels the
         waiting task again on every tick; the wait for the answer must not

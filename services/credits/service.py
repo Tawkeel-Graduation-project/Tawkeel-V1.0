@@ -178,7 +178,9 @@ def _locked_account(
             )
         return account
     period = cairo_month(now).key
-    if account.period != period:
+    # Only forward ("YYYY-MM" sorts by date): a request that read the clock
+    # before the new month's grant, then waited for the lock, changes nothing.
+    if account.period is None or account.period < period:
         top_up = policy.monthly - account.balance
         if top_up > 0:
             _add(

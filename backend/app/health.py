@@ -2,8 +2,8 @@
 
 A background task runs the checks (``keep_readiness_fresh``), so the answer needs
 no admin and no login. ``GET /admin/health/ready`` runs them on demand and says which
-part failed. ``GET /health/ready`` is public: it never runs one, it only repeats
-whether the last result in this process was ready (``app.core.readiness``).
+part failed. ``GET`` and ``HEAD /health/ready`` are public: they never run one, they
+only repeat whether the last result in this process was ready (``app.core.readiness``).
 """
 
 import asyncio
@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.client.router import get_chat_embedder, get_chat_provider
 from app.core.config import get_settings
 from app.core.readiness import (
-    REFRESH_SECONDS,
+    MAX_AGE_INTERVALS,
     Probes,
     Readiness,
     ReadinessDetails,
@@ -27,7 +27,7 @@ from app.core.readiness import (
     embeddings_settings,
     quick_settings,
 )
-from app.db.session import dispose_probe_engine, get_db, probe_session
+from app.db.session import get_db, probe_session
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -52,12 +52,12 @@ async def _refresh_forever() -> None:
             await readiness.check(probe_session, *get_readiness_probes())
         except Exception as exc:  # keep going; the result gets too old meanwhile
             logger.error("Readiness: the check did not run: %s", type(exc).__name__)
-        await asyncio.sleep(REFRESH_SECONDS)
+        await asyncio.sleep(get_settings().readiness_interval_seconds)
 
 
 @asynccontextmanager
 async def keep_readiness_fresh() -> AsyncIterator[None]:
-    """Check now and then every ``REFRESH_SECONDS`` while the app runs."""
+    """Check now and then every ``READINESS_INTERVAL_SECONDS`` while the app runs."""
     task = asyncio.create_task(_refresh_forever())
     try:
         yield
@@ -65,12 +65,6 @@ async def keep_readiness_fresh() -> AsyncIterator[None]:
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
-
-
-def close_readiness() -> None:
-    """Free what the checks hold, at shutdown."""
-    readiness.close()
-    dispose_probe_engine()
 
 
 async def readiness_result(
@@ -89,6 +83,17 @@ async def readiness_result(
     return result
 
 
+def _last_answer() -> tuple[int, ReadinessResponse]:
+    """From memory only: this never starts a check."""
+    last = readiness.last
+    max_age = MAX_AGE_INTERVALS * get_settings().readiness_interval_seconds
+    ready = last is not None and last.status == "ready" and readiness.is_fresh(max_age)
+    return (200 if ready else 503), ReadinessResponse(
+        status="ready" if ready else "not_ready",
+        checked_at=last.checked_at if last else None,
+    )
+
+
 @router.get(
     "/health/ready",
     response_model=ReadinessResponse,
@@ -97,11 +102,15 @@ async def readiness_result(
 async def readiness_check(response: Response) -> ReadinessResponse:
     """The last result: 200 if the assistant could answer then, 503 if not, if no
     check has run yet, or if the result is too old. Never starts a check."""
-    last = readiness.last
-    ready = last is not None and last.status == "ready" and readiness.is_fresh
-    if not ready:
-        response.status_code = 503
-    return ReadinessResponse(
-        status="ready" if ready else "not_ready",
-        checked_at=last.checked_at if last else None,
-    )
+    response.status_code, answer = _last_answer()
+    return answer
+
+
+@router.head(
+    "/health/ready",
+    response_class=Response,
+    responses={503: {"description": "Not ready"}},
+)
+async def readiness_status() -> Response:
+    """The status code of ``GET /health/ready`` with no body, for uptime monitors."""
+    return Response(status_code=_last_answer()[0])

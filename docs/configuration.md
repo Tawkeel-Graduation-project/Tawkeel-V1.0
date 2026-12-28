@@ -64,6 +64,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
 | `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (5 to 120; less is rejected at startup) after it expires or reaches the idle limit, by the database's clock, so a session in use is never deleted mid-request |
 | `GUEST_CLEANUP_BATCH_SIZE` | `100` | Due guest sessions the cleanup job looks up at a time (1 to 5000); each is deleted in its own transaction. Also the redaction mappings without a conversation deleted per transaction |
+| `READINESS_INTERVAL_SECONDS` | `60` | Seconds between two background readiness checks (60 to 3600). `/health/ready` says `not_ready` when the last result is older than three intervals, so a longer interval also notices an outage later. Raise it to save calls, for example on Render's free tier ([setup.md](setup.md#configure-and-run-locally)) |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
 | `API_UNVERSIONED_SUNSET` | `2027-02-15` | Planned removal date (`YYYY-MM-DD`) of the API paths without `/v1`, announced in their `Sunset` header; not before 2026-12-25. Nothing is switched off automatically. See [api-versioning.md](api-versioning.md) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |

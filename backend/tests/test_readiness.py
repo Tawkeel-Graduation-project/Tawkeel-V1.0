@@ -2,9 +2,15 @@
 database, model or network here."""
 
 import asyncio
+import io
+import json
 import logging
+import os
+import subprocess
+import sys
 import threading
 import time
+import urllib.error
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,8 +18,13 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from services.llm.exceptions import LLMConfigurationError, ModelUnverifiedError
+from pydantic import ValidationError
+from services.llm.exceptions import (
+    LLMConfigurationError,
+    ModelUnverifiedError,
+)
 from services.llm.providers.mock import MockLLMProvider
+from services.rag.embedder import EmbeddingError
 
 import app as app_package
 import app.main as app_main
@@ -253,7 +264,9 @@ async def test_the_timer_repeats_one_run_at_a_time_and_survives_errors(
             running -= 1
 
     monkeypatch.setattr(health, "readiness", Counting())
-    monkeypatch.setattr(health, "REFRESH_SECONDS", 0.01)
+    settings = Mock(readiness_interval_seconds=0.01)
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
+    monkeypatch.setattr(health, "get_readiness_probes", lambda: (Embedder, Mock()))
     async with health.keep_readiness_fresh():
         async with asyncio.timeout(10):
             while runs < 4:
@@ -265,50 +278,157 @@ async def test_the_timer_repeats_one_run_at_a_time_and_survives_errors(
     assert runs == stopped
 
 
-def test_an_old_result_is_not_ready(get, monkeypatch) -> None:
+@pytest.mark.parametrize("interval", [60, 600])
+def test_an_old_result_is_not_ready(get, monkeypatch, interval) -> None:
+    """Older than three intervals."""
     checked_at = get().json()["checked_at"]
+    settings = Settings(readiness_interval_seconds=interval)
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
     client, now = TestClient(app), time.monotonic()
     for age, code, status in (
-        (ready.MAX_AGE_SECONDS - 5, 200, "ready"),
-        (ready.MAX_AGE_SECONDS + 5, 503, "not_ready"),
+        (3 * interval - 5, 200, "ready"),
+        (3 * interval + 5, 503, "not_ready"),
     ):
         last = (now - age, health.readiness.last)
         monkeypatch.setattr(health.readiness, "_last", last)
         response = client.get("/health/ready")
         assert response.status_code == code
         assert response.json() == {"status": status, "checked_at": checked_at}
+        assert client.head("/health/ready").status_code == code
 
 
 def test_a_working_timer_never_lets_a_result_get_too_old() -> None:
-    oldest = ready.REFRESH_SECONDS + ready.CACHE_SECONDS + ready.CHECK_TIMEOUT_SECONDS
-    assert oldest < ready.MAX_AGE_SECONDS
+    assert Settings.model_fields["readiness_interval_seconds"].default == 60
+    with pytest.raises(ValidationError):
+        Settings(readiness_interval_seconds=59)
+    shortest = 60  # the margin only grows with the interval
+    oldest = shortest + ready.CACHE_SECONDS + ready.CHECK_TIMEOUT_SECONDS
+    assert oldest < ready.MAX_AGE_INTERVALS * shortest
 
 
-def test_shutdown_ends_the_probe_threads_and_the_engine(monkeypatch) -> None:
-    _stand_ins(monkeypatch, Embedder())
-    disposed = Mock()
-    monkeypatch.setattr(health, "dispose_probe_engine", disposed)
-    _sign_in("admin")
-    checker = health.readiness
-    probes = (checker._database_probe, checker._embeddings_probe, checker._llm_probe)
-    try:
-        for _ in range(2):  # the second start works too
-            monkeypatch.setattr(checker, "_last", None)
-            app.dependency_overrides[get_readiness_probes] = lambda: (
-                Embedder,
-                MockLLMProvider,
-            )
-            with TestClient(app) as client:
-                assert client.get("/admin/health/ready").status_code == 200
-                threads = [t for p in probes for t in p._executor._threads]
-                assert len(threads) == 3
-            for thread in threads:
-                thread.join(5)
-                assert not thread.is_alive()
-            assert [p._executor for p in probes] == [None] * 3
-    finally:
+def test_head_gives_the_same_status_with_no_body_and_runs_no_check(
+    get, monkeypatch
+) -> None:
+    embedder, provider = Embedder(), Mock(wraps=MockLLMProvider())
+    client = TestClient(app)
+    monkeypatch.setattr(health, "readiness", ready.Readiness())
+    for prepare, code in (
+        (lambda: None, 503),  # no check has run yet
+        (lambda: get(embedder=embedder, provider=provider), 200),
+        (lambda: get(embedder=embedder, provider=DownModel()), 503),
+    ):
+        prepare()
         app.dependency_overrides.clear()
-    assert disposed.call_count == 2
+        database = Mock()
+        monkeypatch.setattr(ready, "check_database", database)
+        provider.reset_mock()
+        calls = embedder.calls
+        for _ in range(3):
+            response = client.head("/health/ready")
+            assert (response.status_code, response.content) == (code, b"")
+            assert client.get("/health/ready").status_code == code
+        assert embedder.calls == calls
+        assert not provider.mock_calls and not database.mock_calls
+
+
+def test_head_does_not_widen_cors() -> None:
+    response = TestClient(app).options(
+        "/health/ready",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "HEAD",
+        },
+    )
+    assert "HEAD" not in response.headers["access-control-allow-methods"]
+
+
+HANGING_PROCESS = """
+import asyncio, sys, time
+from unittest.mock import Mock
+from services.llm.providers.mock import MockLLMProvider
+from app import health
+from app.core import readiness as ready
+
+class Stuck:
+    async def embed_query(self, _text):
+        print("stuck", flush=True)
+        await asyncio.to_thread(time.sleep, 60)
+
+ready.check_database = lambda _factory: time.sleep(60)
+health.get_readiness_probes = lambda: (Stuck, MockLLMProvider)
+
+async def main():
+    async with health.keep_readiness_fresh():
+        await asyncio.sleep(1)
+
+asyncio.run(main())
+print("end", flush=True)
+"""
+
+
+def test_a_stuck_check_does_not_hold_up_the_exit() -> None:
+    """Docker kills the process 10 seconds after asking it to stop."""
+    backend = Path(__file__).resolve().parents[1]
+    path = os.pathsep.join((str(backend), str(backend.parent)))
+    process = subprocess.Popen(
+        [sys.executable, "-c", HANGING_PROCESS],
+        cwd=backend,
+        env=os.environ | {"PYTHONPATH": path},
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout.readline().strip() == "stuck"
+        assert process.stdout.readline().strip() == "end"
+        assert process.wait(timeout=8) == 0
+    finally:
+        process.kill()
+        process.stdout.close()
+
+
+def test_a_brief_openai_error_does_not_fail_the_embeddings(monkeypatch) -> None:
+    vector = {"data": [{"index": 0, "embedding": [0.1] * EMBEDDING_DIMENSIONS}]}
+    settings = Settings(
+        embedding_provider="openai",
+        openai_api_key="sk-1",
+        llm_allow_unredacted=True,
+        llm_retry_backoff_seconds=30,  # the chat's; the check has its own
+    )
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
+    monkeypatch.setattr("services.llm.providers.local.time.sleep", lambda _s: None)
+    for errors, works in ((1, True), (2, False)):
+        calls = []
+
+        def urlopen(request, timeout, errors=errors, calls=calls):
+            calls.append(timeout)
+            if len(calls) <= errors:
+                raise urllib.error.HTTPError(
+                    request.full_url, 503, "busy", {}, io.BytesIO(b"{}")
+                )
+            return io.BytesIO(json.dumps(vector).encode())
+
+        monkeypatch.setattr("urllib.request.urlopen", urlopen)
+        build_embedder, _build_provider = get_readiness_probes()
+        check = ready._embeddings(build_embedder)
+        if works:
+            asyncio.run(check)
+        else:
+            with pytest.raises(EmbeddingError):
+                asyncio.run(check)
+        assert calls == [5.0, 5.0]
+
+
+def test_no_probe_thread_is_left_and_shutdown_disposes_the_engine(
+    get, monkeypatch
+) -> None:
+    disposed = Mock()
+    monkeypatch.setattr(app_main, "dispose_probe_engine", disposed)
+    assert get().status_code == 200
+    disposed.assert_called_once_with()
+    deadline = time.monotonic() + 5
+    while any(t.name.startswith("readiness-") for t in threading.enumerate()):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
 
 
 def test_reasons_stay_out_of_the_response_and_secrets_out_of_the_log(
@@ -358,7 +478,8 @@ def test_embeddings_get_time_for_a_cold_start(monkeypatch) -> None:
         settings = ready.embeddings_settings(Settings(llm_timeout_seconds=configured))
         assert settings.llm_timeout_seconds == expected
     online = ready.embeddings_settings(Settings(openai_timeout_seconds=30))
-    assert online.openai_timeout_seconds == online.openai_total_deadline_seconds == 5
+    assert online.openai_timeout_seconds == 5
+    assert online.openai_total_deadline_seconds == 11 < ready.CHECK_TIMEOUT_SECONDS
 
 
 @pytest.mark.parametrize(

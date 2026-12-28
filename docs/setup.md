@@ -45,13 +45,14 @@ Check health from another terminal:
 ```sh
 curl -f http://localhost:8000/health
 curl http://localhost:8000/health/ready
+curl -I http://localhost:8000/health/ready   # only the status code
 ```
 
 `/health` only says the process is up; use it for a host's health check. `GET /v1/admin/health/ready`, signed in as an admin, tries what a legal answer needs right now and says `ok`, `failed` or `skipped` for `database`, `migrations`, `law_articles`, `embeddings` and `llm`; a result is reused for 30 seconds. The reason for a failure is only in the backend log. It can take about a minute when Ollama has to load the embedding model.
 
-The backend also runs these checks by itself, when it starts and then every 60 seconds, one run at a time. No login is needed, so it keeps working when the login's database is down. With OpenAI embeddings each run embeds one word, which is a real (very small) call.
+The backend also runs these checks by itself, when it starts and then every `READINESS_INTERVAL_SECONDS` (60), one run at a time. One brief `429` or `5xx` from OpenAI is tried again within the same run. No login is needed, so it keeps working when the login's database is down. With OpenAI embeddings each run embeds one word, which is a real (very small) call: raise the interval to make fewer, for example on Render's free tier.
 
-`/health/ready` is public, so a request **never runs a check**: it repeats the last result in that backend process as `ready` (200) or `not_ready` (503), with the time of that check in `checked_at`. It is `not_ready` with `checked_at: null` until the first run ends, and also when the last result is more than 180 seconds old, because the timer then no longer works.
+`/health/ready` is public, so a request **never runs a check**: it repeats the last result in that backend process as `ready` (200) or `not_ready` (503), with the time of that check in `checked_at`. It is `not_ready` with `checked_at: null` until the first run ends, and also when the last result is older than three intervals (180 seconds by default), because the timer then no longer works. `HEAD /health/ready` gives the same status code without a body, for uptime monitors.
 
 `llm` is `ok` with the mock provider too; with a local model it needs the configured model to be listed by the server (`/v1/models`). With OpenAI it reads the configured model (`GET /v1/models/{model}`), which a restricted key may only do with the **Models: Read** permission; without it OpenAI answers `403` and `llm` is `skipped`: not verified, never `ok`, and it doesn't make the app `not_ready` (the log says so). Any other `403`, such as an unsupported country, is `failed`. `migrations` compares the database with the migration files in the image; if they are missing it is `skipped`, or `failed` with `APP_ENV=production`. The checks do not cover the spending limit, or whether the articles were embedded with the current model.
 

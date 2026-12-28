@@ -652,6 +652,19 @@ async def test_health_check_fails_without_trying_the_bare_url(net, code) -> None
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("code", [429, 500, 503])
+async def test_health_check_tries_one_brief_error_again(net, monkeypatch, code) -> None:
+    monkeypatch.setattr("services.llm.providers.openai.time", net)
+    net.outcomes = [_http_error(code), b"{}"]
+    assert await _provider().health_check() is True
+    assert net.sleeps == [1.0]
+
+    net.outcomes = [_http_error(code), _http_error(code), b"{}"]
+    assert await _provider().health_check() is False
+    assert len(net.requests) == 4  # two each time, never a third
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("code", [None, "missing_scope"])
 async def test_a_key_that_only_cannot_read_models_is_unverified(net, code) -> None:
     """It may still be allowed to chat: neither healthy nor failed."""

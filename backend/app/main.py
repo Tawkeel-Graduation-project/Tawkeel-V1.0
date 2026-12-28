@@ -35,8 +35,9 @@ from app.core.versioning import (
     api_path,
 )
 from app.core.warmup import start_warmup
+from app.db.session import dispose_probe_engine
 from app.guest.router import router as guest_router
-from app.health import close_readiness, keep_readiness_fresh
+from app.health import keep_readiness_fresh
 from app.health import router as health_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
@@ -81,7 +82,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         async with keep_readiness_fresh():
             yield
     finally:
-        close_readiness()
+        dispose_probe_engine()  # the check threads end by themselves
 
 
 app = FastAPI(title="Tawkeel Backend", lifespan=lifespan)

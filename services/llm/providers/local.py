@@ -38,6 +38,9 @@ from services.llm.models import (
 )
 from services.llm.provider import BaseLLMProvider
 
+# A longer list is cut, so it no longer parses and the health check says no.
+MAX_MODELS_BYTES = 1_000_000
+
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
@@ -414,7 +417,8 @@ class LocalLLMProvider(BaseLLMProvider):
                     self._api_url("models"), headers=self._auth_headers()
                 )
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    listed = {model["id"] for model in json.load(resp)["data"]}
+                    answer = json.loads(resp.read(MAX_MODELS_BYTES))
+                listed = {model["id"] for model in answer["data"]}
             except Exception:
                 return False
             # Ollama lists "qwen2.5" as "qwen2.5:latest".

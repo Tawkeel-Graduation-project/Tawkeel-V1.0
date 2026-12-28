@@ -3,18 +3,20 @@
 ``/health`` only says that the process runs, and stays the host's liveness
 check: restarting the app does not repair a model that is down. This one tries
 each thing a legal answer needs. A background timer runs the checks every
-``REFRESH_SECONDS`` (``app.health.keep_readiness_fresh``), and an admin can with
-``GET /admin/health/ready``, which shows ``ok``, ``failed`` or ``skipped`` per part;
-the reason for a failure is in the server log. Results are reused for
+``READINESS_INTERVAL_SECONDS`` (``app.health.keep_readiness_fresh``), and an admin
+can with ``GET /admin/health/ready``, which shows ``ok``, ``failed`` or ``skipped``
+per part; the reason for a failure is in the server log. Results are reused for
 ``CACHE_SECONDS``. The public endpoint only repeats the last result, as ready or
 not, so an anonymous request never reaches the database or a model. A result older
-than ``MAX_AGE_SECONDS`` counts as not ready: the timer has stopped or is stuck.
+than ``MAX_AGE_INTERVALS`` intervals counts as not ready: the timer has stopped or is
+stuck.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -39,10 +41,9 @@ from app.db.vector_store import validate_embedding
 logger = logging.getLogger(__name__)
 
 CACHE_SECONDS = 30.0
-REFRESH_SECONDS = 60.0
-# More than REFRESH_SECONDS + CACHE_SECONDS + CHECK_TIMEOUT_SECONDS, the oldest a
-# result gets while the timer works.
-MAX_AGE_SECONDS = 180.0
+# With the shortest interval (60s) this is more than interval + CACHE_SECONDS +
+# CHECK_TIMEOUT_SECONDS, the oldest a result gets while the timer works.
+MAX_AGE_INTERVALS = 3
 PROVIDER_TIMEOUT_SECONDS = 5.0
 # Ollama unloads an idle embedding model, and loading it again on a CPU can take
 # much longer than 5 seconds.
@@ -76,9 +77,20 @@ def quick_settings(settings: Settings) -> Settings:
 
 def embeddings_settings(settings: Settings) -> Settings:
     """Like ``quick_settings``, with time for a local model to load, but never
-    more than a real question gets."""
-    timeout = min(EMBEDDINGS_TIMEOUT_SECONDS, settings.llm_timeout_seconds)
-    return quick_settings(settings).model_copy(update={"llm_timeout_seconds": timeout})
+    more than a real question gets. OpenAI may answer one brief 429 or 5xx, so it
+    gets a second attempt."""
+    backoff = 0.5
+    return quick_settings(settings).model_copy(
+        update={
+            "llm_timeout_seconds": min(
+                EMBEDDINGS_TIMEOUT_SECONDS, settings.llm_timeout_seconds
+            ),
+            "llm_max_attempts": 2,
+            "llm_retry_backoff_seconds": backoff,
+            # Room for both attempts and the pause; a retry must fit in it.
+            "openai_total_deadline_seconds": 2 * PROVIDER_TIMEOUT_SECONDS + 1,
+        }
+    )
 
 
 class ReadinessResponse(BaseModel):
@@ -166,41 +178,77 @@ async def _llm(build: Callable[[], BaseLLMProvider]) -> None:
         raise CheckFailed("the model did not answer its health check")
 
 
+def _start_daemon(
+    name: str, call: Callable[[], T]
+) -> tuple[Future[T], threading.Thread]:
+    """Python waits for every other kind of thread before the process ends, those of
+    a ``ThreadPoolExecutor`` too, so a hung check would hold up a shutdown."""
+    future: Future[T] = Future()
+
+    def work() -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = call()
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    thread = threading.Thread(target=work, name=name, daemon=True)
+    thread.start()
+    return future, thread
+
+
+class _DaemonExecutor(ThreadPoolExecutor):
+    """For ``to_thread`` in a check: one daemon thread per call. (A subclass because
+    asyncio accepts nothing else as its default executor.)"""
+
+    def __init__(self) -> None:
+        super().__init__(1)
+        self._started: list[threading.Thread] = []
+
+    def submit(self, fn, /, *args, **kwargs):
+        future, thread = _start_daemon("readiness-call", lambda: fn(*args, **kwargs))
+        self._started.append(thread)
+        return future
+
+    def wait(self) -> None:
+        for thread in self._started:
+            thread.join()
+
+
 def _in_thread(check: Coroutine[Any, Any, None]) -> None:
     """Run an async check in the probe's own thread. The time limit ends a hung
-    await; ``asyncio.run`` then waits for any blocking call the check started
-    with ``to_thread``, so the probe counts as running until that ends too."""
+    await. Then wait for any blocking call the check started with ``to_thread``, so
+    the probe counts as running until that ends too."""
+    executor = _DaemonExecutor()
 
     async def limited() -> None:
+        asyncio.get_running_loop().set_default_executor(executor)
         await asyncio.wait_for(check, CHECK_TIMEOUT_SECONDS)
 
-    asyncio.run(limited())
+    try:
+        asyncio.run(limited())
+    finally:
+        executor.wait()
 
 
 class _Probe(Generic[T]):
-    """One check in its own thread, never twice at the same time. A thread can't
-    be stopped, so one that timed out may still be running: the next call waits
-    for that one instead of starting another next to it."""
+    """One check in its own daemon thread, never twice at the same time. A thread
+    can't be stopped, so one that timed out may still be running: the next call
+    waits for that one instead of starting another next to it."""
 
     def __init__(self, name: str) -> None:
         self._name = f"readiness-{name}"
-        self._executor: ThreadPoolExecutor | None = None
         self.running: Future[T] | None = None
 
     async def run(self, check: Callable[[], T]) -> T:
         if self.running is None or self.running.done():
-            if self._executor is None:
-                self._executor = ThreadPoolExecutor(1, thread_name_prefix=self._name)
-            self.running = self._executor.submit(check)
+            self.running, _thread = _start_daemon(self._name, check)
         return await asyncio.wait_for(
             asyncio.wrap_future(self.running), CHECK_TIMEOUT_SECONDS
         )
-
-    def close(self) -> None:
-        """Let the thread end, without waiting for a check that hangs."""
-        if self._executor is not None:
-            self._executor.shutdown(wait=False, cancel_futures=True)
-            self._executor = None
 
 
 class Readiness:
@@ -218,18 +266,12 @@ class Readiness:
         """The last result, however old; None before the first run."""
         return self._last[1] if self._last else None
 
-    @property
-    def is_fresh(self) -> bool:
+    def is_fresh(self, max_age_seconds: float) -> bool:
         """The last result is recent enough to believe."""
         return (
             self._last is not None
-            and time.monotonic() - self._last[0] <= MAX_AGE_SECONDS
+            and time.monotonic() - self._last[0] <= max_age_seconds
         )
-
-    def close(self) -> None:
-        """At shutdown. A later check starts new threads."""
-        for probe in (self._database_probe, self._embeddings_probe, self._llm_probe):
-            probe.close()
 
     async def _database(
         self, session_factory: SessionFactory

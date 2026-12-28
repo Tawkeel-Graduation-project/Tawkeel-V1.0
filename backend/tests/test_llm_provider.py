@@ -2,6 +2,7 @@
 
 import io
 import json
+import urllib.error
 
 import pytest
 from pydantic import ValidationError
@@ -333,6 +334,38 @@ async def test_local_provider_health_check_offline() -> None:
     )
     healthy = await provider.health_check()
     assert healthy is False
+
+
+@pytest.mark.anyio
+async def test_local_provider_health_check_sends_the_key_and_fails_on_401(
+    monkeypatch,
+) -> None:
+    sent = []
+
+    def urlopen(request, timeout):
+        sent.append(request.get_header("Authorization"))
+        raise urllib.error.HTTPError(
+            request.full_url, 401, "Unauthorized", {}, io.BytesIO(b"{}")
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    provider = LocalLLMProvider(
+        model_name="m", api_base="http://h:11434", api_key="test-key"
+    )
+    assert await provider.health_check() is False
+    assert sent == ["Bearer test-key"]
+
+
+@pytest.mark.anyio
+async def test_local_provider_health_check_reads_a_limited_answer(monkeypatch) -> None:
+    padded = _models("m")[:-1] + b" " * 1_000_000 + b"}"
+    answers = [_models("m"), padded]
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda _request, timeout: io.BytesIO(answers.pop(0))
+    )
+    provider = LocalLLMProvider(model_name="m", api_base="http://h:11434")
+    assert await provider.health_check() is True
+    assert await provider.health_check() is False
 
 
 def _models(*ids: str) -> bytes:

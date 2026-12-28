@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +33,7 @@ from services.llm.providers.local import LocalLLMProvider
 DEFAULT_OPENAI_API_BASE = "https://api.openai.com"
 
 MAX_ERROR_BYTES = 8192
+HEALTH_RETRY_SECONDS = 1.0
 
 logger = logging.getLogger(__name__)
 
@@ -130,9 +132,10 @@ class OpenAIProvider(LocalLLMProvider):
         """The key works and this model exists: a retired one fails here. So does
         a 403 (an unsupported country, a blocked project), except when the key only
         lacks the permission to read models: it may still be allowed to chat, so
-        that raises ``ModelUnverifiedError``."""
+        that raises ``ModelUnverifiedError``. One 429 or 5xx is tried again, as the
+        chat would."""
 
-        def _check() -> bool:
+        def _check(may_retry: bool = True) -> bool:
             model = urllib.parse.quote(self._model_name, safe="")
             try:
                 req = urllib.request.Request(
@@ -149,9 +152,12 @@ class OpenAIProvider(LocalLLMProvider):
                         "give it the Models: Read permission"
                     ) from None
                 logger.warning("OpenAI health check: HTTP %d", exc.code)
-                return False
+                if not may_retry or not (exc.code == 429 or exc.code >= 500):
+                    return False
             except Exception:  # like the local check: any error is a "no"
                 return False
+            time.sleep(HEALTH_RETRY_SECONDS)
+            return _check(may_retry=False)
 
         return await asyncio.to_thread(_check)
 

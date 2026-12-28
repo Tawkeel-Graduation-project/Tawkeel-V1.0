@@ -126,6 +126,11 @@ class Settings(BaseSettings):
     # Due sessions looked up at a time (each is deleted in its own transaction).
     guest_cleanup_batch_size: int = Field(default=100, ge=1, le=5000)
 
+    # Seconds between two background readiness checks (SCRUM-444). A result older
+    # than three intervals counts as not ready. At least 60: a check can take a
+    # minute, and three shorter intervals could end before the next result.
+    readiness_interval_seconds: int = Field(default=60, ge=60, le=3600)
+
     # AI endpoint rate limiting (SCRUM-520)
     ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)
     ai_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)

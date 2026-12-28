@@ -248,9 +248,15 @@ def _play(
             Document(owner_id=client_id, type="upload"),
             Document(owner_id=lawyer_user, case_id=case.id, type="case_prep"),
             Meeting(request_id=request.id, starts_at=start, ends_at=start),
-            Notification(user_id=client_id, type="x", message="x"),
             Notification(
-                user_id=lawyer_user, request_id=request.id, type="x", message="x"
+                user_id=client_id, type="request_accepted", target_type="request"
+            ),
+            Notification(
+                user_id=lawyer_user,
+                request_id=request.id,
+                type="request_received",
+                target_type="request",
+                target_id=request.id,
             ),
             EmailToken(
                 user_id=client_id,

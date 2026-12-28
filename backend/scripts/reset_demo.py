@@ -7,10 +7,10 @@ Run from backend/, with DATABASE_URL and DEMO_PASSWORD set:
     uv run python -m scripts.reset_demo --yes       # a remote database: also asks
                                                     # you to type its name
 
-Deletes what the demo accounts produced (chats, intakes, requests, cases and
-their notes, meetings, documents, notifications), then restores the accounts as
-``scripts.seed --demo`` does. ``RESET_RULES`` says what happens to every table
-linked to a user; a test fails when a new one is missing.
+Deletes what the demo accounts produced (chats, claimed guest sessions, intakes,
+requests, cases and their notes, meetings, documents, notifications), then restores
+the accounts as ``scripts.seed --demo`` does. ``RESET_RULES`` says what happens to
+every table linked to a user; a test fails when a new one is missing.
 
 Only demo accounts are touched (``scripts.demo_data``: fixed id and email). A
 request between a demo account and a real person is that person's data too: it
@@ -36,6 +36,7 @@ from app.db.models import (
     Conversation,
     Document,
     EmailToken,
+    GuestSession,
     LlmUsage,
     Meeting,
     Message,
@@ -78,6 +79,7 @@ RESET_RULES: dict[str, str] = {
     "redaction_placeholders": "deleted with their conversation or case",
     "email_tokens": "deleted",
     "refresh_tokens": "deleted; the demo accounts are signed out everywhere",
+    "guest_sessions": "deleted when a demo account claimed them",
     "consents": "kept (append-only); the link to a deleted request is cleared",
     "audit_events": (
         "kept (append-only); links to deleted rows are cleared and case-note "
@@ -189,6 +191,12 @@ def reset_demo(session: Session, password: str) -> ResetResult:
     run(
         "refresh_tokens",
         delete(RefreshToken).where(RefreshToken.user_id.in_(DEMO_USER_IDS)),
+    )
+    # A claim moved the chats to the account (SCRUM-544): only the ended session
+    # is left here. An unclaimed session belongs to nobody known, so it stays.
+    run(
+        "guest_sessions",
+        delete(GuestSession).where(GuestSession.claimed_by_user_id.in_(DEMO_USER_IDS)),
     )
     run(
         "notifications",

@@ -3,13 +3,15 @@ demo accounts' rows ever change."""
 
 import os
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from services.accounts.demo import DEMO_EMAIL_DOMAIN
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.audit.timeline import request_timeline
+from services.guest.claim import claim_guest_session
+from services.guest.sessions import TOKEN_PREFIX, hash_value
 from services.intake.agent import new_intake_state
 from services.intake.summary import approve_summary
 from services.matching.service import match_intake
@@ -39,6 +41,7 @@ from app.db.models import (
     Conversation,
     Document,
     EmailToken,
+    GuestSession,
     LawyerProfile,
     LlmUsage,
     Meeting,
@@ -581,6 +584,47 @@ def test_reset_ends_every_demo_session_and_no_other(demo) -> None:
     finally:
         app.dependency_overrides.clear()
     assert _count(demo, RefreshToken, RefreshToken.user_id == real.id) == 1
+
+
+def test_reset_deletes_only_the_guest_sessions_a_demo_account_claimed(demo) -> None:
+    real = _real_user(demo, "client")
+    now = datetime.now(UTC)
+    sessions, chats = {}, {}
+    for owner, user_id in (
+        ("demo", CLIENT.user_id),
+        ("real", real.id),
+        ("nobody", None),
+    ):
+        token = TOKEN_PREFIX + uuid.uuid4().hex
+        session = GuestSession(
+            token_hash=hash_value(token),
+            device_hash=uuid.uuid4().hex,
+            expires_at=now + timedelta(hours=1),
+        )
+        demo.add(session)
+        demo.flush()
+        chat = Conversation(guest_session_id=session.id, type="qa")
+        demo.add(chat)
+        demo.flush()
+        demo.add(Message(conversation_id=chat.id, sender="user", content="سؤال"))
+        demo.flush()
+        sessions[owner], chats[owner] = session.id, chat.id
+        if user_id:
+            moved = claim_guest_session(
+                demo, token, user_id=user_id, idle=timedelta(minutes=30)
+            )
+            assert moved == [chat.id]
+    demo.commit()
+
+    result = reset_demo(demo, PASSWORD)
+    demo.commit()
+
+    assert result.counts["guest_sessions"] == 1
+    for model, ids in ((GuestSession, sessions), (Conversation, chats)):
+        left = set(demo.scalars(select(model.id).where(model.id.in_(ids.values()))))
+        assert left == {ids["real"], ids["nobody"]}
+    messages = Message.conversation_id.in_(chats.values())
+    assert _count(demo, Message, messages) == 2
 
 
 def test_reset_twice_and_the_demo_can_be_played_again(demo) -> None:

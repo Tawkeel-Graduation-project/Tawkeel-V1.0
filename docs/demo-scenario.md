@@ -64,13 +64,13 @@ An accountant at a private company in Cairo, on an open-ended contract since Jan
 
 ## The script (about 9 minutes)
 
-Use two browser windows that don't share a login (one normal, one private): the client in one, the lawyer in the other. Log both in beforehand and let the client log out and in again on stage.
+Use two browser windows that don't share a login (one normal, one private): the client in one, the lawyer in the other. Log both in beforehand and **keep the client logged in on stage**: a mistyped password in front of the audience can lock the account.
 
-### 1. Login, 0:00–1:00 (client)
+### 1. The client home, 0:00–1:00 (client)
 
 | Do | The audience sees |
 |---|---|
-| Open the site, enter `client@demo.tawkeel.test` and the password, press «تسجيل الدخول» | The client home, «أهلًا بك في توكيل», with «لا توجد طلبات بعد» |
+| Show the client home, already logged in as `client@demo.tawkeel.test` | The client home, «أهلًا بك في توكيل», with «لا توجد طلبات بعد» |
 | Press «اسأل سؤالًا» | «المساعد القانوني» and four suggested questions |
 
 Say: the assistant answers only from the text of the law, and shows the article.
@@ -143,11 +143,10 @@ Drop step 8, then the note in step 6. Don't drop step 4: approval before sharing
 
 ## Steps that depend on open pull requests
 
-**None of the steps above needs an open pull request.** None of these three changes a screen, so there is nothing to click for them:
+**None of the steps above needs an open pull request.** Neither of these changes a screen, so there is nothing to click for them:
 
 | PR | What it adds | If merged before the demo |
 |---|---|---|
-| #569 guest chat claim | A guest's chat moves to their new account (backend only) | Mention only |
 | #571 `/v1` | Versioned API paths; the old ones still work | Mention only; keep `NEXT_PUBLIC_API_URL` without `/v1` |
 | #557 credits | Credit balance (backend only) | Check the demo client has enough credits; add its tables to the reset |
 
@@ -167,12 +166,12 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 - `DEMO_PASSWORD`: 12 characters or more, chosen by the team and shared privately. Never commit it. The passwords already published in this repository are refused.
 - Both commands print the database's host and name first. Read it.
 - Both can be run again safely. They only touch accounts whose id **and** email are the demo ones, and stop without changing anything if another account uses either.
-- The reset deletes the demo accounts' chats, intakes, requests, cases, notes, meetings, documents and notifications, and signs them out everywhere: log in again afterwards. Audit events and consents stay, unlinked, with note text removed; a new run still starts with an empty timeline.
+- The reset deletes the demo accounts' chats, the guest sessions they claimed, intakes, requests, cases, notes, meetings, documents and notifications, and signs them out everywhere: log in again afterwards. Audit events and consents stay, unlinked, with note text removed; a new run still starts with an empty timeline.
 - A request between a demo account and a real person (possible only before the two were kept apart) is kept and reported.
 - With `--yes` on a remote database, the reset asks you to type the database's name. Without a keyboard (a script, a scheduled job) it is refused.
 - **A tunnel looks local.** Through `ssh -L` or a cloud proxy a deployed database is at `localhost`, so the reset runs without `--yes` and without asking. It still touches only the demo accounts, but read the printed name first, or use `--dry-run`.
 - "Remote" means anything not certainly local: `PGHOST`, `PGHOSTADDR` and `?hostaddr=` count, and a connection service (`?service=`, `PGSERVICE`, `PGSERVICEFILE`) is never treated as local.
-- Plain `scripts.seed` is for local development refuses a remote database, and needs `ALLOW_DEV_SEED=1` even on a local one: its password is published in this repository.
+- Plain `scripts.seed` is for local development and refuses a remote database. It needs `ALLOW_DEV_SEED=1` even on a local one: its password is published in this repository.
 - The backend image doesn't include these scripts. Run them from a laptop, with the deployed database's external URL. Never paste that URL in chat, tickets or screenshots (SCRUM-609).
 
 ## Pre-demo checklist
@@ -200,4 +199,5 @@ uv run python -m scripts.reset_demo --yes        # the same, on a remote databas
 - [ ] `scripts.reset_demo --yes`, last; type the database's name when asked. It clears the warm-up chat and keeps the saved answer.
 - [ ] Log in to both windows. The client home shows «لا توجد طلبات بعد», the lawyer's inbox is empty.
 - [ ] The question and the intake message are in a text file, ready to paste.
-- [ ] No wrong password attempts: five failures lock an email for 15 minutes.
+- [ ] **No wrong password attempts:** five failures lock that email for 15 minutes. Log in now, not on stage, and keep the client logged in.
+- [ ] **If a demo email does get locked:** use the window that is still logged in, or wait the 15 minutes. Restarting the backend clears the lock at once, but it also loses the saved answer: ask the demo question again (25–30 seconds on a CPU), read the answer, then run the reset again.

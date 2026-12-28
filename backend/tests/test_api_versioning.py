@@ -7,7 +7,7 @@ import re
 import uuid
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from api_routes import MOUNTS, api_operations
@@ -96,8 +96,8 @@ def _concrete(path: str, value: str | None = None) -> str:
 def test_schema_lists_each_route_once_under_v1() -> None:
     app.openapi_schema = None
     paths = app.openapi()["paths"]
-    assert {"/health", "/health/ready"} <= paths.keys()
-    assert all(p.startswith("/v1/") for p in paths.keys() - UNVERSIONED_ONLY)
+    assert "/health" in paths
+    assert all(p.startswith("/v1/") for p in paths if p != "/health")
     ids = [op["operationId"] for methods in paths.values() for op in methods.values()]
     assert len(ids) == len(set(ids))
     assert len(OPERATIONS) >= 75
@@ -134,8 +134,7 @@ def test_both_paths_run_the_same_handler() -> None:
     assert different == []
 
 
-def test_health_and_docs_stay_unversioned(client, monkeypatch) -> None:
-    monkeypatch.setattr("app.main.database_ready", AsyncMock(return_value=True))
+def test_health_and_docs_stay_unversioned(client) -> None:
     for path in sorted(UNVERSIONED_ONLY):
         resp = client.get(path)
         assert resp.status_code == 200, path

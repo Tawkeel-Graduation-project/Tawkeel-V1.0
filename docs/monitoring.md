@@ -1,6 +1,6 @@
 # Error tracking and uptime checks (SCRUM-601)
 
-The backend can report unexpected errors to [Sentry](https://sentry.io) or to a self-hosted [GlitchTip](https://glitchtip.com), and has a readiness endpoint for an uptime monitor. Both tools take the same settings. **With no `SENTRY_DSN`, tracking is off and nothing is sent.**
+The backend can report unexpected errors to [Sentry](https://sentry.io) or to a self-hosted [GlitchTip](https://glitchtip.com). Both tools take the same settings, and both can watch the API's uptime. **With no `SENTRY_DSN`, tracking is off and nothing is sent.**
 
 ## Turn it on
 
@@ -49,21 +49,21 @@ A cron job that never starts reports nothing. Look at its log, or have it call a
 | Endpoint | Checks | Used by |
 |---|---|---|
 | `GET /health` | The process answers | The Docker healthcheck |
-| `GET` or `HEAD /health/ready` | The database answers too: 200 `{"status": "ready"}`, or 503 `{"status": "unavailable"}` within about 2 seconds | The uptime monitor |
+| `GET /health/ready`, from SCRUM-444 (PR #586) | The last background check of the database, the migrations, the law articles, the embeddings and the model: 200 or 503 | The uptime monitor |
 
-`/health/ready` needs no login and says nothing else. All callers share one check and its result is reused for 5 seconds, on a connection of its own, so calling it often cannot use up the app's connections. It does not check OpenAI, Ollama or the disk. Don't use it as the Docker healthcheck: restarting the app does not repair the database.
+**`/health/ready` is not in this change.** It comes with #586, and the uptime monitor waits for that merge. Until then only `/health` exists, and it says nothing about the database. Don't use `/health/ready` as the Docker healthcheck: restarting the app does not repair the database or the model.
 
 ## Uptime monitor and email alerts
 
-**This part has to wait for the public address of the API (SCRUM-598).**
+**This part has to wait for `/health/ready` (#586) and for the public address of the API (SCRUM-598).**
 
-1. **Uptime.** Create a monitor for `https://<api address>/health/ready`, expected status 200, every 1 to 5 minutes. In GlitchTip: *Create a New Uptime Monitor*, type GET, and choose an *Associated project*, or no email is sent. Run it on a different server from the app: a monitor on the same machine goes down with it.
+1. **Uptime.** Create a monitor for `https://<api address>/health/ready`, expected status 200, every 1 to 5 minutes. In GlitchTip: *Create a New Uptime Monitor*, type GET (HEAD only once #586 answers it), and choose an *Associated project*, or no email is sent. Run it on a different server from the app: a monitor on the same machine goes down with it.
 2. **Emails about errors.** In GlitchTip: the project's settings, *Project Alerts*, *Create New Alert*; it emails the project's team members. In Sentry: create an alert for new issues, and one for the uptime monitor.
-3. **Test both.** Stop the database for a few minutes on a staging server: `/health/ready` must turn 503 and the email must arrive.
+3. **Test both.** Stop the database for a few minutes on a staging server: `/health/ready` must turn 503 within about 3 minutes, and the email must arrive.
 
-What can be done now, and what cannot until the address exists:
+What can be done now, and what cannot until the endpoint and the address exist:
 
-| Now | After SCRUM-598 |
+| Now | After #586 and SCRUM-598 |
 |---|---|
 | Create the project, add the team, set the error alert | Create the uptime monitor and its alert |
 | Try it from a laptop with a DSN of a test project | Set the production DSN, environment and release on the server |
@@ -71,7 +71,7 @@ What can be done now, and what cannot until the address exists:
 
 ## When an alert arrives
 
-1. **Uptime:** open `/health` and `/health/ready`. Both fail: the server or the app is down (`docker compose ps`, `docker compose logs app`). Only `/health/ready` fails: look at the database (`docker compose logs db`).
+1. **Uptime:** open `/health` and `/health/ready`. Both fail: the server or the app is down (`docker compose ps`, `docker compose logs app`). Only `/health/ready` fails: `GET /v1/admin/health/ready` names the part when an admin can still sign in; otherwise look at the database first (`docker compose logs db`).
 2. **Error:** open the report and note its time, route and exception type. Find that time in the app log (`docker compose logs --since ... app`): the full message and traceback are only there. Those lines can hold personal data, so don't paste them into Jira, GitHub or a chat.
 3. **A failed cron script:** see its log under `/var/log/tawkeel/`, fix the cause and run it again. Both scripts are safe to repeat (`docs/request-expiry.md`, `docs/verification.md`).
 4. Open a Jira bug with the link to the report. Mark the report resolved when the fix is deployed.

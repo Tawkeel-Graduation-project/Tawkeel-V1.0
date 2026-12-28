@@ -29,7 +29,10 @@ os.environ.setdefault(
 @pytest.fixture(autouse=True)
 def _reset_ai_rate_limiter():
     from app.auth.ai_rate_limit import get_ai_rate_limiter
-    from app.auth.guest_abuse import get_guest_abuse_limiter
+    from app.auth.guest_abuse import (
+        get_claim_failure_limiter,
+        get_guest_abuse_limiter,
+    )
     from app.auth.refresh_tokens import (
         get_refresh_failure_limiter,
         get_refresh_family_limiter,
@@ -43,6 +46,7 @@ def _reset_ai_rate_limiter():
 
     caches = (
         get_ai_rate_limiter,
+        get_claim_failure_limiter,
         get_guest_abuse_limiter,
         get_count_rate_limiter,
         get_notifications_rate_limiter,

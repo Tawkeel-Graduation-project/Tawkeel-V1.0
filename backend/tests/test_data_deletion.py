@@ -74,6 +74,7 @@ def test_linked_tables_are_the_expected_ones() -> None:
         "notifications",
         "email_tokens",
         "refresh_tokens",
+        "guest_sessions",
         "llm_usage",
         "redaction_placeholders",
         "credit_accounts",

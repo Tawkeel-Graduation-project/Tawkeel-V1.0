@@ -7,6 +7,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | Variable | Default | Description |
 |---|---|---|
 | `DATABASE_URL` | Required | PostgreSQL URL used by the app and migration/seed scripts |
+| `DEMO_PASSWORD` | Only for the demo scripts | Password of the demo accounts, read by `scripts.seed --demo` and `scripts.reset_demo` from the shell; the backend doesn't use it. Never commit it |
+| `ALLOW_DEV_SEED` | Only for `scripts.seed` | `1` lets the development seed run, on a local database only. Set it for the one command, not in `.env` ([setup.md](setup.md)) |
 | `JWT_SECRET_KEY` | Required | At least 32 characters, at least 8 distinct characters, no edge whitespace, and not a `replace_with...` placeholder |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Token lifetime from 1 to 1440 minutes |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `14` | A refresh token expires after this many days; each refresh starts it again (1 to 90) |
@@ -29,19 +31,21 @@ Settings are loaded from environment variables or the root `.env` file:
 | `PASSWORD_RESET_TOKEN_TTL_MINUTES` | `30` | Reset link lifetime, 5 to 120 minutes |
 | `EMAIL_RATE_LIMIT_PER_EMAIL` / `EMAIL_RATE_LIMIT_PER_IP` / `EMAIL_RATE_LIMIT_WINDOW_SECONDS` | `3` / `10` / `3600` | Requests to `forgot-password` and `resend-verification` per email and per client IP in the window (in memory, per process). `verify-email` and `reset-password` together get the same per-IP limit in their own window |
 | `APP_ENV` | `development` | Runtime environment name. `production` adds HSTS and refuses `EMAIL_PROVIDER=console` and a localhost or non-`https` `FRONTEND_URL` |
+| `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the app that append to `X-Forwarded-For` (0 to 10). The client IP is the Nth entry from the right; `0` ignores the header. **Must be set behind a proxy**, see [Client IP behind a proxy](#client-ip-behind-a-proxy) |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
 | `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
 | `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |
 | `LLM_TIMEOUT_SECONDS` | `120` | Per call to a local model |
 | `LLM_MAX_ATTEMPTS` / `LLM_RETRY_BACKOFF_SECONDS` | `3` / `0.5` | `openai` only: tries on 429, 5xx, network errors and timeouts (never on 400/401), waiting 0.5 s, 1 s, … or the server's `Retry-After` |
-| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` (the app refuses to start without it). Never logged or returned |
-| `OPENAI_MODEL` | Required with `openai` | OpenAI model name; the app refuses to start without it |
+| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` or `EMBEDDING_PROVIDER=openai` (the app refuses to start without it). Never logged or returned |
+| `OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name; `LLM_PRICES` needs a price for it. Empty: the app refuses to start with `openai`. OpenAI retires models (`gpt-4o-mini` stops on 14 January 2027), so check its [deprecations page](https://developers.openai.com/api/docs/deprecations) before a release |
+| `OPENAI_REASONING_EFFORT` | `none` | Sent as `reasoning_effort`; `temperature` is then left out, because reasoning models can refuse it. Set it empty for a model without reasoning (temperature is sent again) |
 | `OPENAI_API_BASE` | `https://api.openai.com` | OpenAI URL |
 | `OPENAI_TIMEOUT_SECONDS` | `30` | Per attempt |
 | `OPENAI_TOTAL_DEADLINE_SECONDS` | `60` | Whole call, all attempts and waits. An attempt that can't finish in time is not started (timeout), and a `Retry-After` that doesn't fit fails at once (rate limited) |
 | `LLM_ALLOW_UNREDACTED` | `false` | **Development only.** With `openai`, client text must pass a redaction filter; with none registered the app refuses to start. `true` sends text unredacted and logs a warning |
-| `LLM_FALLBACK_PROVIDER` | unset | `local` (or `ollama`): with `LLM_PROVIDER=openai`, answer with the local model (`LLM_MODEL` at `LLM_API_BASE`) when OpenAI is down, rate limited, over the monthly budget or misconfigured (SCRUM-487, see `docs/ai.md`). Unreachable at startup: a warning only |
+| `LLM_FALLBACK_PROVIDER` | unset | `local` (or `ollama`): with `LLM_PROVIDER=openai`, answer with the local model (`LLM_MODEL` at `LLM_API_BASE`) when OpenAI is down, rate limited, over the monthly budget or misconfigured (SCRUM-487, see `docs/ai.md`). It gets unredacted client text, so `LLM_API_BASE` must then be `localhost` or a loopback/private IP (not a hostname), or the app refuses to start. Unreachable at startup: a warning only |
 | `LLM_FALLBACK_FAILURE_THRESHOLD` | `3` | Consecutive OpenAI failures that open the circuit breaker |
 | `LLM_FALLBACK_FAILURE_WINDOW_SECONDS` | `60` | ... counted within this many seconds |
 | `LLM_FALLBACK_COOLDOWN_SECONDS` | `60` | How long OpenAI is skipped once the breaker opens; then one call probes it |
@@ -51,6 +55,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | `VERIFICATION_STORAGE_DIR` | `.verification_docs` | Directory outside web roots where encrypted lawyer verification documents are stored |
 | `VERIFICATION_REJECTED_RETENTION_DAYS` | `14` | 1–90. Days a rejected lawyer's images are kept so they can replace only the bad one; then `scripts.purge_verification_documents` deletes them (see `docs/verification.md`) |
 | `EVAL_RESULTS_DIR` | `backend/data/eval/results` (`/app/data/eval/results` in the image) | Saved evaluation runs (`*.json` from the eval scripts) shown on the admin evaluation screens. A missing folder shows no runs |
+| `EMBEDDING_PROVIDER` | `ollama` | `ollama`, or `openai` with `OPENAI_API_KEY` and `OPENAI_API_BASE` (the question is redacted first, so the redaction keys are required too). After changing it, run `load_corpus --replace` ([ai.md](ai.md#online-model-openai)) |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | With `EMBEDDING_PROVIDER=openai`. Must support the `dimensions` parameter: vectors are requested with 1024 values |
 | `EMBEDDING_MODEL` | `snowflake-arctic-embed2` | Ollama embedding model (1024 dimensions) |
 | `EMBEDDING_API_BASE` | `LLM_API_BASE` | Embedding server URL |
 | `RAG_CHAT_TOP_K` | `3` | Articles the chat reads per question |
@@ -64,7 +70,11 @@ Settings are loaded from environment variables or the root `.env` file:
 | `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
 | `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
+| `GUEST_CLAIM_USER_MAX_FAILURES` | `20` | Failed `POST /guest/claim` requests per signed-in user in `GUEST_RATE_LIMIT_WINDOW_SECONDS` (900) (1 to 1000; in memory, per process). Successful ones don't count |
+| `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (5 to 120; less is rejected at startup) after it expires or reaches the idle limit, by the database's clock, so a session in use is never deleted mid-request |
+| `GUEST_CLEANUP_BATCH_SIZE` | `100` | Due guest sessions the cleanup job looks up at a time (1 to 5000); each is deleted in its own transaction. Also the redaction mappings without a conversation deleted per transaction |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
+| `API_UNVERSIONED_SUNSET` | `2027-02-15` | Planned removal date (`YYYY-MM-DD`) of the API paths without `/v1`, announced in their `Sunset` header; not before 2026-12-25. Nothing is switched off automatically. See [api-versioning.md](api-versioning.md) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |
 | `POSTGRES_USER` | Required by Compose | PostgreSQL user |
 | `POSTGRES_PASSWORD` | Required by Compose | PostgreSQL password |
@@ -75,3 +85,47 @@ Generate a suitable signing key with:
 ```sh
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
+
+## Client IP behind a proxy
+
+The login, account settings, email and guest limits count requests per client
+IP. Behind a proxy every connection comes from the proxy, so without this
+setting all users share one bucket.
+
+Each proxy appends the address it saw to the right of `X-Forwarded-For`.
+Anything further left can be made up by the client. `TRUSTED_PROXY_HOPS` is the
+number of proxies in front of the app: with `N`, the client is the `N`th entry
+from the **right**, never the leftmost. If there is no such entry, or it is not
+an IP address, the connection's own address is used. `app/core/client_ip.py`
+does this for every route.
+
+| Deployment | `TRUSTED_PROXY_HOPS` |
+|------------|----------------------|
+| Local, no proxy | leave unset (`0`: the header is ignored) |
+| Render | `1` (check it, below) |
+| VPS behind one nginx | `1`, with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` |
+
+With `1` or more, the app must only be reachable through the proxy. A client
+that connects directly could otherwise write the header itself.
+
+**Never publish the app's port on a public interface.** Ports published by
+Docker bypass `ufw` and iptables `INPUT` rules, so a firewall rule closing 8000
+does not protect `"8000:8000"`. `docker-compose.yml` therefore publishes
+`127.0.0.1:8000:8000`: nginx on the same host uses `http://127.0.0.1:8000`, and
+so does local development (`http://localhost:8000`). If the proxy runs in the
+same Compose project, it can use `http://app:8000` and no published port is
+needed. Check from another machine that `http://<server-ip>:8000/health` does
+not answer.
+
+**Check it after deploying.** Render does not document how many addresses it
+appends. Send a request with a forged header
+(`curl -H "X-Forwarded-For: 1.1.1.1" https://<backend>/health`) and read the
+address in the backend's access log. Your public IP: correct. An internal or
+Cloudflare address: the number is too low, and users share limits. `1.1.1.1`:
+the number is too high, and the limits can be avoided; lower it at once.
+
+The image starts Uvicorn with `--no-proxy-headers`, so only this setting
+decides. Uvicorn's own handling is on by default and believes the header on
+connections from `127.0.0.1`, so pass `--no-proxy-headers` as well when running
+it behind a proxy without Docker. Don't use `FORWARDED_ALLOW_IPS="*"`: Uvicorn
+then takes the leftmost entry, the one a client can forge.

@@ -872,3 +872,287 @@ def test_scrum_481_hostile_inputs_stay_linear_time() -> None:
         detector.detect(payload)
         elapsed_ms = (time.perf_counter() - t0) * 1000
         assert elapsed_ms < 2000, (len(payload), elapsed_ms)
+
+
+def test_pr602_round2_manal_and_noura_regressions() -> None:
+    """PR #602 Round 2: all 8 Manal blocking cases + all Noura inline threads."""
+    detector = RuleBasedDetector()
+
+    def _new_filter():
+        return (
+            build_default_outbound_filter(store=InMemoryPlaceholderStore()),
+            uuid.uuid4(),
+        )
+
+    # Manal's 7 colloquial no-redaction questions must stay completely unchanged.
+    for clean_q in (
+        "أخي اتفصل من الشغل من غير إنذار",
+        "مديري بيخصم من مرتبي كل شهر",
+        "معاك حق ولا لأ في الموضوع ده؟",
+        "الحاج اللي مأجرلي الشقة عايز يطردني",
+        "ساكن في شارع رئيسي والإيجار زاد",
+        "my name is not on the contract",
+        "أنا مسيحي وعايز إجازة العيد",
+    ):
+        assert detector.detect(clean_q) == [], (clean_q, detector.detect(clean_q))
+
+    # Manal's run-on name + all 7 PII samples.
+    assert [
+        s.text
+        for s in detector.detect("أنا سارة منصور ومحتاجة استشارة")
+        if s.entity_type is EntityType.PERSON
+    ] == ["سارة منصور"]
+    for text, etype, expected in (
+        ("أنا سارة منصور", EntityType.PERSON, "سارة منصور"),
+        ("اسمي كريم عادل", EntityType.PERSON, "كريم عادل"),
+        ("my name is Youssef Nabil", EntityType.PERSON, "Youssef Nabil"),
+        (
+            "12 شارع التحرير، الدقي، الجيزة",
+            EntityType.ADDRESS,
+            "12 شارع التحرير، الدقي، الجيزة",
+        ),
+        ("02 2345 6789", EntityType.PHONE, "02 2345 6789"),
+        ("أ ب ج 1234", EntityType.CAR_PLATE, "أ ب ج 1234"),
+        ("أختي منى فتحي", EntityType.PERSON, "منى فتحي"),
+    ):
+        hits = [(s.entity_type, s.text) for s in detector.detect(text)]
+        assert (etype, expected) in hits, (text, hits)
+
+    # Thread #1: newlines after labels and street keywords.
+    for text, etype, expected in (
+        ("المدعي:\nأحمد محمود علي", EntityType.PERSON, "أحمد محمود علي"),
+        ("اسم الموكل:\nأحمد محمود", EntityType.PERSON, "أحمد محمود"),
+        ("السيد/\nأحمد محمود", EntityType.PERSON, "أحمد محمود"),
+        ("شارع\nالنصر", EntityType.ADDRESS, "شارع\nالنصر"),
+    ):
+        hits = [(s.entity_type, s.text) for s in detector.detect(text)]
+        assert (etype, expected) in hits, (text, hits)
+
+    # Thread #2: mobile followed by ":digit" still redacts.
+    assert [
+        s.text
+        for s in detector.detect("كلمني على 01012345678:10 صباحا")
+        if s.entity_type is EntityType.PHONE
+    ] == ["01012345678"]
+    assert [
+        s.text
+        for s in detector.detect("01012345678:01112345678")
+        if s.entity_type is EntityType.PHONE
+    ] == ["01012345678", "01112345678"]
+
+    # Thread #3: honorific + official title keeps the name; bare titles stay [].
+    for text, expected in (
+        ("السيد المستشار أحمد محمود", ["أحمد محمود"]),
+        ("السيد القاضي أحمد محمود", ["أحمد محمود"]),
+        ("السيد الوزير يقرر", []),
+        ("السيد المحامي العام", []),
+    ):
+        assert [
+            s.text for s in detector.detect(text) if s.entity_type is EntityType.PERSON
+        ] == expected, text
+
+    # Thread #4: راغب, مصري, حكم stay real names; legal idiom stays [].
+    for text, expected in (
+        ("الأستاذ راغب السيد", ["راغب السيد"]),
+        ("المدعي أحمد راغب حسن", ["أحمد راغب حسن"]),
+        ("السيد أحمد مصري علي", ["أحمد مصري علي"]),
+        ("الأستاذ حكم محمود", ["حكم محمود"]),
+        ("ويسدد المتهم راغب التصالح بعد رفع الدعوى", []),
+    ):
+        assert [
+            s.text for s in detector.detect(text) if s.entity_type is EntityType.PERSON
+        ] == expected, text
+
+    # Thread #5: preposition على stops name capture so Turn-2 matches.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        t1 = flt.prepare([LLMMessage.user("السيد أحمد محمود على علم بالقرار")])
+        assert t1.messages[0].content == "السيد [شخص_1] على علم بالقرار"
+        t2 = flt.prepare([LLMMessage.user("أحمد محمود عايز استشارة")])
+        assert t2.messages[0].content == "[شخص_1] عايز استشارة"
+    assert [
+        s.text
+        for s in detector.detect("المدعي أحمد محمود على خلاف مع الشركة")
+        if s.entity_type is EntityType.PERSON
+    ] == ["أحمد محمود"]
+    assert [
+        s.text
+        for s in detector.detect("السيد أحمد على حسن")
+        if s.entity_type is EntityType.PERSON
+    ] == ["أحمد على حسن"]
+
+    # Thread #6: self-intro stops at و-prefixed clause; Turn-2 matches.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        t1 = flt.prepare([LLMMessage.user("أنا أحمد وعندي مشكلة")])
+        assert t1.messages[0].content == "أنا [شخص_1] وعندي مشكلة"
+        t2 = flt.prepare([LLMMessage.user("أحمد عايز يستقيل")])
+        assert t2.messages[0].content == "[شخص_1] عايز يستقيل"
+    assert [
+        s.text
+        for s in detector.detect("اسمي محمود وعمري 30 سنة")
+        if s.entity_type is EntityType.PERSON
+    ] == ["محمود"]
+
+    # Thread #8: bare colloquial triggers don't store ordinary words.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        for txt in (
+            "معاك حق في كلامك",
+            "سبب رئيسي للفصل",
+            "مديري طردني من الشغل",
+        ):
+            assert flt.prepare([LLMMessage.user(txt)]).messages[0].content == txt
+        assert (
+            flt.prepare([LLMMessage.user("هل ليا حق في التعويض؟")]).messages[0].content
+            == "هل ليا حق في التعويض؟"
+        )
+
+    # Thread #9: common أنا sentences stay intact.
+    for txt in (
+        "أنا مطلقة ومعي طفلين",
+        "أنا لسه مستلمتش مرتبي",
+        "أنا اشتريت موبايل",
+        "أنا مسيحي وعايز إجازة العيد",
+        "أنا سعيد جدا",
+    ):
+        assert detector.detect(txt) == [], (txt, detector.detect(txt))
+
+    # Thread #10: legal references and car brands/years aren't plates.
+    for txt in (
+        "مادة أ ب 123",
+        "البند أ و ب 2025",
+        "سيارة كيا 2020",
+        "السيارة منذ 2019",
+    ):
+        assert [
+            s for s in detector.detect(txt) if s.entity_type is EntityType.CAR_PLATE
+        ] == [], txt
+
+    # Thread #11: ordinary المنطقة usages stay intact.
+    for txt in (
+        "المنطقة التي أعمل بها",
+        "المنطقة كلها ضلمة",
+        "هل المنطقة دي آمنة",
+    ):
+        assert detector.detect(txt) == [], (txt, detector.detect(txt))
+
+    # Thread #13: joined/cued plate forms redact.
+    for txt, expected in (
+        ("السيارة رقم أبج 1234", ["أبج 1234"]),
+        ("رقم اللوحة: أبج 1234", ["أبج 1234"]),
+        ("عربيتي أبج1234", ["أبج1234"]),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(txt)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == expected, txt
+
+    # Thread #14: الحي / عزبة / مساكن continuations + 1-segment lookahead.
+    for txt, expected in (
+        (
+            "عنواني 14 شارع النصر، الحي السابع، مدينة نصر",
+            "14 شارع النصر، الحي السابع، مدينة نصر",
+        ),
+        (
+            "عنواني 14 شارع النصر، عزبة النخل، القاهرة",
+            "14 شارع النصر، عزبة النخل، القاهرة",
+        ),
+        (
+            "14 شارع النصر، مساكن النزهة الجديدة، القاهرة",
+            "14 شارع النصر، مساكن النزهة الجديدة، القاهرة",
+        ),
+    ):
+        assert [
+            s.text for s in detector.detect(txt) if s.entity_type is EntityType.ADDRESS
+        ] == [expected], txt
+
+    # Thread #15: +20 (2) and 20 2 landlines redact; years + digits stay [].
+    for phone in ("+20 (2) 23456789", "20 2 23456789"):
+        assert [(s.entity_type, s.text) for s in detector.detect(phone)] == [
+            (EntityType.PHONE, phone)
+        ], phone
+    assert detector.detect("2025 12345678") == []
+
+    # Round 3 ReDoS #2: _CAR_PLATE_CUE_RE stays linear on long spaces.
+    import time
+
+    for payload in (
+        "سيارة" + " " * 4000 + "!",
+        "سيارة" + " " * 4000 + "رقم" + " " * 4000 + "!",
+    ):
+        t0 = time.perf_counter()
+        detector.detect(payload)
+        assert (time.perf_counter() - t0) * 1000 < 200
+
+    # Round 3: Egyptian/Coptic/compound/Latin names redact cleanly.
+    for text, expected in (
+        ("أنا عبدالرحمن علي", ["عبدالرحمن علي"]),
+        ("أنا عبدالله حسن", ["عبدالله حسن"]),
+        ("أنا إيهاب محمود", ["إيهاب محمود"]),
+        ("أنا مؤمن سعيد", ["مؤمن سعيد"]),
+        ("أنا بيشوي جورج", ["بيشوي جورج"]),
+        ("أنا كيرلس جرجس", ["كيرلس جرجس"]),
+        ("أنا John Smith", ["John Smith"]),
+        ("معاك كيرلس جورج", ["كيرلس جورج"]),
+        ("معاك عبدالرحمن علي", ["عبدالرحمن علي"]),
+        ("السيد المستشار إيهاب فؤاد", ["إيهاب فؤاد"]),
+        ("السيد المستشار كيرلس جورج", ["كيرلس جورج"]),
+        ("أخي بيومي فؤاد", ["بيومي فؤاد"]),
+        ("أخي حسني مبارك", ["حسني مبارك"]),
+        ("الحاج متولي سعيد", ["متولي سعيد"]),
+        ("الحاج مالك علي", ["مالك علي"]),
+        ("رئيسي طارق سليمان بيضايقني", ["طارق سليمان"]),
+        ("باسم مصري علي", ["مصري علي"]),
+        ("ضد راغب محمد", ["راغب محمد"]),
+        ("الموكل محمود حسن على شحاتة", ["محمود حسن على شحاتة"]),
+        ("أنا أحمد سعيد على متولي", ["أحمد سعيد على متولي"]),
+    ):
+        assert [
+            s.text for s in detector.detect(text) if s.entity_type is EntityType.PERSON
+        ] == expected, text
+
+    # Round 3: after_role legal/nationality guards + colloquial verbs/states.
+    for txt in (
+        "المدعي حكم عليه بالغرامة",
+        "الموكل حكم محكمة النقض",
+        "المحامي حكم بالبراءة",
+        "الشاهد مصري الجنسية",
+        "المدعي مصري مقيم بالخارج",
+        "الموكل راغب محكمة",
+        "باسم حكم",
+        "أختي عندها مشكلة في الشغل",
+        "زوجي ساب البيت وسافر",
+        "أخي فتح مشروع جديد",
+        "زوجتي خدت إجازة وضع",
+        "الحاجة تعبانة في المستشفى",
+    ):
+        assert [
+            s for s in detector.detect(txt) if s.entity_type is EntityType.PERSON
+        ] == [], (txt, detector.detect(txt))
+
+    assert [
+        s
+        for s in detector.detect("الحاج عنده عمارة في الدقي")
+        if s.entity_type is EntityType.PERSON
+    ] == []
+    assert [
+        s
+        for s in detector.detect("سيارة جاك 2022")
+        if s.entity_type is EntityType.CAR_PLATE
+    ] == []
+    assert [
+        s for s in detector.detect("20/3/2025 103") if s.entity_type is EntityType.PHONE
+    ] == []
+    assert [
+        s.text
+        for s in detector.detect("المنطقة الصناعية الثالثة، مدينة بدر")
+        if s.entity_type is EntityType.ADDRESS
+    ] == ["المنطقة الصناعية الثالثة، مدينة بدر"]
+    assert detector.detect("المنطقة الصناعية") == []
+    assert [
+        s.text
+        for s in detector.detect("عنواني 14 شارع النصر، ومش عارف، القاهرة")
+        if s.entity_type is EntityType.ADDRESS
+    ] == ["14 شارع النصر"]

@@ -136,6 +136,43 @@ def test_scrum_481_car_plate_placeholder_variant_rematch() -> None:
         assert pat.search("أ" + ch * 40 + "!") is None
         assert (time.perf_counter() - t0) * 1000 < 50
 
+    # Thread #7: JSON-escaped newlines inside plate match & stay linear time.
+    from services.llm.redaction.detector_rules import RuleBasedDetector
+
+    esc_store = InMemoryPlaceholderStore()
+    esc_scope = uuid.uuid4()
+    esc_filter = PlaceholderFilter(RuleBasedDetector(), esc_store)
+    with redaction_scope("conversation", esc_scope):
+        t1 = esc_filter.prepare([LLMMessage.user("لوحة أ ب ج\n1234")])
+        assert t1.messages[0].content == "لوحة [لوحة_سيارة_1]"
+        t2 = esc_filter.prepare([LLMMessage.user(r"لوحة أ ب ج\n1234")])
+        assert t2.messages[0].content == "لوحة [لوحة_سيارة_1]"
+    esc_pat = _value_pattern(EntityType.CAR_PLATE, "أ ب ج\n1234")
+    assert esc_pat is not None
+    t0 = time.perf_counter()
+    assert esc_pat.search("أ" + r"\n" * 10000 + "!") is None
+    assert (time.perf_counter() - t0) * 1000 < 50
+
+    # Round 3 ReDoS #1: literal \n / \t inside stored CAR_PLATE value stays O(n).
+    for seq in (r"\n", r"\t"):
+        t0 = time.perf_counter()
+        pat_lit = _value_pattern(EntityType.CAR_PLATE, "أ" + seq * 40 + "ب")
+        assert pat_lit is not None
+        assert pat_lit.search("أ" + seq * 40 + "!") is None
+        assert (time.perf_counter() - t0) * 1000 < 50
+
+    # Thread #12: real RuleBasedDetector across 3 turns yields ONE placeholder.
+    real_store = InMemoryPlaceholderStore()
+    real_scope = uuid.uuid4()
+    real_filter = PlaceholderFilter(RuleBasedDetector(), real_store)
+    with redaction_scope("conversation", real_scope):
+        p1 = real_filter.prepare([LLMMessage.user("عربيتي أ ب ج 1234")])
+        p2 = real_filter.prepare([LLMMessage.user("السيارة أبج 1234")])
+        p3 = real_filter.prepare([LLMMessage.user("اللوحة أ-ب-ج-1234")])
+    assert p1.messages[0].content == "عربيتي [لوحة_سيارة_1]"
+    assert p2.messages[0].content == "السيارة [لوحة_سيارة_1]"
+    assert p3.messages[0].content == "اللوحة [لوحة_سيارة_1]"
+
 
 def test_numbering_per_type_and_same_value_same_placeholder() -> None:
     f, _ = make_filter()

@@ -40,7 +40,13 @@ from services.llm.redaction.labels import (
     neutral_word,
     placeholder_for,
 )
-from services.llm.redaction.normalize import lookup_key, normalize, to_ascii_digits
+from services.llm.redaction.normalize import (
+    CAR_PLATE_SEP_CLASS,
+    CAR_PLATE_STRIP_RE,
+    lookup_key,
+    normalize,
+    to_ascii_digits,
+)
 from services.llm.redaction.scope import RedactionScope, current_scope
 from services.llm.redaction.store import (
     InMemoryPlaceholderStore,
@@ -267,12 +273,7 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 # --- finding values already mapped ---------------------------------------------
 
 _MARKS = "[ً-ٰٟـ]*"
-_CAR_PLATE_SEP_CLASS = (
-    r"[\u064b-\u065f\u0670\u0640 \t\u00a0\u200b-\u200f\u061c\ufeff"
-    r"\u202a-\u202e\u2066-\u2069\-\r\n/]"
-)
-_CAR_PLATE_SEP = _CAR_PLATE_SEP_CLASS + "*"
-_CAR_PLATE_STRIP_RE = re.compile(_CAR_PLATE_SEP_CLASS + "+")
+_CAR_PLATE_SEP = rf"(?:{CAR_PLATE_SEP_CLASS}|\\[nrt])*"
 _DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
 
 
@@ -303,7 +304,7 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
         body = r"[ \t\-]*".join(_digit_class(d) for d in norm)
         return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
     if entity_type is EntityType.CAR_PLATE:
-        compact = _CAR_PLATE_STRIP_RE.sub("", norm)
+        compact = CAR_PLATE_STRIP_RE.sub("", norm)
         if not compact:
             return None
         body = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in compact) + _MARKS

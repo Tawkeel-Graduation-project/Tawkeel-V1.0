@@ -20,7 +20,7 @@ On a CPU-only machine (any Intel Mac: Ollama uses the GPU only on Apple Silicon)
 
 ## How the intake agent works
 
-The model only reads the client's messages and extracts fields; the code chooses and asks the next question in plain Egyptian Arabic. Every extracted value must be supported by the client's own words that turn (`services/intake/grounding.py`), so the model cannot invent a city, a budget or a date. Intake ends when every field is answered or declined, when the client says they are done, after `INTAKE_MAX_QUESTIONS` questions, or after `INTAKE_ABANDON_AFTER_HOURS` without activity. The client then reviews and approves the summary before it is sent to a lawyer.
+The model only reads the client's messages and extracts fields; the code chooses and asks the next question in plain Egyptian Arabic. Every extracted value must be supported by the client's own words that turn (`services/intake/grounding.py`), so the model cannot invent a city, a budget or a date. Intake ends when every field is answered or declined, when the client says they are done, after `INTAKE_MAX_QUESTIONS` questions, or after `INTAKE_ABANDON_AFTER_HOURS` without activity. The client then reviews and approves the summary before it is sent to a lawyer. The full description, how it is tested and its known limits are in [intake-agent.md](intake-agent.md).
 
 ## Request flow
 

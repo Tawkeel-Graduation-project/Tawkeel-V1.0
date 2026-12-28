@@ -22,8 +22,14 @@ from typing import Any
 import anyio
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.db.models import Conversation, Message
+from services.guest.sessions import (
+    GuestSessionBusyError,
+    GuestSessionEndedError,
+    lock_open_session,
+)
 from services.llm.exceptions import LLMError
 from services.llm.provider import BaseLLMProvider
 from services.llm.redaction.scope import in_redaction_scope, redaction_context
@@ -160,7 +166,10 @@ def _start(
     """Create the conversation if needed and commit the client's question.
 
     A new conversation belongs to ``user_id`` or, for a guest (SCRUM-538), to
-    ``guest_session_id``: exactly one of them.
+    ``guest_session_id``: exactly one of them. Raises GuestSessionEndedError,
+    with nothing saved, if that session was claimed or deleted meanwhile, or
+    GuestSessionBusyError if it stayed locked. Can wait for that lock, so async
+    code runs it in a worker thread.
 
     Returns the conversation id and, when the question answers a clarification
     request, the combined question for the model (see ``clarified_question``).
@@ -169,6 +178,12 @@ def _start(
     if conversation is None:
         if (user_id is None) == (guest_session_id is None):
             raise ValueError("a conversation needs exactly one owner")
+        if guest_session_id is not None:
+            try:
+                lock_open_session(db, guest_session_id)  # held until the commit below
+            except (GuestSessionEndedError, GuestSessionBusyError):
+                db.rollback()  # release the row now, not when the request ends
+                raise
         conversation = Conversation(
             id=uuid.uuid4(),
             user_id=user_id,
@@ -232,10 +247,13 @@ async def ask(
     ``qa`` conversation. A new one is owned by ``user_id``, or by
     ``guest_session_id`` for a guest (SCRUM-538): the same path either way.
     Never raises for model or retrieval failures: they become a reply the
-    client can read. Returns (conversation id, reply).
+    client can read. Raises GuestSessionEndedError when a new chat's guest
+    session was claimed or deleted meanwhile (SCRUM-544), and
+    GuestSessionBusyError when that session stayed locked.
+    Returns (conversation id, reply).
     """
-    conversation_id, clarified = _start(
-        db, user_id, conversation, question, guest_session_id
+    conversation_id, clarified = await run_in_threadpool(
+        _start, db, user_id, conversation, question, guest_session_id
     )
     answering = answer_question(
         clarified or question,
@@ -298,10 +316,12 @@ async def ask_stream(
        answer with its citations, which replaces the sentences shown so far.
 
     Model failures end in a ``reply`` with a notice. Anything that still
-    escapes is turned by the endpoint into ``stream_error_event``.
+    escapes is turned by the endpoint into ``stream_error_event``, except
+    GuestSessionEndedError and GuestSessionBusyError (see ``ask``), raised
+    before the first event.
     """
-    conversation_id, clarified = _start(
-        db, user_id, conversation, question, guest_session_id
+    conversation_id, clarified = await run_in_threadpool(
+        _start, db, user_id, conversation, question, guest_session_id
     )
     yield {"type": "started", "conversation_id": str(conversation_id)}
 

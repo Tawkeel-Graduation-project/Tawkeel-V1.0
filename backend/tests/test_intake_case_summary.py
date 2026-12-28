@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 import pytest
 from services.intake import service as intake_svc
 from services.intake import summary as summary_svc
-from services.intake.agent import new_intake_state
+from services.intake.agent import CLIENT_FINISH_TEXT, new_intake_state
 from services.intake.case_summary import (
     MAX_CITED_ARTICLES,
     SUMMARY_VERSION,
@@ -327,7 +327,7 @@ def almost_done() -> dict:
 
 @pytest.mark.anyio
 class TestWorkflow:
-    async def _final_turn(self, provider):
+    async def _final_turn(self, provider, message="بعد الخامسة"):
         r = run(almost_done())
         with (
             patch.object(intake_svc, "get_run", return_value=r),
@@ -339,7 +339,7 @@ class TestWorkflow:
                 provider,
                 r.id,
                 actor_id=uuid.uuid4(),
-                client_message="بعد الخامسة",
+                client_message=message,
             )
         return saved, outcome, log_event
 
@@ -379,6 +379,29 @@ class TestWorkflow:
         meta = saved.state["intake"]["case_summary"]
         assert meta["source"] == "fallback"
         assert meta["overrides"] == ["fallback:model_unavailable"]
+
+    @pytest.mark.parametrize("finish", ["خلاص", "كفاية", CLIENT_FINISH_TEXT])
+    async def test_finishing_early_still_gets_the_ai_summary(self, finish) -> None:
+        """SCRUM-689: a finish message skips the agent's model call; that is not
+        a model failure, so the summary is still written by the model."""
+        summary = json.dumps({"overview": "عامل فُصل دون إنذار."}, ensure_ascii=False)
+        provider = MockLLMProvider(response_sequence=[summary])
+        saved, outcome, log_event = await self._final_turn(provider, message=finish)
+        assert outcome.complete
+        meta = saved.state["intake"]["case_summary"]
+        assert meta["source"] == "generated"
+        assert meta["overview"] == "عامل فُصل دون إنذار."
+        after = log_event.call_args.kwargs["after"]
+        assert after["model_skipped"] is True
+
+    async def test_finishing_early_with_the_model_down_falls_back(self) -> None:
+        """SCRUM-689: the summary call itself fails, and the log says so."""
+        provider = MockLLMProvider(default_response="not json")
+        saved, outcome, _ = await self._final_turn(provider, message="خلاص")
+        assert outcome.complete
+        meta = saved.state["intake"]["case_summary"]
+        assert meta["source"] == "fallback"
+        assert meta["overrides"] == ["fallback:model_failed"]
 
     def test_abandoned_intake_gets_a_fallback_summary(self) -> None:
         intake = almost_done()

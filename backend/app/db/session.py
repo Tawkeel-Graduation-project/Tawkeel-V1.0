@@ -24,6 +24,7 @@ def create_app_engine(url: str) -> Engine:
     return create_engine(
         url,
         pool_pre_ping=True,
+        hide_parameters=True,  # SQL errors must not log users' questions
         connect_args={"options": "-c timezone=UTC"},
     )
 

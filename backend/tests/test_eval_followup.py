@@ -20,6 +20,7 @@ from scripts.eval_followup import (
     gold_keys,
     law_articles,
     load_cases,
+    model_errors,
     provider_key,
     rank_of_gold,
     summarize,
@@ -263,3 +264,14 @@ async def test_nothing_to_finish_after_a_call_in_time() -> None:
     recorder = ReasonRecorder(_SlowModel(0.0))
     await asyncio.wait_for(recorder.agenerate([]), timeout=1)
     assert await recorder.finish_abandoned() is None
+
+
+def test_model_errors_count_as_failed_but_timeouts_do_not() -> None:
+    records = [
+        {"id": "FU-01", "fallback_reason": "timeout"},
+        {"id": "FU-02", "fallback_reason": "error:ProviderRateLimitedError"},
+        {"id": "FU-03", "fallback_reason": "rejected"},
+        {"id": "FU-04", "fallback_reason": None},
+        {"id": "FU-05", "fallback_reason": "error:ProviderUnavailableError"},
+    ]
+    assert model_errors(records) == ["FU-02", "FU-05"]

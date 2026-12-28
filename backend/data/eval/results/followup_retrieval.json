@@ -153,7 +153,8 @@
     },
     "standalone_unchanged": 2,
     "standalone_cases": 2,
-    "failed": 0
+    "failed": 0,
+    "model_errors": []
   },
   "errors": [],
   "cases": [

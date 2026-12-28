@@ -182,6 +182,21 @@ def fallback_reason(method: str, outcome: str | None) -> str | None:
     return outcome or "not_called"
 
 
+def model_errors(records: Sequence[dict[str, Any]]) -> list[str]:
+    """Cases whose rewrite fell back because the model call failed.
+
+    ``rewrite_followup`` turns any model error (a 429, a 500, a refused key)
+    into the joined query, so such a case looks scored but measured nothing
+    about the rewrite. They count as failed: the run goes to ``.partial.json``.
+    A timeout or a rejected rewrite is a real result and still counts.
+    """
+    return [
+        r["id"]
+        for r in records
+        if str(r.get("fallback_reason") or "").startswith("error:")
+    ]
+
+
 def rank_of_gold(
     found: Sequence[tuple[str, str]], gold: set[tuple[str, str]]
 ) -> int | None:
@@ -402,7 +417,11 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             "max_distance": settings.rag_max_distance,
         },
         "laws_loaded": laws_loaded,
-        "summary": {**summarize(records), "failed": len(errors)},
+        "summary": {
+            **summarize(records),
+            "failed": len(errors) + len(model_errors(records)),
+            "model_errors": model_errors(records),
+        },
         "errors": errors,
         "cases": records,
     }

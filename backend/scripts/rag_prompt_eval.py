@@ -70,6 +70,8 @@ DATA_DIR = BACKEND_DIR / "data"
 EVAL_DIR = DATA_DIR / "eval"
 DATASET_PATH = EVAL_DIR / "prompt_eval.jsonl"
 RESULTS_DIR = EVAL_DIR / "results"
+# Failures that mean the model wasn't reached, not that it answered badly.
+PROVIDER_DOWN = {"provider_unavailable", "timeout", "configuration_error"}
 NAMESPACE = uuid.UUID("3b8f0d55-1c2e-4f6a-9d7b-325000000325")
 
 SEED = 325
@@ -402,12 +404,24 @@ CHARS_PER_TOKEN = 2.5
 
 
 def estimated_input_tokens(cases: list[dict], articles: dict[str, dict]) -> int:
-    """Rough input tokens for one attempt per case: prompt, sources, question."""
+    """Rough input tokens for one attempt per case.
+
+    Counts the messages the chain sends: ``build_messages`` (system prompt,
+    sources with their wrapping, question) plus the JSON-schema instructions
+    ``generate_structured`` adds.
+    """
+    from services.llm.structured import _with_schema_instructions
+    from services.rag.prompts import build_messages
+
     chars = 0
     for case in cases:
-        chunks = case_chunks(case, articles)
-        chars += len(SYSTEM_PROMPT) + len(case["question"])
-        chars += sum(len(chunk.text) for chunk in chunks)
+        context = SourceContext.from_chunks(case_chunks(case, articles))
+        if not context.sources:  # the chain doesn't call the model
+            continue
+        messages = _with_schema_instructions(
+            build_messages(case["question"], context), LegalAnswer
+        )
+        chars += sum(len(m.content) for m in messages)
     return round(chars / CHARS_PER_TOKEN)
 
 
@@ -538,6 +552,12 @@ def openai_provider(args: argparse.Namespace, settings: Any) -> RecordingOpenAIP
         build_default_outbound_filter(store=InMemoryPlaceholderStore())
     )
     key = getattr(settings, "openai_api_key", None)
+    timeout = args.timeout or getattr(settings, "openai_timeout_seconds", 30.0)
+    total_deadline = getattr(settings, "openai_total_deadline_seconds", 60.0)
+    if args.timeout:
+        # Room for every attempt, so a longer --timeout still retries.
+        attempts = getattr(settings, "llm_max_attempts", 3)
+        total_deadline = max(total_deadline, timeout * attempts)
     return RecordingOpenAIProvider(
         model_name=args.model or getattr(settings, "openai_model", None),
         api_key=key.get_secret_value() if key else None,
@@ -546,8 +566,8 @@ def openai_provider(args: argparse.Namespace, settings: Any) -> RecordingOpenAIP
             or getattr(settings, "openai_api_base", None)
             or DEFAULT_OPENAI_API_BASE
         ).rstrip("/"),
-        timeout=args.timeout or getattr(settings, "openai_timeout_seconds", 30.0),
-        total_deadline=getattr(settings, "openai_total_deadline_seconds", 60.0),
+        timeout=timeout,
+        total_deadline=total_deadline,
         max_attempts=getattr(settings, "llm_max_attempts", 3),
         retry_backoff=getattr(settings, "llm_retry_backoff_seconds", 0.5),
         allow_unredacted=getattr(settings, "llm_allow_unredacted", False),
@@ -632,6 +652,15 @@ async def run_cases(args: argparse.Namespace, provider: _Recording) -> int:
         else:
             result = await run_case(case, articles, provider)
         print_case(result)
+        if result["failure"] in PROVIDER_DOWN:
+            # An outage, a revoked key or an exhausted quota is not a wrong
+            # answer: stop, and keep any earlier results file as it is.
+            print(
+                f"[!] {case['id']}: the model could not be reached "
+                f"({result['failure']}). Stopped after {len(results) + 1} of "
+                f"{len(cases)} cases; no results were written."
+            )
+            return 5
         results.append(result)
 
     run_data = {

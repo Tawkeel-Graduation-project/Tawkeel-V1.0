@@ -11,7 +11,7 @@ SCRUM-486 asks to repeat the retrieval (Hit@5), citation-correctness and prompt 
 
 ## How to run
 
-`rag_prompt_eval.py run` now takes `--provider openai`. The client is built from the app's settings exactly as the app's factory builds it (`OPENAI_MODEL`, `OPENAI_REASONING_EFFORT`, `OPENAI_TIMEOUT_SECONDS` 30 s, `OPENAI_TOTAL_DEADLINE_SECONDS` 60 s, `LLM_MAX_ATTEMPTS`, ...; a test checks that the two match), so a temporary error such as a 429 is retried as in the chat. It reads the repository's `.env` like the app, so it needs the app's settings (`DATABASE_URL` and the rest), even though it doesn't use the database. `--model`, `--api-base` and `--timeout` (per attempt) override the settings. As in the app: the default outbound redaction filter is registered, and each case has its own redaction scope. The cases are invented labour questions with public law text. Before the run, it prints the estimated input tokens (about 30,000 for the 28 cases, one attempt each).
+`rag_prompt_eval.py run` now takes `--provider openai`. The client is built from the app's settings exactly as the app's factory builds it (`OPENAI_MODEL`, `OPENAI_REASONING_EFFORT`, `OPENAI_TIMEOUT_SECONDS` 30 s, `OPENAI_TOTAL_DEADLINE_SECONDS` 60 s, `LLM_MAX_ATTEMPTS`, ...; a test checks that the two match), so a temporary error such as a 429 is retried as in the chat. It reads the repository's `.env` like the app, so it needs the app's settings (`DATABASE_URL` and the rest), even though it doesn't use the database. `--model`, `--api-base` and `--timeout` (per attempt) override the settings; a longer `--timeout` raises the total deadline too, so every attempt still fits. As in the app: the default outbound redaction filter is registered, and each case has its own redaction scope. The cases are invented labour questions with public law text. Before the run, it prints the estimated input tokens (about 47,600 for the 28 cases, one attempt each): the full messages the chain sends, including the sources' wrapping and the JSON-schema instructions.
 
 ```
 cd backend
@@ -22,7 +22,7 @@ uv run python scripts/rag_prompt_eval.py compare qwen2.5-7b-2026-12 openai
 
 The run also records the tokens used (`Tokens in / out`). The redaction filter needs `REDACTION_ENCRYPTION_KEY` and `REDACTION_HMAC_KEY`, as for the app with `LLM_PROVIDER=openai`.
 
-Tested end to end with `--provider openai --api-base http://localhost:11434 --model qwen2.5:3b` (Ollama's OpenAI-compatible API stands in for OpenAI): the request with `reasoning_effort` and without `temperature`, the outbound filter, the scope and the token counts all work. That check needed longer `OPENAI_TIMEOUT_SECONDS`/`OPENAI_TOTAL_DEADLINE_SECONDS` because the model ran on a CPU; leave them at the app's values for the real run. A missing or rejected key, or a request OpenAI refuses, stops the run with a `[!]` message and a non-zero exit code.
+Tested end to end with `--provider openai --api-base http://localhost:11434 --model qwen2.5:3b` (Ollama's OpenAI-compatible API stands in for OpenAI): the request with `reasoning_effort` and without `temperature`, the outbound filter, the scope and the token counts all work. That check needed longer `OPENAI_TIMEOUT_SECONDS`/`OPENAI_TOTAL_DEADLINE_SECONDS` because the model ran on a CPU; leave them at the app's values for the real run. A missing or rejected key, or a request OpenAI refuses, stops the run with a `[!]` message and a non-zero exit code. So does an outage during the run (the model unreachable, a timeout, an exhausted quota): it is not scored as wrong answers, and no results file is written.
 
 ## qwen2.5 baseline on today's code
 
@@ -51,7 +51,7 @@ Run on 2026-12-26 on a free Google Colab T4 GPU (Ollama, same model and settings
 
 - **Same quality as in November:** every case gets the same status, and the same articles are cited. Today's code didn't change what qwen answers.
 - **Still weak in the same places:** it never asks a question back (0/3 `needs_clarification`) and says "no source" in only 2 of the 5 cases where the right article was removed. On neg-02 it answers from a nearby article (58 instead of 60). These are what OpenAI should be checked on.
-- **Tokens:** qwen used 44,445 input tokens (31 calls, with 3 repairs). The script's estimate (characters ÷ 2.5) is about 30,000 for one call per case, so it is low for qwen; each model counts tokens its own way, so OpenAI's real count is only known after the run, which records it.
+- **Tokens:** qwen used 44,445 input tokens (31 calls, with 3 repairs). The script's estimate (characters ÷ 2.5) is about 47,600 for one call per case. An earlier version counted only the prompt, the sources and the question, and gave about 30,000. OpenAI's tokenizer differs from qwen's, so its real count is only known after the run, which records it.
 - The GPU latency (3 s) is not what the app gets on a laptop CPU.
 
 ## Not done

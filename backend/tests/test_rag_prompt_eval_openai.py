@@ -15,6 +15,7 @@ from services.llm.exceptions import (
     InvalidPromptError,
     LLMConfigurationError,
     ProviderAuthError,
+    ProviderRateLimitedError,
 )
 from services.llm.factory import _build_openai_provider
 from services.llm.models import LLMResponse, TokenUsage
@@ -157,3 +158,61 @@ def test_old_runs_without_tokens_still_compute() -> None:
     }
     metrics = eval_script.compute_metrics([result])
     assert (metrics["tokens_input"], metrics["tokens_output"]) == (0, 0)
+
+
+# --- second review (#599) ---------------------------------------------------
+
+
+class _QuotaGone:
+    """Answers the preflight, then every call is a 429 (quota or outage)."""
+
+    _model_name = "gpt-test"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def generate(self, messages, parameters=None) -> LLMResponse:
+        self.calls += 1
+        if self.calls == 1:
+            return LLMResponse(content="{}", model="m", provider="p")
+        raise ProviderRateLimitedError("429")
+
+    async def agenerate(self, messages, parameters=None) -> LLMResponse:
+        return self.generate(messages, parameters)
+
+
+class _QuotaGoneRecording(eval_script._Recording, _QuotaGone):
+    def __init__(self) -> None:
+        super().__init__()
+        self._start_recording()
+
+
+def test_an_outage_stops_the_run_without_writing_results(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
+) -> None:
+    monkeypatch.setattr(eval_script, "RESULTS_DIR", tmp_path)
+    args = _args(label="openai", only=None)
+    assert asyncio.run(eval_script.run_cases(args, _QuotaGoneRecording())) == 5
+    assert "could not be reached" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_longer_timeout_keeps_room_to_retry(no_filter_after) -> None:
+    provider = eval_script.openai_provider(_args(timeout=120.0), _settings())
+    assert provider.timeout == 120.0
+    assert provider.total_deadline >= provider.max_attempts * provider.timeout
+
+
+def test_the_token_estimate_counts_the_schema_instructions() -> None:
+    cases = eval_script.load_jsonl(eval_script.DATASET_PATH)
+    articles = eval_script.load_articles()
+    sources_only = (
+        sum(
+            len(eval_script.SYSTEM_PROMPT)
+            + len(c["question"])
+            + sum(len(ch.text) for ch in eval_script.case_chunks(c, articles))
+            for c in cases
+        )
+        / eval_script.CHARS_PER_TOKEN
+    )
+    assert eval_script.estimated_input_tokens(cases, articles) > 1.2 * sources_only

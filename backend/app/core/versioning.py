@@ -16,16 +16,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 V1_PREFIX = "/v1"
 # When the unversioned paths became deprecated (RFC 9745).
 UNVERSIONED_DEPRECATED_ON = date(2026, 12, 25)
-# Not part of the versioned API: the health checks and the API docs.
+# Not part of the versioned API: the container health check and the API docs.
 UNVERSIONED_ONLY = frozenset(
-    {
-        "/health",
-        "/health/ready",
-        "/docs",
-        "/docs/oauth2-redirect",
-        "/redoc",
-        "/openapi.json",
-    }
+    {"/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
 )
 
 

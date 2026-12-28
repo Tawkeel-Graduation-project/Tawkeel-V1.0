@@ -181,10 +181,10 @@ The app and every cron job stay off until someone has checked the data. **`expir
 docker compose -p tawkeel-restored run --rm --no-deps app python -m scripts.cleanup_guests
 ```
 
-4. **Start the app** and check it. `/health/ready` must answer 200. That only proves the database answers, not that the data is there, so do step 5 too:
+4. **Start the app** and check it. `/health` must answer 200. That only proves the app runs, not that it reaches the database or that the data is there, so do step 5 too:
 
 ```bash
-docker compose -p tawkeel-restored up -d --wait && curl -i http://localhost:8000/health/ready
+docker compose -p tawkeel-restored up -d --wait && curl -i http://localhost:8000/health
 ```
 
 5. **Look at the data:** sign in as an admin, open a few lawyers, a case and an image in the review queue. If an image doesn't open, `VERIFICATION_ENCRYPTION_KEY` is wrong.
@@ -243,7 +243,7 @@ A backup nobody restored is a hope. Once a month a key holder restores the newes
 
 1. Copy the newest backup and `deletions.json` from the **second machine**, and prepare `.env` with the app's keys.
 2. Follow steps 5 to 8 of the full restore, with `-p tawkeel-check` instead of `-p tawkeel-restored`.
-3. Start only the app, **without any cron job, and with `APP_ENV=development` and `EMAIL_PROVIDER=console`** in `.env`, so nobody gets an email. `/health/ready` must answer 200. Open one image as an admin.
+3. Start only the app, **without any cron job, and with `APP_ENV=development` and `EMAIL_PROVIDER=console`** in `.env`, so nobody gets an email. `/health` must answer 200. Then sign in as an admin and open one image.
 4. Delete it all. Check the project name twice:
 
 ```bash
@@ -288,7 +288,7 @@ It was restored twice, into two new empty databases: once with the deletion list
 | With the newest list: the client who deleted their data | still deleted, no name or email |
 | With the newest list: images of the lawyer approved later | gone (4 deleted) |
 | A second restore over the restored one | refused |
-| The app on the restored database | `/health/ready` 200, a restored client can sign in |
+| The app on the restored database | starts, a restored client can sign in |
 
 These sizes are small. Note the time of the first real backup and restore here: that is how long an outage would last.
 

@@ -13,15 +13,23 @@ answering fails, and no transaction is held during the slow call.
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 
+import anyio
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.db.models import Conversation, Message
+from services.guest.sessions import (
+    GuestSessionBusyError,
+    GuestSessionEndedError,
+    lock_open_session,
+)
 from services.llm.exceptions import LLMError
 from services.llm.provider import BaseLLMProvider
 from services.llm.redaction.scope import in_redaction_scope, redaction_context
@@ -31,11 +39,14 @@ from services.rag.presenter import (
     MESSAGES_AR,
     AssistantReply,
     ReplyClaim,
+    ReplyKind,
     present_outcome,
 )
 from services.rag.retrieval import PgVectorRetriever, QueryEmbedder
 from services.rag.schemas import GroundedClaim
 from services.rag.sources import SourceType
+
+logger = logging.getLogger(__name__)
 
 QA_CONVERSATION = "qa"
 _NOTICE_TEXTS = frozenset(str(text) for text in MESSAGES_AR.values())
@@ -155,7 +166,10 @@ def _start(
     """Create the conversation if needed and commit the client's question.
 
     A new conversation belongs to ``user_id`` or, for a guest (SCRUM-538), to
-    ``guest_session_id``: exactly one of them.
+    ``guest_session_id``: exactly one of them. Raises GuestSessionEndedError,
+    with nothing saved, if that session was claimed or deleted meanwhile, or
+    GuestSessionBusyError if it stayed locked. Can wait for that lock, so async
+    code runs it in a worker thread.
 
     Returns the conversation id and, when the question answers a clarification
     request, the combined question for the model (see ``clarified_question``).
@@ -164,6 +178,12 @@ def _start(
     if conversation is None:
         if (user_id is None) == (guest_session_id is None):
             raise ValueError("a conversation needs exactly one owner")
+        if guest_session_id is not None:
+            try:
+                lock_open_session(db, guest_session_id)  # held until the commit below
+            except (GuestSessionEndedError, GuestSessionBusyError):
+                db.rollback()  # release the row now, not when the request ends
+                raise
         conversation = Conversation(
             id=uuid.uuid4(),
             user_id=user_id,
@@ -209,10 +229,13 @@ async def ask(
     ``qa`` conversation. A new one is owned by ``user_id``, or by
     ``guest_session_id`` for a guest (SCRUM-538): the same path either way.
     Never raises for model or retrieval failures: they become a reply the
-    client can read. Returns (conversation id, reply).
+    client can read. Raises GuestSessionEndedError when a new chat's guest
+    session was claimed or deleted meanwhile (SCRUM-544), and
+    GuestSessionBusyError when that session stayed locked.
+    Returns (conversation id, reply).
     """
-    conversation_id, clarified = _start(
-        db, user_id, conversation, question, guest_session_id
+    conversation_id, clarified = await run_in_threadpool(
+        _start, db, user_id, conversation, question, guest_session_id
     )
     answering = answer_question(
         clarified or question,
@@ -253,6 +276,16 @@ def stream_error_event(exc: BaseException) -> dict[str, Any]:
     }
 
 
+def _saved_kind(task: asyncio.Task[AssistantReply]) -> ReplyKind | None:
+    """What a finished answer was saved as; None when nothing was saved."""
+    if task.cancelled():
+        return None
+    if (exc := task.exception()) is not None:
+        logger.error("Answer failed after the client left (%s)", type(exc).__name__)
+        return None
+    return task.result().kind
+
+
 async def ask_stream(
     db: Session,
     *,
@@ -264,6 +297,7 @@ async def ask_stream(
     provider: BaseLLMProvider,
     rag: RagSettings,
     cache: AnswerCache | None = None,
+    on_left: Callable[[ReplyKind | None, uuid.UUID], Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Like ``ask``, but yields the answer while it is being written (SCRUM-462).
 
@@ -274,17 +308,26 @@ async def ask_stream(
     3. ``{"type": "reply", "reply": AssistantReply}`` at the end: the final
        answer with its citations, which replaces the sentences shown so far.
 
+    A client that leaves before the first ``claim`` stops the model call and
+    nothing is saved. After a ``claim`` the question stays charged, so the
+    answer is still finished and saved, with its citations: the client finds
+    it in the conversation. ``on_left`` then gets the kind of the saved reply,
+    or None, and the conversation id (SCRUM-542).
+
     Model failures end in a ``reply`` with a notice. Anything that still
-    escapes is turned by the endpoint into ``stream_error_event``.
+    escapes is turned by the endpoint into ``stream_error_event``, except
+    GuestSessionEndedError and GuestSessionBusyError (see ``ask``), raised
+    before the first event.
     """
-    conversation_id, clarified = _start(
-        db, user_id, conversation, question, guest_session_id
+    conversation_id, clarified = await run_in_threadpool(
+        _start, db, user_id, conversation, question, guest_session_id
     )
     yield {"type": "started", "conversation_id": str(conversation_id)}
 
     claims: asyncio.Queue[GroundedClaim] = asyncio.Queue()
-    task = asyncio.create_task(
-        answer_question(
+
+    async def answer() -> AssistantReply:
+        outcome = await answer_question(
             clarified or question,
             embedder=embedder,
             retriever=PgVectorRetriever(db),
@@ -298,7 +341,13 @@ async def ask_stream(
             on_claim=claims.put_nowait,
             cache=cache,
             allow_clarification=clarified is None,
-        ),
+        )
+        reply = present_outcome(outcome)
+        _finish(db, conversation_id, reply)
+        return reply
+
+    task = asyncio.create_task(
+        answer(),
         context=redaction_context("conversation", conversation_id),  # SCRUM-532
     )
 
@@ -308,6 +357,7 @@ async def ask_stream(
         )
         return {"type": "claim", "claim": shown.model_dump(mode="json")}
 
+    left, sent = True, False
     try:
         while not task.done():
             waiter = asyncio.ensure_future(claims.get())
@@ -315,24 +365,31 @@ async def ask_stream(
                 {waiter, task}, return_when=asyncio.FIRST_COMPLETED
             )
             if waiter in done:
+                sent = True  # before the yield, as the route does
                 yield claim_event(waiter.result())
             else:
                 waiter.cancel()
         while not claims.empty():  # sentences finished just before the end
+            sent = True
             yield claim_event(claims.get_nowait())
-        outcome = task.result()
+        left = False
+        reply = task.result()
     finally:
-        if not task.done():  # client went away: stop the model call
-            task.cancel()
-            # And wait for it: a retrieval thread may still hold ``db``, which
-            # the caller uses next to settle the credit (SCRUM-542). A cancel
-            # repeated while waiting (anyio) is dropped; the one that brought
+        if left:
+            if not sent:  # nothing was shown: stop the model call
+                task.cancel()
+            # Wait for it either way: a retrieval thread may still hold ``db``,
+            # which is used next to settle the credit (SCRUM-542). Shielded,
+            # so anyio doesn't cancel the wait again on every tick (a busy
+            # loop); a plain cancel meanwhile is dropped. The one that brought
             # us here is still raised.
             while not task.done():
                 try:
-                    await asyncio.wait({task})
+                    with anyio.CancelScope(shield=True):
+                        await asyncio.wait({task})
                 except asyncio.CancelledError:
                     pass
-    reply = present_outcome(outcome)
-    _finish(db, conversation_id, reply)
+            kind = _saved_kind(task)
+            if on_left is not None:
+                on_left(kind, conversation_id)
     yield {"type": "reply", "reply": reply.model_dump(mode="json")}

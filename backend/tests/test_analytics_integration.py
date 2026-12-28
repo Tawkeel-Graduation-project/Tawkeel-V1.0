@@ -561,16 +561,22 @@ def test_demo_accounts_are_left_out(api, engine) -> None:
     lawyer_email, lawyer = api.account("lawyer")
     real = {CLIENT: 1, LAWYER: 1}
 
-    # A demo client's request to a real lawyer: neither step counts.
-    sent = api.send(demo, api.intake(demo_email), lawyer_email).json()["id"]
-    assert api.accept(lawyer, sent).status_code == 200
-    assert counts(engine) == real
-
-    # A real client's request to a demo lawyer: sent, but no real acceptance.
-    sent = api.send(client, api.intake(email), demo_lawyer).json()["id"]
+    # A demo client's request to a demo lawyer: neither step counts.
+    sent = api.send(demo, api.intake(demo_email), demo_lawyer).json()["id"]
     accepting = api.login(demo_lawyer, DEMO_PASSWORD)
     assert api.accept(accepting, sent).status_code == 200
-    assert counts(engine) == {**real, SENT: 1}
+    assert counts(engine) == real
+
+    # Demo and real accounts can't reach each other (SCRUM-443), but older rows
+    # may exist: a real client's request to a demo lawyer is no real acceptance.
+    sent = api.send(client, api.intake(email), lawyer_email).json()["id"]
+    assert api.accept(lawyer, sent).status_code == 200
+    assert counts(engine) == {**real, SENT: 1, ACCEPTED: 1}
+    with Session(engine) as db:
+        user = db.scalar(select(User).where(User.email == lawyer_email))
+        user.email = "old.lawyer@tawkeel.test"
+        db.commit()
+    assert counts(engine) == {CLIENT: 1, SENT: 1}
 
 
 def test_nobody_can_sign_up_with_a_demo_address(api) -> None:

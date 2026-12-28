@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Clock } from "lucide-react";
+import Link from "next/link";
 import { useAuth } from "@/lib/auth/auth-context";
 import { cn } from "@/lib/cn";
 import {
@@ -25,6 +26,7 @@ import {
   type LawyerProfile,
   type ProfileChanges,
 } from "@/lib/lawyer/profile";
+import { canEdit, getVerification } from "@/lib/lawyer/verification";
 import {
   Alert,
   Badge,
@@ -50,6 +52,9 @@ interface FormValues {
 }
 
 type FieldErrors = Partial<Record<keyof FormValues, string>>;
+
+/** What this form edits; the bar card number is set on the verification screen. */
+type EditorChanges = Required<Omit<ProfileChanges, "barCardNumber">>;
 
 type LoadState =
   | { status: "loading" }
@@ -114,7 +119,7 @@ const TOO_BIG = "المبلغ أكبر من المسموح.";
  * (the API refuses), but a new, empty profile can still be saved one part at
  * a time: they are only checked once the lawyer has filled or changed them.
  */
-function validate(v: FormValues, saved: LawyerProfile): { errors: FieldErrors; parsed: Required<ProfileChanges> } {
+function validate(v: FormValues, saved: LawyerProfile): { errors: FieldErrors; parsed: EditorChanges } {
   const errors: FieldErrors = {};
   const name = v.fullName.trim();
   if (name !== (saved.fullName ?? "").trim()) {
@@ -161,7 +166,7 @@ function validate(v: FormValues, saved: LawyerProfile): { errors: FieldErrors; p
 }
 
 /** Only the fields that differ from the saved profile. */
-function changesFrom(saved: LawyerProfile, next: Required<ProfileChanges>): ProfileChanges {
+function changesFrom(saved: LawyerProfile, next: EditorChanges): ProfileChanges {
   const changes: ProfileChanges = {};
   // An empty name can't be sent (the API refuses to clear it).
   if (next.fullName && next.fullName !== (saved.fullName ?? "")) changes.fullName = next.fullName;
@@ -184,6 +189,9 @@ export function LawyerProfileEditor() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNow, setSavedNow] = useState(false);
+  // The name can't change while the documents are under review or approved:
+  // the admin checked the ID against it (the API answers 409).
+  const [nameLocked, setNameLocked] = useState(false);
 
   // Read the token through a ref: a token refresh (e.g. a sign-in in another
   // tab) must not reload the profile and wipe unsaved edits.
@@ -195,7 +203,12 @@ export function LawyerProfileEditor() {
   const load = useCallback(async () => {
     setState({ status: "loading" });
     try {
-      const profile = await getLawyerProfile(tokenRef.current);
+      const [profile, verification] = await Promise.all([
+        getLawyerProfile(tokenRef.current),
+        // If the status can't be read, fall back to `verified` below.
+        getVerification(tokenRef.current).catch(() => null),
+      ]);
+      setNameLocked(verification ? !canEdit(verification.status) : profile.verified);
       setState({ status: "ready", profile });
       setValues(toForm(profile));
     } catch (err) {
@@ -246,7 +259,7 @@ export function LawyerProfileEditor() {
 
   const errors = showErrors ? check.errors : {};
   const hasErrors = Object.keys(check.errors).length > 0;
-  const missing = missingForVerification(saved);
+  const missing = [...missingForVerification(saved), ...(saved.barCardNumber?.trim() ? [] : ["رقم القيد"])];
 
   const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => {
     setValues((v) => (v ? { ...v, [key]: value } : v));
@@ -269,7 +282,8 @@ export function LawyerProfileEditor() {
     setSaving(true);
     setSaveError(null);
     try {
-      const profile = await updateLawyerProfile(token, changes);
+      // Never send a locked name: the API would refuse the whole save.
+      const profile = await updateLawyerProfile(token, nameLocked ? { ...changes, fullName: undefined } : changes);
       setState({ status: "ready", profile });
       setValues(toForm(profile));
       setShowErrors(false);
@@ -305,7 +319,10 @@ export function LawyerProfileEditor() {
           <Alert tone="warning" title="ملفك قيد المراجعة">
             {missing.length > 0
               ? `لن يظهر ملفك للعملاء قبل توثيقه. لا يمكن توثيقه قبل استكمال: ${missing.join("، ")}.`
-              : "لن يظهر ملفك للعملاء قبل أن يوثّقه فريق توكيل."}
+              : "لن يظهر ملفك للعملاء قبل أن يوثّقه فريق توكيل."}{" "}
+            <Link href="/lawyer/verification" className="font-medium underline underline-offset-2">
+              رفع مستندات التوثيق ومتابعة حالته
+            </Link>
           </Alert>
         )}
 
@@ -334,6 +351,8 @@ export function LawyerProfileEditor() {
                 label="الاسم كما يظهر للعملاء"
                 required
                 autoComplete="name"
+                disabled={nameLocked}
+                hint={nameLocked ? "لا يمكن تغيير الاسم أثناء مراجعة مستنداتك أو بعد توثيقها." : undefined}
                 value={values.fullName}
                 onChange={(e) => set("fullName", e.target.value)}
                 maxLength={PROFILE_LIMITS.nameMax}

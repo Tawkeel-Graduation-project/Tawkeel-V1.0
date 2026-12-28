@@ -20,7 +20,7 @@ A day is a day in Cairo, summer time included. Each thing counts once, on the da
 - **Credits used and questions answered are the same number today,** because a question costs one credit. They are counted separately, so both stay right if a question ever costs more.
 - **A cut-off stream** counts once the app has handed over the first part of the answer, exactly when the credit is kept ([credits.md](credits.md)).
 - **A question still being answered** counts until it is given back, so today's number can still go down a little. Use days that are over.
-- **Demo accounts** (every `.test` address, from `scripts.seed`) are left out. Nobody can sign up with such an address. A demo client's request to a real lawyer counts nowhere. A real client's request to a demo lawyer counts as sent, not as accepted. **Test accounts made with a normal email address count like real ones:** the code cannot tell them apart.
+- **Demo accounts** (every `.test` address, from `scripts.seed`) are left out. Nobody can sign up with such an address. Demo and real accounts can't send each other requests (SCRUM-443). In rows from before that, a demo client's request to a real lawyer counts nowhere, and a real client's request to a demo lawyer counts as sent, not as accepted. **Test accounts made with a normal email address count like real ones:** the code cannot tell them apart.
 
 ## Run the queries
 

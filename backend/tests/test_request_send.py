@@ -182,7 +182,7 @@ def test_other_integrity_errors_are_not_hidden(db: Mock) -> None:
 def test_lawyers_list_only_selects_verified_lawyers() -> None:
     db = Mock(spec=Session)
     db.execute.return_value.all.return_value = []
-    assert list_verified_lawyers(db) == []
+    assert list_verified_lawyers(db, ACTOR) == []
     stmt = db.execute.call_args.args[0]
     sql = str(stmt.compile(dialect=postgresql.dialect()))
     assert "lawyer_profiles.verified IS true" in sql

@@ -6,7 +6,7 @@ confidence (cosine similarity of the closest article) of questions the labor
 law answers ("in") and of questions it doesn't ("out"), and suggests a
 threshold between the two groups.
 
-Run from backend/ with Ollama and the database up:
+Run from backend/ with the embedding model and the database up:
 
     uv run python -m scripts.measure_retrieval
     uv run python -m scripts.measure_retrieval "سؤال" "سؤال تاني"
@@ -20,7 +20,10 @@ import asyncio
 import statistics
 import sys
 
-from services.rag.embedder import DEFAULT_API_BASE, OllamaEmbedder
+from services.llm.outbound import register_outbound_filter
+from services.llm.redaction.outbound_filter import build_default_outbound_filter
+from services.llm.redaction.store import InMemoryPlaceholderStore
+from services.rag.embedder import build_embedder, uses_openai_embeddings
 from services.rag.retrieval import PgVectorRetriever
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -54,13 +57,12 @@ QUESTIONS: list[tuple[str, str]] = [
 
 async def measure(questions: list[tuple[str, str]]) -> None:
     settings = get_settings()
-    embedder = OllamaEmbedder(
-        model=settings.embedding_model,
-        api_base=settings.embedding_api_base
-        or settings.llm_api_base
-        or DEFAULT_API_BASE,
-        timeout=settings.llm_timeout_seconds,
-    )
+    if uses_openai_embeddings(settings):
+        # The app's redaction, with the placeholders kept in memory only.
+        register_outbound_filter(
+            build_default_outbound_filter(store=InMemoryPlaceholderStore())
+        )
+    embedder = build_embedder(settings)
     engine = create_engine(settings.sqlalchemy_database_url)
     scores: dict[str, list[float]] = {"in": [], "out": [], "ask": []}
     with Session(engine) as db:

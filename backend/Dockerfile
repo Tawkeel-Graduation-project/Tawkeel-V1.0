@@ -14,10 +14,10 @@ COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
 
 RUN uv sync --locked --no-dev --no-install-project
 
-# Only the verification image purge (SCRUM-556), the legacy crypto re-seal
-# (SCRUM-616), the request expiry (SCRUM-575) and the backups (SCRUM-518), not
-# the dev and eval scripts.
-COPY backend/scripts/__init__.py backend/scripts/backup_database.py backend/scripts/restore_database.py backend/scripts/deletion_list.py backend/scripts/expire_requests.py backend/scripts/purge_verification_documents.py backend/scripts/reseal_legacy_crypto.py ./scripts/
+# Only the guest cleanup (SCRUM-541), the verification image purge (SCRUM-556), the
+# legacy crypto re-seal (SCRUM-616), the request expiry (SCRUM-575) and the backups
+# (SCRUM-518), not the dev and eval scripts.
+COPY backend/scripts/__init__.py backend/scripts/backup_database.py backend/scripts/restore_database.py backend/scripts/deletion_list.py backend/scripts/cleanup_guests.py backend/scripts/expire_requests.py backend/scripts/purge_verification_documents.py backend/scripts/reseal_legacy_crypto.py ./scripts/
 COPY backend/app ./app
 COPY services ./services
 COPY backend/data/eval/results ./data/eval/results
@@ -63,4 +63,6 @@ USER app
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# uvicorn's own X-Forwarded-For handling stays off: TRUSTED_PROXY_HOPS decides
+# which entry is believed (app.core.client_ip, docs/configuration.md).
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

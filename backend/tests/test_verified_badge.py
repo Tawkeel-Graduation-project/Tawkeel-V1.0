@@ -28,9 +28,9 @@ def _request(lawyer_id: uuid.UUID) -> Request:
 
 
 def test_the_badge_defaults_are_safe() -> None:
-    # Listed lawyers are verified; on requests and cases the badge must be
-    # set from the current status, and is false until it is.
-    assert ClientLawyerResponse.model_fields["verified"].default is True
+    # A listed lawyer's badge is always set (SCRUM-551); on requests and cases
+    # it comes from the current status, and is false until it is.
+    assert ClientLawyerResponse.model_fields["verified"].is_required()
     assert ClientRequestResponse.model_fields["lawyer_verified"].default is False
     assert ClientCaseResponse.model_fields["lawyer_verified"].default is False
     assert IntakeRequestResponse.model_fields["lawyer_verified"].default is False

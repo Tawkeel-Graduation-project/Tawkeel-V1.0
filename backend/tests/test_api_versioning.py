@@ -45,6 +45,7 @@ AREAS = {
     "legal",
     "llm",
     "me",
+    "notifications",
     "retrieval",
     "tools",
 }

@@ -643,6 +643,7 @@ def test_deleting_the_session_keeps_the_moved_chats(client, db) -> None:
         "messages": 0,
         "redaction_placeholders": 0,
         "llm_usage_unlinked": 1,
+        "credit_accounts_unlinked": 0,
     }
     for conversation_id in chats:
         assert _owner(db, conversation_id) == (user.id, None)

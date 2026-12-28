@@ -22,6 +22,13 @@ _LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": 
 _MARKS = re.compile("[ً-ٰٟـ]")
 _INVISIBLE = re.compile(r"[\u200b-\u200f\u061c\ufeff]")
 _DIGIT_ONLY = frozenset({EntityType.PHONE, EntityType.NATIONAL_ID})
+_CASE_YEAR_NORM_RE = re.compile(
+    r"^(\d{1,7}(?:/\d{1,7})?)\s*(?:ل?(?:سنه|عام))\s+(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
+)
+_CASE_COORD_YEAR_NORM_RE = re.compile(
+    r"^(\d{1,7}(?:/\d{1,7})?(?:\s*(?:و|،)\s*\d{1,7}(?:/\d{1,7})?)+)"
+    r"\s*(?:ل?(?:سنه|عام))\s+(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
+)
 
 
 def to_ascii_digits(text: str) -> str:
@@ -40,7 +47,16 @@ def normalize(entity_type: EntityType, value: str) -> str:
     if entity_type is EntityType.IBAN:
         return re.sub(r"[^A-Za-z0-9]+", "", text).upper()
     if entity_type is EntityType.CASE_NUMBER:
-        return re.sub(r"\s*/\s*", "/", text)
+        collapsed = re.sub(r"\s*/\s*", "/", text)
+        m = _CASE_YEAR_NORM_RE.match(collapsed)
+        if m is not None:
+            num, yr, jud = m.groups()
+            return f"{num} لسنه {yr} ق" if jud else f"{num} لسنه {yr}"
+        m_coord = _CASE_COORD_YEAR_NORM_RE.match(collapsed)
+        if m_coord is not None:
+            nums, yr, jud = m_coord.groups()
+            return f"{nums} لسنه {yr} ق" if jud else f"{nums} لسنه {yr}"
+        return collapsed
     return text
 
 

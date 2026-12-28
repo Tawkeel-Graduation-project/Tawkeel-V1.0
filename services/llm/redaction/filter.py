@@ -291,6 +291,38 @@ def _char_pattern(ch: str) -> str:
     return _LETTER_CLASSES.get(ch, re.escape(ch))
 
 
+_NORM_CASE_YEAR_RE = re.compile(r"^(\d{1,7}(?:/\d{1,7})?) لسنه (\d{2,4})(?: (ق))?$")
+_CASE_HSEP_OPT = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{0,16}"
+_CASE_HSEP_REQ = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{1,16}"
+_CASE_YEAR_WORD_PAT = (
+    rf"(?:ل{_MARKS})?"
+    rf"(?:س{_MARKS}ن{_MARKS}[ةه]|ع{_MARKS}ا{_MARKS}م){_MARKS}"
+)
+_CASE_JUDICIAL_PAT = (
+    rf"(?:ق|(?:ال)?ق{_MARKS}ض{_MARKS}ا{_MARKS}ئ{_MARKS}ي{_MARKS}[ةه])(?!\w)"
+)
+_COORD_CASE_SPLIT_RE = re.compile(
+    rf"^(\d{{1,7}}(?:\s*/\s*\d{{1,7}})?(?:\s*(?:و|،)\s*\d{{1,7}}(?:\s*/\s*\d{{1,7}})?)+)"
+    rf"\s*((?:ل{_MARKS})?(?:س{_MARKS}ن{_MARKS}[ةه]|ع{_MARKS}ا{_MARKS}م)"
+    rf"{_MARKS}\s+\d{{2,4}}(?:\s*(?:ق|(?:ال)?قضائيه|(?:ال)?قضائية))?)$"
+)
+
+
+def _expand_coordinated_case_numbers(value: str) -> list[str]:
+    """Expand '100 و 200 لسنة 2024' into individual member strings for Turn 2."""
+    cleaned = re.sub(r"[\u200b-\u200f\u061c\ufeff]+", "", value)
+    m = _COORD_CASE_SPLIT_RE.match(" ".join(cleaned.split()))
+    if m is None:
+        return []
+    nums_raw, year_tail = m.groups()
+    nums = [
+        re.sub(r"\s*/\s*", "/", n.strip())
+        for n in re.split(r"\s*(?:و|،)\s*", nums_raw)
+        if n.strip()
+    ]
+    return [f"{n} {year_tail}" for n in nums] if len(nums) >= 2 else []
+
+
 def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | None:
     norm = normalize(entity_type, value)
     if not norm:
@@ -311,6 +343,23 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
             r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*/"
             r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*"
         )
+        m_cy = _NORM_CASE_YEAR_RE.match(norm)
+        if m_cy is not None:
+            num_part, yr_part, jud_part = m_cy.groups()
+            num_pat = "".join(
+                slash if ch == "/" else _digit_class(ch) for ch in num_part
+            )
+            yr_pat = "".join(_digit_class(ch) for ch in yr_part)
+            start = r"(?<![\d/])" if "/" in num_part else r"(?<!\d)"
+            if jud_part:
+                return re.compile(
+                    f"{start}{num_pat}{_CASE_HSEP_OPT}{_CASE_YEAR_WORD_PAT}"
+                    f"{_CASE_HSEP_REQ}{yr_pat}{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}"
+                )
+            return re.compile(
+                f"{start}{num_pat}{_CASE_HSEP_OPT}{_CASE_YEAR_WORD_PAT}"
+                f"{_CASE_HSEP_REQ}{yr_pat}(?!\\d)"
+            )
         # Keep adjacent quantifiers strictly disjoint (no _INVISIBLE_OPT next to
         # " " or "/", which already absorb invisible chars) to prevent ReDoS.
         pieces: list[str] = []
@@ -457,6 +506,23 @@ class PlaceholderFilter:
                     by_key[(row.entity_type, row.lookup_key)] = row.placeholder
                     norm_key = (row.entity_type, normalize(row.entity_type, row.value))
                     by_norm[norm_key] = row.placeholder
+                if hit.entity_type is EntityType.CASE_NUMBER:
+                    for member in _expand_coordinated_case_numbers(hit.text):
+                        m_key = lookup_key(EntityType.CASE_NUMBER, member)
+                        m_norm = normalize(EntityType.CASE_NUMBER, member)
+                        if (EntityType.CASE_NUMBER, m_key) in by_key or (
+                            EntityType.CASE_NUMBER,
+                            m_norm,
+                        ) in by_norm:
+                            continue
+                        m_row = store.get_or_create(
+                            scope, EntityType.CASE_NUMBER, member, m_key
+                        )
+                        known[m_row.placeholder] = m_row
+                        by_key[(m_row.entity_type, m_row.lookup_key)] = (
+                            m_row.placeholder
+                        )
+                        by_norm[(m_row.entity_type, m_norm)] = m_row.placeholder
 
         patterns = [
             (row, pattern)
@@ -504,7 +570,11 @@ def _redact(
     norm_text: str | None = None
     for row, pattern in patterns:
         is_case = row.entity_type is EntityType.CASE_NUMBER
-        is_slash = is_case and "/" in row.value
+        is_slash = (
+            is_case
+            and "/" in row.value
+            and "لسنه" not in normalize(EntityType.CASE_NUMBER, row.value)
+        )
         for m in pattern.finditer(text):
             if m.end() <= m.start():
                 continue

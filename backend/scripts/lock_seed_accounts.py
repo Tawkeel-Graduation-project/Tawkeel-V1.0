@@ -1,4 +1,5 @@
-"""One-off: lock the old seed accounts that still have the published password.
+"""One-off: lock the old seed accounts that still have the published password,
+and unverify the old seed lawyers.
 
 ``scripts.seed`` has its password in this public repository, and it was run on
 the deployed database, admin account included. For each account that seed
@@ -9,10 +10,16 @@ passwords, so they are never shown, logged or saved.
 
 An account whose password was already changed is left alone and reported.
 
+Locking does not hide a lawyer, so every verified lawyer with an
+``@tawkeel.test`` address is also unverified, whatever their password: nobody can
+register that address, so they are all invented. It goes through
+``services.lawyers.profile.set_verified`` (audited, as the system actor). The
+demo lawyers (``@demo.tawkeel.test``) are not touched.
+
 Run from backend/, with DATABASE_URL set in the shell (``.env`` is not read):
 
     uv run python -m scripts.lock_seed_accounts          # dry run, no changes
-    uv run python -m scripts.lock_seed_accounts --yes    # lock them
+    uv run python -m scripts.lock_seed_accounts --yes    # lock and unverify
 """
 
 from __future__ import annotations
@@ -30,17 +37,20 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from services.accounts.service import set_password  # noqa: E402
-from sqlalchemy import create_engine, select  # noqa: E402
+from services.audit.timeline import SYSTEM_ACTOR_ID  # noqa: E402
+from services.lawyers.profile import set_verified  # noqa: E402
+from sqlalchemy import create_engine, func, select  # noqa: E402
 from sqlalchemy.engine import URL, make_url  # noqa: E402
 from sqlalchemy.exc import SQLAlchemyError  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.auth.security import verify_password  # noqa: E402
-from app.db.models import User  # noqa: E402
+from app.db.models import LawyerProfile, User  # noqa: E402
 from scripts.seed import DEMO_PASSWORD as PUBLISHED_PASSWORD  # noqa: E402
 from scripts.seed import USERS  # noqa: E402
 
 SEED_EMAILS = tuple(u["email"] for u in USERS)
+SEED_DOMAIN = "@tawkeel.test"
 
 
 @dataclass
@@ -48,11 +58,12 @@ class LockResult:
     open: list[User] = field(default_factory=list)  # had the published password
     changed: list[User] = field(default_factory=list)  # already another password
     missing: list[str] = field(default_factory=list)
+    lawyers: list[User] = field(default_factory=list)  # were verified
 
 
 def lock_seed_accounts(session: Session, *, write: bool) -> LockResult:
-    """Find the seed accounts and, with ``write``, lock the open ones. The
-    caller commits."""
+    """Find the seed accounts and verified seed lawyers and, with ``write``,
+    lock the open accounts and unverify the lawyers. The caller commits."""
     result = LockResult()
     for email in SEED_EMAILS:
         query = select(User).where(User.email == email)
@@ -65,6 +76,20 @@ def lock_seed_accounts(session: Session, *, write: bool) -> LockResult:
                 set_password(session, user, secrets.token_urlsafe(32))
         else:
             result.changed.append(user)
+
+    verified = session.execute(
+        select(LawyerProfile.id, User)
+        .join(User, LawyerProfile.user_id == User.id)
+        .where(
+            LawyerProfile.verified.is_(True),
+            func.lower(User.email).endswith(SEED_DOMAIN, autoescape=True),
+        )
+        .order_by(User.email)
+    ).all()
+    for profile_id, user in verified:
+        result.lawyers.append(user)
+        if write:
+            set_verified(session, profile_id, False, actor_id=SYSTEM_ACTOR_ID)
     return result
 
 
@@ -82,7 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--dry-run", action="store_true", help="show the accounts only (the default)"
     )
-    mode.add_argument("--yes", action="store_true", help="lock the accounts")
+    mode.add_argument(
+        "--yes", action="store_true", help="lock the accounts and unverify the lawyers"
+    )
     write = parser.parse_args(argv).yes
 
     url = _database_url()
@@ -105,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"  LEFT ALONE, password already changed ({since}): "
                     f"{user.email} ({user.role})"
                 )
+            action = "UNVERIFIED" if write else "WOULD UNVERIFY"
+            lines += [f"  {action}: {user.email}" for user in result.lawyers]
             lines += [f"  not in this database: {email}" for email in result.missing]
     except SQLAlchemyError as exc:
         # The class name only: driver messages can quote values.
@@ -117,11 +146,14 @@ def main(argv: list[str] | None = None) -> int:
 
     print("\n".join(lines))
     if write:
-        print(f"Done: {len(result.open)} account(s) locked.")
+        print(
+            f"Done: {len(result.open)} account(s) locked, "
+            f"{len(result.lawyers)} lawyer(s) unverified."
+        )
     else:
         print(
-            f"Dry run, nothing was changed: {len(result.open)} account(s) to lock. "
-            "Run again with --yes to lock them."
+            f"Dry run, nothing was changed: {len(result.open)} account(s) to lock, "
+            f"{len(result.lawyers)} lawyer(s) to unverify. Run again with --yes."
         )
     return 0
 

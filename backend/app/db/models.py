@@ -101,6 +101,53 @@ class EmailToken(Base):
     )
 
 
+class RefreshToken(Base):
+    """One refresh token (SCRUM-567). Only its SHA-256 is stored.
+
+    A login starts a family; each refresh marks the token used and adds its
+    replacement with the same ``family_id`` and ``family_started_at``. Rules
+    are in ``app.auth.refresh_tokens``.
+    """
+
+    __tablename__ = "refresh_tokens"
+    __table_args__ = (
+        # get_current_user asks on every request whether a family is revoked.
+        # Without this it would read all rows of a long-lived family.
+        Index(
+            "ix_refresh_tokens_revoked_family_id",
+            "family_id",
+            postgresql_where=text("revoked_at IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    family_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    family_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(
+            "refresh_tokens.id",
+            ondelete="SET NULL",
+            name="fk_refresh_tokens_replaced_by_id",
+        ),
+        unique=True,
+        default=None,
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+
+
 class LawyerProfile(Base):
     __tablename__ = "lawyer_profiles"
     __table_args__ = (
@@ -253,6 +300,15 @@ class GuestSession(Base):
     """
 
     __tablename__ = "guest_sessions"
+    __table_args__ = (
+        # Account deletion looks up the sessions a user claimed, and the foreign
+        # key does the same; most sessions are never claimed.
+        Index(
+            "ix_guest_sessions_claimed_by_user_id",
+            "claimed_by_user_id",
+            postgresql_where=text("claimed_by_user_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
@@ -268,6 +324,17 @@ class GuestSession(Base):
     notice_version: Mapped[str | None] = mapped_column(String(64))
     notice_sha256: Mapped[str | None] = mapped_column(String(64))
     notice_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when an account took over this session's chats (SCRUM-544,
+    # services.guest.claim): the token stops working. The row stays until the
+    # cleanup job, so the same user can safely repeat the claim.
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(
+            "users.id",
+            ondelete="SET NULL",
+            name="fk_guest_sessions_claimed_by_user_id",
+        )
+    )
 
 
 class Conversation(Base):

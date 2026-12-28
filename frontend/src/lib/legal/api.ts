@@ -3,7 +3,7 @@
  *
  * When NEXT_PUBLIC_API_URL is set, requests go to the FastAPI backend:
  *
- *   GET  {API}/legal/{doc}      doc: terms | privacy | share_summary
+ *   GET  {API}/legal/{doc}      doc: terms | privacy | share_summary | guest_notice
  *     200 -> { doc, version, text (Arabic Markdown), sha256 }
  *   POST {API}/me/consents      { type: "terms" | "privacy", version }
  *     201 -> consent (200 if already accepted)
@@ -19,7 +19,8 @@
  * texts, and nothing is ever missing.
  */
 
-export type LegalDoc = "terms" | "privacy" | "share_summary";
+/** guest_notice is accepted once per guest session (SCRUM-539, lib/guest/session.ts). */
+export type LegalDoc = "terms" | "privacy" | "share_summary" | "guest_notice";
 /** Accepted once per account; share_summary is accepted on approve and send. */
 export type AccountDoc = "terms" | "privacy";
 
@@ -42,6 +43,7 @@ export const LEGAL_DOC_TITLES: Record<LegalDoc, string> = {
   terms: "شروط الاستخدام",
   privacy: "إشعار الخصوصية",
   share_summary: "الموافقة على مشاركة الملخص مع المحامي",
+  guest_notice: "إشعار استخدام المساعد القانوني للزوار",
 };
 
 /** Fired on `window` when the backend says a consent is missing. */
@@ -124,6 +126,7 @@ const MOCK_TEXTS: Record<LegalDoc, string> = {
   terms: `${MOCK_NOTE}\n\n# شروط الاستخدام\n\n- توكيل منصة تساعدك على فهم موقفك القانوني والوصول إلى محامٍ.\n- إجابات المساعد معلومات عامة وليست استشارة قانونية.`,
   privacy: `${MOCK_NOTE}\n\n# إشعار الخصوصية\n\n- نحفظ بيانات حسابك ومحادثاتك وطلباتك.\n- لا يرى المحامي إلا الملخص الذي توافق عليه.`,
   share_summary: `${MOCK_NOTE}\n\n# الموافقة على مشاركة الملخص مع المحامي\n\n- يُرسَل الملخص كما راجعته إلى المحامي الذي تختاره فقط.\n- إذا قبل المحامي الطلب، يرى اسمك وبريدك الإلكتروني ليتواصل معك.`,
+  guest_notice: `${MOCK_NOTE}\n\n# إشعار استخدام المساعد القانوني للزوار\n\n- إجابات المساعد معلومات عامة وليست استشارة قانونية.\n- يُرسَل سؤالك إلى خدمة ذكاء اصطناعي خارجية بعد حذف بياناتك الشخصية منه.\n- تُحذف محادثات الزائر بعد انتهاء الجلسة.`,
 };
 
 const mock = {

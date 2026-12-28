@@ -199,6 +199,23 @@ def test_the_month_is_the_cairo_month(db) -> None:
     assert _rows(db, user)[0].idempotency_key == "monthly:2027-01"
 
 
+def test_a_late_request_from_the_old_month_never_moves_the_month_back(db) -> None:
+    user = _client(db)
+    subject = Subject.user(user.id)
+    _consume(db, subject, now=DEC)  # 30 granted, 29 left
+    _consume(db, subject, now=JAN)  # topped up by 1, 29 left
+    # Read the clock in December, got the lock after January's grant.
+    assert _consume(db, subject, now=DEC).balance == 28
+    assert _consume(db, subject, now=JAN).balance == 27
+    db.expire_all()
+    assert (
+        db.scalar(select(CreditAccount.period).where(CreditAccount.user_id == user.id))
+        == "2027-01"
+    )
+    grants = [r.idempotency_key for r in _rows(db, user) if r.reason == "monthly_grant"]
+    assert grants == ["monthly:2026-12", "monthly:2027-01"]
+
+
 def test_a_grant_above_the_allowance_is_not_cut(db) -> None:
     user = _client(db)
     grant_credits(db, user.id, 20, idempotency_key="a", now=DEC, policy=POLICY)

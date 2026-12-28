@@ -10,6 +10,7 @@ from services.lawyers.profile import FULL_NAME_MAX, FULL_NAME_MIN
 from app.auth.schemas import MAX_PASSWORD_LENGTH
 from app.core.timestamps import UTCDateTime
 
+# Relative to the API base URL the client uses (with or without /v1).
 CONSENTS_URL = "/me/consents"
 DELETE_DATA_URL = "/me/delete-data"
 

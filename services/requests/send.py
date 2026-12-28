@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import LawyerProfile, Request, User
+from services.accounts.demo import same_side_as_client
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.fields import FieldStatus, IntakeField
@@ -41,14 +42,22 @@ class LawyerUnavailableError(SendError):
     """The lawyer doesn't exist or isn't verified (HTTP 404)."""
 
 
-def list_verified_lawyers(db: Session) -> list[tuple[LawyerProfile, User]]:
-    """Verified lawyers with their user rows, by name. Unverified and deleted
-    accounts are never listed (deletion also clears ``verified``; the
-    ``deleted_at`` check does not rely on that)."""
+def list_verified_lawyers(
+    db: Session, client_id: uuid.UUID
+) -> list[tuple[LawyerProfile, User]]:
+    """The verified lawyers this client may choose, with their user rows, by
+    name. Real clients never see an invented (``.test``) lawyer, and demo
+    clients see only demo lawyers (SCRUM-443). Unverified and deleted accounts
+    are never listed (deletion also clears ``verified``; the ``deleted_at``
+    check does not rely on that)."""
     stmt = (
         select(LawyerProfile, User)
         .join(User, LawyerProfile.user_id == User.id)
-        .where(LawyerProfile.verified.is_(True), User.deleted_at.is_(None))
+        .where(
+            LawyerProfile.verified.is_(True),
+            User.deleted_at.is_(None),
+            same_side_as_client(client_id),
+        )
         .order_by(User.full_name, LawyerProfile.id)
     )
     return [(profile, user) for profile, user in db.execute(stmt).all()]
@@ -115,7 +124,8 @@ def send_request(
     Raises:
         SendConflictError: summary not approved, the latest request is still
             sent/accepted, or this lawyer already declined this intake.
-        LawyerUnavailableError: unknown or unverified lawyer.
+        LawyerUnavailableError: unknown or unverified lawyer, or an invented
+            lawyer for a real client or the reverse (never listed for them).
         StaleVersionError: ``share_summary_version`` is not the current one
             (None means the current one).
     """
@@ -135,6 +145,7 @@ def send_request(
             LawyerProfile.id == lawyer_id,
             LawyerProfile.verified.is_(True),
             User.deleted_at.is_(None),
+            same_side_as_client(actor_id),
         )
         # FOR SHARE, as accept does: waits for an unverify in progress, so it
         # can't miss the request this send is about to add.

@@ -103,6 +103,11 @@ export function consumeSessionExpired(): boolean {
 }
 // ---------------------------------------------------------------------------
 
+/** The token stored right now (read live, not from the last render). */
+export function getCurrentToken(): string | null {
+  return getSnapshot()?.token ?? null;
+}
+
 export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
 interface AuthContextValue {
@@ -111,6 +116,8 @@ interface AuthContextValue {
   status: AuthStatus;
   /** Store the session returned by login / register. */
   startSession: (session: Session) => void;
+  /** Change the stored session in place (e.g. a new token after a password change). */
+  updateSession: (update: (session: Session) => Session) => void;
   /** Demo only: sign in as the mock user of a role (role switcher). */
   signIn: (role: Role) => void;
   signOut: () => void;
@@ -135,6 +142,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [expiresAt]);
 
   const startSession = useCallback((session: Session) => write(session), []);
+  const updateSession = useCallback((update: (session: Session) => Session) => {
+    const current = getSnapshot();
+    if (current) write(update(current));
+  }, []);
   const signIn = useCallback(
     (role: Role) =>
       write({
@@ -152,10 +163,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       token: snapshot?.token ?? null,
       status: snapshot === undefined ? "loading" : snapshot ? "authenticated" : "unauthenticated",
       startSession,
+      updateSession,
       signIn,
       signOut,
     }),
-    [snapshot, startSession, signIn, signOut],
+    [snapshot, startSession, updateSession, signIn, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

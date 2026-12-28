@@ -95,7 +95,7 @@ export function ChatErrorMessage({
                 </Button>
               ) : null}
 
-              <LawyerCta />
+              {showLawyerCta !== false ? <LawyerCta /> : null}
             </div>
           </div>
         </div>

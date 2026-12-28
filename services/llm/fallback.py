@@ -8,14 +8,16 @@ records its own usage row (the local one costs 0).
 Falls back on (``should_fall_back``): the provider unavailable / 5xx, a
 timeout or the total deadline, OpenAI rate limiting (429), the team's monthly
 budget (``budget_exceeded``), the outbound filter blocking the call
-(redaction failed: the local model is on our server, so the text stays here),
-and auth/configuration errors at call time (logged as errors). Never on: the
-user's daily limit (``user_limit_reached``), an invalid request, or our own
-validation errors; those reach the caller unchanged.
+(redaction failed), and auth/configuration errors at call time (logged as
+errors). Never on: the user's daily limit (``user_limit_reached``), an
+invalid request, or our own validation errors; those reach the caller
+unchanged.
 
 The local model gets the caller's original messages: redaction happens inside
 ``OpenAIProvider`` (``services.llm.outbound``), so nothing redacted or
-restored ever reaches the fallback.
+restored ever reaches the fallback. That is why it must be on this machine or
+a private network: the factory builds no fallback, and the settings refuse to
+start, unless ``LLM_API_BASE`` passes ``is_private_base``.
 
 A stream falls back only if the primary fails before its first chunk; after
 that the error is raised as before, so one answer never mixes two models.
@@ -35,6 +37,7 @@ fallback when its ``used`` is true.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import threading
 import time
@@ -43,6 +46,7 @@ from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 from services.llm.exceptions import (
     BudgetExceededError,
@@ -80,6 +84,22 @@ def should_fall_back(exc: BaseException) -> bool:
             ModelNotFoundError,
         ),
     )
+
+
+def is_private_base(url: str | None) -> bool:
+    """True when ``url``'s host is localhost or a loopback/private IP address.
+    A hostname is not resolved: it could point anywhere. Link-local and
+    unspecified addresses (0.0.0.0, ::) are not a known machine either."""
+    host = (urlsplit(url or "").hostname or "").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if address.is_link_local or address.is_unspecified:
+        return False
+    return address.is_loopback or address.is_private
 
 
 def _counts_against_primary(exc: BaseException) -> bool:
@@ -221,7 +241,7 @@ class FallbackProvider(BaseLLMProvider):
         breaker: CircuitBreaker,
     ) -> None:
         self.primary = primary
-        self.fallback = fallback
+        self.fallback = fallback  # on our network: it gets unredacted text
         self.breaker = breaker
 
     def __getattr__(self, name: str) -> Any:  # api_base, timeout, ... of primary

@@ -13,10 +13,15 @@
  * The backend saves the question and the reply in the client's conversation,
  * so "Request a Lawyer" can start from that saved chat. Without a backend the
  * chat keeps the placeholder answers in mock-stream.ts (practice mode).
+ *
+ * Guests (SCRUM-539) use the same calls with audience "guest":
+ * POST {API}/guest/chat and /guest/chat/stream, with the guest token
+ * (lib/guest/session.ts). A guest 401 is `guest_session_invalid` and a 403
+ * `notice_required` means the guest notice must be accepted (again).
  */
 
 import type { ChatClaim, ChatErrorType, ChatMessage, ChatNotice, ChatReplyKind, Citation } from "./types";
-import { noticeConsentRequired } from "@/lib/legal/api";
+import { errorCode, noticeConsentRequired } from "@/lib/legal/api";
 import {
   CONSENT_REQUIRED_MESSAGE_AR,
   CONSENT_REQUIRED_TITLE_AR,
@@ -28,6 +33,14 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
 
 /** True when answers come from the real legal assistant. */
 export const chatUsesBackend = Boolean(API_URL);
+
+/** Who is asking: a signed-in client (`/client`) or a guest (`/guest`). */
+export type ChatAudience = "client" | "guest";
+
+/** Shown on the failed answer when the guest notice must be accepted first. */
+export const GUEST_NOTICE_REQUIRED_AR = "يرجى قراءة إشعار الاستخدام والموافقة عليه، ثم أعد إرسال سؤالك.";
+/** Shown on the failed answer when the guest session ended. */
+export const GUEST_SESSION_ENDED_AR = "انتهت جلسة الزائر. بدأنا جلسة جديدة، أعد إرسال سؤالك.";
 
 interface ReplyResponse {
   kind: ChatReplyKind;
@@ -109,7 +122,15 @@ export function toAssistantFields(reply: ReplyResponse): AssistantFields {
   };
 }
 
-export type ChatApiErrorKind = "network" | "unauthorized" | "consent_required" | "general" | "service";
+export type ChatApiErrorKind =
+  | "network"
+  | "unauthorized"
+  | "consent_required"
+  | "general"
+  | "service"
+  // Guests only (SCRUM-539): the session ended / the notice is not accepted.
+  | "guest_session_invalid"
+  | "notice_required";
 
 /**
  * Thrown when no answer came back. `message` is the kind: "network",
@@ -166,6 +187,12 @@ export function failedFields(err: unknown): FailedFields {
       notice: { kind: "temporarily_unavailable", message: CONSENT_REQUIRED_MESSAGE_AR, retryable: false, showLawyerCta: false },
     };
   }
+  if (kind === "notice_required") {
+    return { errorType: "general", errorMessage: GUEST_NOTICE_REQUIRED_AR };
+  }
+  if (kind === "guest_session_invalid") {
+    return { errorType: "general", errorMessage: GUEST_SESSION_ENDED_AR };
+  }
   if (kind === "network") {
     return { errorType: "network", errorMessage: "تعذّر الاتصال بالمساعد القانوني. تحقّق من اتصالك ثم أعد المحاولة." };
   }
@@ -211,7 +238,14 @@ export async function failure(res: Response): Promise<ChatApiError> {
   if (await noticeConsentRequired(res)) {
     return new ChatApiError("consent_required", CONSENT_REQUIRED_MESSAGE_AR, true, "consent_required");
   }
-  if (res.status === 401) return new ChatApiError("unauthorized");
+  if (res.status === 401) {
+    return (await errorCode(res)) === "guest_session_invalid"
+      ? new ChatApiError("guest_session_invalid")
+      : new ChatApiError("unauthorized");
+  }
+  if (res.status === 403 && (await errorCode(res)) === "notice_required") {
+    return new ChatApiError("notice_required");
+  }
   let explained: ChatApiError | null = null;
   try {
     const body = (await res.clone().json()) as { detail?: ServiceError };
@@ -229,10 +263,11 @@ export async function askLegalAssistant(
   conversationId: string | null,
   token: string | null,
   signal?: AbortSignal,
+  audience: ChatAudience = "client",
 ): Promise<{ conversationId: string; fields: AssistantFields }> {
   let res: Response;
   try {
-    res = await fetch(`${API_URL}/client/chat`, {
+    res = await fetch(`${API_URL}/${audience}/chat`, {
       method: "POST",
       signal,
       headers: {
@@ -267,10 +302,11 @@ export async function askLegalAssistantStream(
   token: string | null,
   handlers: StreamHandlers,
   signal?: AbortSignal,
+  audience: ChatAudience = "client",
 ): Promise<{ conversationId: string; fields: AssistantFields }> {
   let res: Response;
   try {
-    res = await fetch(`${API_URL}/client/chat/stream`, {
+    res = await fetch(`${API_URL}/${audience}/chat/stream`, {
       method: "POST",
       signal,
       headers: {

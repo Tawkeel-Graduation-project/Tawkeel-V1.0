@@ -1,6 +1,6 @@
-# AI features
+# AI features: how they run
 
-How the legal assistant and the intake agent work. Installation is in [setup.md](setup.md#local-ai-legal-assistant-and-intake-agent). Back to the [README](../README.md).
+What each feature does, how it is tested and its limits are in [ai-features.md](ai-features.md); this page covers running, tuning and evaluating the models. How the legal assistant and the intake agent work. Installation is in [setup.md](setup.md#local-ai-legal-assistant-and-intake-agent). Back to the [README](../README.md).
 
 ## How the legal assistant answers
 
@@ -20,7 +20,7 @@ On a CPU-only machine (any Intel Mac: Ollama uses the GPU only on Apple Silicon)
 
 ## How the intake agent works
 
-The model only reads the client's messages and extracts fields; the code chooses and asks the next question in plain Egyptian Arabic. Every extracted value must be supported by the client's own words that turn (`services/intake/grounding.py`), so the model cannot invent a city, a budget or a date. Intake ends when every field is answered or declined, when the client says they are done, after `INTAKE_MAX_QUESTIONS` questions, or after `INTAKE_ABANDON_AFTER_HOURS` without activity. The client then reviews and approves the summary before it is sent to a lawyer.
+The model only reads the client's messages and extracts fields; the code chooses and asks the next question in plain Egyptian Arabic. Every extracted value must be supported by the client's own words that turn (`services/intake/grounding.py`), so the model cannot invent a city, a budget or a date. Intake ends when every field is answered or declined, when the client says they are done, after `INTAKE_MAX_QUESTIONS` questions, or after `INTAKE_ABANDON_AFTER_HOURS` without activity. The client then reviews and approves the summary before it is sent to a lawyer. The full description, how it is tested and its known limits are in [intake-agent.md](intake-agent.md).
 
 ## Request flow
 
@@ -32,11 +32,19 @@ The model only reads the client's messages and extracts fields; the code chooses
 
 ## Online model (OpenAI)
 
-`LLM_PROVIDER=openai` with `OPENAI_API_KEY` and `OPENAI_MODEL` switches the assistant, the intake agent and case preparation to OpenAI; nothing else changes, and embeddings stay local. Client text must never leave unredacted: every OpenAI call passes through one outbound filter (`services/llm/outbound.py`, filled in by SCRUM-483). Until a filter is registered the app refuses to start with `openai`, unless `LLM_ALLOW_UNREDACTED=true` (development only). Failures (timeout, rate limit, server error) are retried within `OPENAI_TOTAL_DEADLINE_SECONDS` (60 s), then shown as a short Arabic message; the raw error never reaches the client. `/llm/health` and `/llm/trial*` are for admins only.
+`LLM_PROVIDER=openai` with `OPENAI_API_KEY`, `LLM_PRICES` and `LLM_MONTHLY_BUDGET_USD` switches the assistant, the intake agent and case preparation to OpenAI. The model is a setting (`OPENAI_MODEL`, default `gpt-6-luna`): OpenAI retires models, and `gpt-4o-mini` stops on [14 January 2027](https://developers.openai.com/api/docs/deprecations). JSON schemas are sent non-strict, because OpenAI's strict mode refuses optional fields; every reply is validated by our own code either way. Client text must never leave unredacted: every OpenAI call passes through one outbound filter (`services/llm/outbound.py`, filled in by SCRUM-483). Until a filter is registered the app refuses to start with `openai`, unless `LLM_ALLOW_UNREDACTED=true` (development only). Failures (timeout, rate limit, server error) are retried within `OPENAI_TOTAL_DEADLINE_SECONDS` (60 s), then shown as a short Arabic message; the raw error never reaches the client. `/llm/health` and `/llm/trial*` are for admins only.
+
+Embeddings stay on Ollama unless `EMBEDDING_PROVIDER=openai`. The question then goes through the same outbound filter before it is embedded; the articles are published law and are sent as they are. Vectors of different models can't be compared, so re-embed the law right after switching (or switching back), from `backend/`, with `DATABASE_URL`, `EMBEDDING_PROVIDER` and `OPENAI_API_KEY` set in that shell:
+
+```sh
+uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl --replace
+```
+
+It embeds everything first, then swaps the articles in one transaction: all law articles that are not in the given files are removed, and a failure keeps the old ones. Law 14/2025 is 311 articles, about 100,000 tokens. Then restart the backend, run `scripts.measure_retrieval` and set `RETRIEVAL_MIN_SCORE` from its result: 0.40 was measured with the Ollama model. Embedding calls are not counted by the spending guard; a question costs a tiny fraction of its answer.
 
 ## Falling back to the local model (SCRUM-487)
 
-With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`LLM_MODEL` at `LLM_API_BASE`, the usual local settings) answers when OpenAI can't, for the chat (both endpoints), the intake agent and the case summary. If the local model is unreachable at startup the backend only logs a warning. Code: `services/llm/fallback.py`.
+With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`LLM_MODEL` at `LLM_API_BASE`, the usual local settings) answers when OpenAI can't, for the chat (both endpoints), the intake agent and the case summary. If the local model is unreachable at startup the backend only logs a warning. Because the local model gets the client's unredacted text, `LLM_API_BASE` must be `localhost` or a loopback or private IP address (a hostname is not trusted, since it could resolve anywhere): otherwise the backend refuses to start. Code: `services/llm/fallback.py`.
 
 | OpenAI failure | Falls back? |
 |---|---|
@@ -44,7 +52,7 @@ With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`
 | Timeout, or the total deadline (`OPENAI_TOTAL_DEADLINE_SECONDS`) | yes |
 | Rate limited (HTTP 429) | yes |
 | The team's monthly budget is used up (`budget_exceeded`) | yes |
-| The outbound filter blocked the call (redaction failed; the local model runs on our server) | yes, not counted by the breaker |
+| The outbound filter blocked the call (redaction failed) | yes, not counted by the breaker |
 | Rejected key (401/403), unknown model (404), no price: configuration (logged as an error) | yes |
 | The user's daily limit (`user_limit_reached`) | no, 429 as before |
 | No credits left (`credits_exhausted`) | no, 402 before any model call |
@@ -84,4 +92,4 @@ Add `--judge` to also ask the configured model whether free-text values state th
 
 ## Known limitations
 
-The corpus is Labour Law No. 12 of 2003 (replaced by Law No. 14 of 2025); a CPU-only machine answers in 25–30 s; the small 3B model sometimes refuses questions the articles do answer; uploaded documents are not stored or read yet (SCRUM-270); and sending client text to an online model needs redaction (SCRUM-483) and a legal review under Egypt's Personal Data Protection Law, so production runs locally.
+See the "Known limits" of each feature in [ai-features.md](ai-features.md).

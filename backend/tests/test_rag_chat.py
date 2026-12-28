@@ -333,6 +333,134 @@ class TestAskStream:
                 await pending
         assert stopped.is_set()
 
+    @pytest.mark.parametrize("gone", ["at_send", "while_waiting"])
+    @pytest.mark.parametrize("ends_in", ["answer", "failure_notice", "exception"])
+    async def test_a_client_gone_after_a_claim_still_gets_the_answer_saved(
+        self, gone, ends_in
+    ) -> None:
+        """#557 review: the question stays charged after a claim, so its answer
+        is finished and saved; if it fails, the credit can be given back."""
+        import asyncio
+
+        async def fake_answer(question, *, on_claim, **kwargs):
+            on_claim(grounded("مهلة الإخطار شهران."))
+            await asyncio.sleep(0.05)  # the model is still writing
+            if ends_in == "exception":
+                raise RuntimeError("boom")
+            return Mock()
+
+        reply = (
+            answered()
+            if ends_in == "answer"
+            else AssistantReply(kind=ReplyKind.ANSWER_FAILED)
+        )
+        db, on_left = Mock(spec=Session), Mock()
+        with (
+            patch.object(chat_svc, "answer_question", fake_answer),
+            patch.object(chat_svc, "present_outcome", return_value=reply),
+        ):
+            events = ask_stream(
+                db,
+                user_id=uuid.uuid4(),
+                conversation=None,
+                question="ما مهلة الإخطار؟",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+                on_left=on_left,
+            )
+            started = await events.__anext__()
+            assert (await events.__anext__())["type"] == "claim"
+            if gone == "at_send":
+                await events.aclose()
+            else:
+                pending = asyncio.ensure_future(events.__anext__())
+                await asyncio.sleep(0.01)
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+        saved = [] if ends_in == "exception" else ["assistant"]
+        assert [m.sender for m in added(db, Message)] == ["user", *saved]
+        kind = None if ends_in == "exception" else reply.kind
+        on_left.assert_called_once_with(kind, uuid.UUID(started["conversation_id"]))
+
+    async def test_a_client_gone_before_a_claim_saves_nothing(self) -> None:
+        import asyncio
+
+        async def fake_answer(question, **kwargs):
+            await asyncio.sleep(10)
+
+        db, on_left = Mock(spec=Session), Mock()
+        with patch.object(chat_svc, "answer_question", fake_answer):
+            events = ask_stream(
+                db,
+                user_id=uuid.uuid4(),
+                conversation=None,
+                question="ما مهلة الإخطار؟",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+                on_left=on_left,
+            )
+            await events.__anext__()
+            pending = asyncio.ensure_future(events.__anext__())
+            await asyncio.sleep(0.01)
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        assert [m.sender for m in added(db, Message)] == ["user"]
+        assert on_left.call_args.args[0] is None
+
+    async def test_a_cancelled_stream_waits_without_spinning(self) -> None:
+        """SCRUM-542 review: under Starlette's task group anyio cancels the
+        waiting task again on every tick; the wait for the answer must not
+        turn that into a busy loop."""
+        import asyncio
+
+        import anyio
+
+        stopped = asyncio.Event()
+
+        async def fake_answer(question, **kwargs):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.1)  # the retrieval thread finishing
+                stopped.set()
+                raise
+
+        real_wait, waits = asyncio.wait, 0
+
+        async def counting_wait(*args, **kwargs):
+            nonlocal waits
+            waits += 1
+            return await real_wait(*args, **kwargs)
+
+        with (
+            patch.object(chat_svc, "answer_question", fake_answer),
+            patch.object(chat_svc.asyncio, "wait", counting_wait),
+        ):
+            events = ask_stream(
+                Mock(spec=Session),
+                user_id=uuid.uuid4(),
+                conversation=None,
+                question="ما مهلة الإخطار؟",
+                embedder=Mock(),
+                provider=Mock(),
+                rag=RAG,
+            )
+
+            async def consume():
+                async for _ in events:
+                    pass
+
+            async with anyio.create_task_group() as group:
+                group.start_soon(consume)
+                await anyio.sleep(0.01)
+                group.cancel_scope.cancel()  # the client went away
+        assert stopped.is_set()
+        assert waits < 10
+
     async def test_sentences_arrive_before_the_reply(self) -> None:
         import asyncio
 

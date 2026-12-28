@@ -188,7 +188,7 @@ def report_script_errors(settings: Settings) -> Iterator[None]:
 
 class ErrorReportingMiddleware:
     """Reports errors no handler dealt with, also after a response started
-    streaming, and raises them again. Must be the outermost middleware."""
+    streaming, and raises them again. Only the proxy middleware is outside it."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app

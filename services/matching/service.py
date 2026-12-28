@@ -3,7 +3,8 @@
 Only the approved snapshot is read (the client checked it), and only two of
 its fields: the niche and the budget. Lawyers who already declined this intake
 are left out, because the send step would refuse them anyway; so are lawyers who
-let it expire (SCRUM-575), though the client may still send to them directly.
+let it expire (SCRUM-575), though the client may still send to them directly, and
+invented (``.test``) lawyers for a real client, and the reverse (SCRUM-443).
 """
 
 import uuid
@@ -40,8 +41,11 @@ def _provided(fields: dict, key: IntakeField) -> str | None:
     return value
 
 
-def match_intake(db: Session, run: Workflow, *, now: datetime) -> IntakeMatches:
-    """Raises SummaryNotApprovedError if the intake is not approved."""
+def match_intake(
+    db: Session, run: Workflow, *, client_id: uuid.UUID, now: datetime
+) -> IntakeMatches:
+    """``client_id`` is the signed-in client; the caller has checked that the
+    intake is theirs. Raises SummaryNotApprovedError if it is not approved."""
     fields = get_approved_summary(run)["fields"]
     criteria = Criteria(
         niche=_provided(fields, IntakeField.NICHE),
@@ -53,7 +57,9 @@ def match_intake(db: Session, run: Workflow, *, now: datetime) -> IntakeMatches:
         if r.status == RequestStatus.EXPIRED
         or (r.status == RequestStatus.DECLINED and not r.declined_by_system)
     }
-    lawyers = [(p, u) for p, u in list_verified_lawyers(db) if p.id not in left_out]
+    lawyers = [
+        (p, u) for p, u in list_verified_lawyers(db, client_id) if p.id not in left_out
+    ]
     ids = [p.id for p, _ in lawyers]
     slots = weekly_slots_by_lawyer(db, ids)
     blocks = upcoming_blocks_by_lawyer(db, ids, now)

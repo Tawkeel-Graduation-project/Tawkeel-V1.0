@@ -21,6 +21,7 @@ import asyncio
 from collections.abc import Sequence
 from typing import Protocol
 
+import anyio
 from sqlalchemy.orm import Session
 
 from app.db.vector_store import EMBEDDING_DIMENSIONS, search_legal_chunks
@@ -76,10 +77,12 @@ class PgVectorRetriever:
         try:
             return await asyncio.shield(search)
         except asyncio.CancelledError:
-            # The thread can't be stopped and still holds the session.
+            # The thread can't be stopped and still holds the session. Shielded
+            # from anyio's repeated cancels, which would make this a busy loop.
             while not search.done():
                 try:
-                    await asyncio.shield(search)
+                    with anyio.CancelScope(shield=True):
+                        await asyncio.wait({search})
                 except asyncio.CancelledError:
                     pass
             raise

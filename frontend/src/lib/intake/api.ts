@@ -180,6 +180,8 @@ export interface Lawyer {
   feeMax: number | null;
   yearsExperience: number | null;
   bio: string | null;
+  /** Admin-verified (SCRUM-551): shows the badge. Only true when the server says so. */
+  verified: boolean;
 }
 
 /** A lawyer suggested for one intake, in the server's order (SCRUM-611). */
@@ -505,6 +507,7 @@ interface LawyerResponse {
   fee_max: number | null;
   years_experience: number | null;
   bio: string | null;
+  verified?: boolean;
 }
 
 interface LawyerMatchesResponse {
@@ -556,6 +559,7 @@ function fromLawyer(data: LawyerResponse): Lawyer {
     feeMax: data.fee_max,
     yearsExperience: data.years_experience,
     bio: data.bio,
+    verified: data.verified === true,
   };
 }
 
@@ -1035,6 +1039,7 @@ const MOCK_LAWYERS: MockLawyer[] = [
     feeMax: 600,
     yearsExperience: 8,
     bio: "قضايا العمل والمنازعات المدنية.",
+    verified: true,
     rating: 4.6,
     availability: [
       { weekday: 0, start: "10:00", end: "14:00" },
@@ -1050,6 +1055,7 @@ const MOCK_LAWYERS: MockLawyer[] = [
     feeMax: 400,
     yearsExperience: 5,
     bio: "قضايا الأسرة والأحوال الشخصية.",
+    verified: true,
     rating: 4.8,
     availability: [{ weekday: 6, start: "17:00", end: "20:00" }],
   },
@@ -1062,6 +1068,7 @@ const MOCK_LAWYERS: MockLawyer[] = [
     feeMax: 1500,
     yearsExperience: 15,
     bio: "العقود التجارية والعقارات.",
+    verified: true,
     rating: 4.9,
     availability: [{ weekday: 1, start: "12:00", end: "16:00" }],
   },
@@ -1074,6 +1081,7 @@ const MOCK_LAWYERS: MockLawyer[] = [
     feeMax: 2500,
     yearsExperience: 12,
     bio: "قضايا العمل والقضايا الجنائية.",
+    verified: true,
     rating: 4.6,
     availability: [{ weekday: 3, start: "09:00", end: "13:00" }],
   },
@@ -1086,6 +1094,7 @@ const MOCK_LAWYERS: MockLawyer[] = [
     feeMax: 500,
     yearsExperience: 2,
     bio: "قضايا العمل والقضايا الإدارية.",
+    verified: true,
     rating: null,
     availability: [{ weekday: 5, start: "11:00", end: "15:00" }],
   },
@@ -1101,6 +1110,7 @@ function toLawyer(l: Lawyer): Lawyer {
     feeMax: l.feeMax,
     yearsExperience: l.yearsExperience,
     bio: l.bio,
+    verified: l.verified,
   };
 }
 

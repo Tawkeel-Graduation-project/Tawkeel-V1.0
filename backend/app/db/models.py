@@ -293,6 +293,15 @@ class GuestSession(Base):
     """
 
     __tablename__ = "guest_sessions"
+    __table_args__ = (
+        # Account deletion looks up the sessions a user claimed, and the foreign
+        # key does the same; most sessions are never claimed.
+        Index(
+            "ix_guest_sessions_claimed_by_user_id",
+            "claimed_by_user_id",
+            postgresql_where=text("claimed_by_user_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
@@ -308,6 +317,17 @@ class GuestSession(Base):
     notice_version: Mapped[str | None] = mapped_column(String(64))
     notice_sha256: Mapped[str | None] = mapped_column(String(64))
     notice_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when an account took over this session's chats (SCRUM-544,
+    # services.guest.claim): the token stops working. The row stays until the
+    # cleanup job, so the same user can safely repeat the claim.
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(
+            "users.id",
+            ondelete="SET NULL",
+            name="fk_guest_sessions_claimed_by_user_id",
+        )
+    )
 
 
 class Conversation(Base):

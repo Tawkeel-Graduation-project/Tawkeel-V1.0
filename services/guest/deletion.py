@@ -36,8 +36,13 @@ def delete_guest_session_data(session_id: uuid.UUID, db: Session) -> dict[str, i
     """Delete the session, its chats and their redaction mappings, and unlink
     its usage rows. Runs in the caller's transaction (the caller commits).
     Returns how many rows each step touched."""
-    # Locked, so a chat being moved to an account (SCRUM-544) is either moved
-    # first and left alone here, or waits for this transaction.
+    # The session row first, then its conversations: the same order as
+    # ``services.guest.claim`` (SCRUM-544), so the two never deadlock. A chat
+    # being moved to an account is either moved first and left alone here, or
+    # the claim waits for this transaction and then finds no session.
+    db.execute(
+        select(GuestSession.id).where(GuestSession.id == session_id).with_for_update()
+    )
     conversations = db.scalars(
         select(Conversation.id)
         .where(Conversation.guest_session_id == session_id)

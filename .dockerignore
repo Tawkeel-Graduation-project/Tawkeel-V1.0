@@ -14,6 +14,7 @@
 !backend/.python-version
 !backend/app/
 # Migrations run when the container starts (SCRUM-599).
+!backend/docker-entrypoint.sh
 !backend/alembic.ini
 !backend/alembic/
 !services/

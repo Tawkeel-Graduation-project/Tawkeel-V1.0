@@ -156,6 +156,9 @@ context):
 | Docker Command (under Advanced) | `python -m scripts.cleanup_guests` |
 | Environment | link the backend's environment group |
 
+Keep `MIGRATION_DATABASE_URL` out of that shared group: every service linked to it
+would get the table owner's URL. Set it on the backend service alone.
+
 Render cron jobs are paid (at least $1 a month per cron job; no free
 instance type). Render waits for a run to finish before starting the next
 one, so no lock is needed there.
@@ -171,11 +174,12 @@ from `.env`; anything else in `.env` is not passed on. The job doesn't migrate, 
 */15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps -e MIGRATION_DATABASE_URL= app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
 ```
 
-Without Docker, from a checkout, loading the backend's env file first (cron
+Without Docker, from a checkout, loading the backend's env file first, without the
+table owner's URL (cron
 has a minimal `PATH`, so give `uv`'s full path):
 
 ```cron
-*/15 * * * * flock -n /tmp/tawkeel-guest-cleanup.lock sh -c 'set -a; . /srv/tawkeel/.env; set +a; cd /srv/tawkeel/backend && exec /usr/local/bin/uv run python -m scripts.cleanup_guests' >> /var/log/tawkeel-guest-cleanup.log 2>&1
+*/15 * * * * flock -n /tmp/tawkeel-guest-cleanup.lock sh -c 'set -a; . /srv/tawkeel/.env; set +a; unset MIGRATION_DATABASE_URL; cd /srv/tawkeel/backend && exec /usr/local/bin/uv run python -m scripts.cleanup_guests' >> /var/log/tawkeel-guest-cleanup.log 2>&1
 ```
 
 Replace `/srv/tawkeel` with the checkout path. Check the log for the

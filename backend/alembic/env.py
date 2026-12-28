@@ -1,9 +1,13 @@
 import logging
 import os
+import signal
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from logging.config import fileConfig
 
-from sqlalchemy import Engine, engine_from_config, pool, text
+from sqlalchemy import Connection, Engine, engine_from_config, pool, text
 from sqlalchemy.exc import OperationalError
 
 from alembic import context
@@ -30,14 +34,17 @@ target_metadata = Base.metadata
 # Containers migrate as they start (SCRUM-599), so two can try at once. The
 # second waits here, then finds nothing left to do. Any fixed number works.
 MIGRATION_LOCK_ID = 599_599
-# How long to wait for that turn. Keep it shorter than the healthcheck's
-# start_period (180s in docker-compose.yml): the container then stops with this
-# error instead of being called unhealthy while it still waits.
+# How long one attempt waits for that turn.
 MIGRATION_LOCK_TIMEOUT = os.environ.get("MIGRATION_LOCK_TIMEOUT") or "90s"
+# All the waiting together, over every attempt: each one gives the turn up and may
+# have to wait for it again. Keep it shorter than the healthcheck's start_period
+# (180s in docker-compose.yml): the container then stops with a clear error
+# instead of being called unhealthy while it still waits.
+MIGRATION_DEADLINE_SECONDS = float(os.environ.get("MIGRATION_DEADLINE_SECONDS") or 150)
 # For the migrations' own locks. While a migration waits for a busy table, every
 # new query on that table waits behind it: give up soon, let the app through, and
 # try the whole upgrade again a little later.
-TABLE_LOCK_TIMEOUT = "5s"
+TABLE_LOCK_SECONDS = 5
 UPGRADE_ATTEMPTS = 5
 RETRY_WAIT_SECONDS = 3
 LOCK_NOT_AVAILABLE = "55P03"  # PostgreSQL's SQLSTATE for a lock_timeout
@@ -102,22 +109,37 @@ class TableBusy(Exception):
     """A migration could not lock a table in time; everything was rolled back."""
 
 
-def migrate_once(connectable: Engine) -> None:
+def limit_lock_wait(connection: Connection, wanted_ms: int, deadline: float) -> None:
+    """Wait for a lock at most ``wanted_ms`` (0: no limit of its own) and never past
+    the deadline. Ends with the transaction."""
+    left_ms = max(1, int((deadline - time.monotonic()) * 1000))
+    connection.execute(
+        text("SELECT set_config('lock_timeout', :wait, true)"),
+        {"wait": f"{min(wanted_ms or left_ms, left_ms)}ms"},
+    )
+
+
+def migrate_once(connectable: Engine, deadline: float) -> None:
     """Wait for our turn, then migrate, all in one transaction."""
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
             # lock_timeout also applies to advisory locks, so the short one for
-            # tables is set after our turn has come. All end with the transaction.
+            # tables is set after our turn has come. PostgreSQL reads the setting
+            # ("90s", "5min") and gives it back in milliseconds.
             connection.execute(
                 text("SELECT set_config('lock_timeout', :wait, true)"),
                 {"wait": MIGRATION_LOCK_TIMEOUT},
             )
+            turn_ms = connection.scalar(
+                text("SELECT setting::int FROM pg_settings WHERE name = 'lock_timeout'")
+            )
+            limit_lock_wait(connection, turn_ms, deadline)
             connection.execute(
                 text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID}
             )
-            connection.execute(text(f"SET LOCAL lock_timeout = '{TABLE_LOCK_TIMEOUT}'"))
+            limit_lock_wait(connection, int(TABLE_LOCK_SECONDS * 1000), deadline)
             try:
                 if not database_is_newer():  # read under the lock
                     context.run_migrations()
@@ -127,9 +149,25 @@ def migrate_once(connectable: Engine) -> None:
                 raise
 
 
+@contextmanager
+def stop_cleanly() -> Iterator[None]:
+    """SIGTERM ("docker stop") works like Ctrl-C: psycopg cancels the running
+    statement and the transaction is rolled back, so PostgreSQL frees the locks now,
+    not when it notices that we are gone."""
+    if threading.current_thread() is not threading.main_thread():
+        yield  # signals can only be handled there
+        return
+    previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def run_migrations_online() -> None:
     """Migrate, and try again when a table was busy. Running out of time while
-    waiting for another container is final: that wait is long already."""
+    waiting for another container is final, and so is the overall deadline."""
+    deadline = time.monotonic() + MIGRATION_DEADLINE_SECONDS
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
@@ -137,14 +175,17 @@ def run_migrations_online() -> None:
     )
     for attempt in range(1, UPGRADE_ATTEMPTS + 1):
         try:
-            return migrate_once(connectable)
+            return migrate_once(connectable, deadline)
         except TableBusy:
             if attempt == UPGRADE_ATTEMPTS:
                 raise
+            if time.monotonic() + RETRY_WAIT_SECONDS >= deadline:
+                logger.error("No time left for another attempt.")
+                raise
             logger.warning(
-                "A table stayed locked for %s (attempt %d of %d); nothing was "
+                "A table stayed locked for %s seconds (attempt %d of %d); nothing was "
                 "changed. Trying again in %s seconds.",
-                TABLE_LOCK_TIMEOUT,
+                TABLE_LOCK_SECONDS,
                 attempt,
                 UPGRADE_ATTEMPTS,
                 RETRY_WAIT_SECONDS,
@@ -155,4 +196,5 @@ def run_migrations_online() -> None:
 if context.is_offline_mode():
     run_migrations_offline()
 else:
-    run_migrations_online()
+    with stop_cleanly():
+        run_migrations_online()

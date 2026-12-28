@@ -143,7 +143,7 @@ There is no scheduler in the app and none is needed: run the command from the ho
 cron (`crontab -e`, as the user that runs the backend):
 
 ```cron
-17 * * * * cd /srv/tawkeel/backend && set -a && . ../.env && set +a && /usr/local/bin/uv run python -m scripts.purge_verification_documents >> /var/log/tawkeel/verification-purge.log 2>&1
+17 * * * * cd /srv/tawkeel/backend && set -a && . ../.env && set +a && unset MIGRATION_DATABASE_URL && /usr/local/bin/uv run python -m scripts.purge_verification_documents >> /var/log/tawkeel/verification-purge.log 2>&1
 ```
 
 systemd (`tawkeel-verification-purge.service` + `.timer`):
@@ -153,6 +153,8 @@ systemd (`tawkeel-verification-purge.service` + `.timer`):
 Type=oneshot
 WorkingDirectory=/srv/tawkeel/backend
 EnvironmentFile=/srv/tawkeel/.env
+# The table owner's URL is only for migrations.
+UnsetEnvironment=MIGRATION_DATABASE_URL
 ExecStart=/usr/local/bin/uv run python -m scripts.purge_verification_documents
 
 [Timer]

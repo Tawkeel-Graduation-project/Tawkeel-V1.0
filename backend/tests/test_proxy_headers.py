@@ -1,6 +1,5 @@
 """The per-IP limits see the real client behind trusted proxies (SCRUM-541)."""
 
-import json
 import shlex
 from pathlib import Path
 from unittest.mock import Mock
@@ -17,7 +16,7 @@ from app.db.session import get_db
 from app.guest.router import get_captcha_verifier
 from app.main import app
 
-DOCKERFILE = Path(__file__).resolve().parents[1] / "Dockerfile"
+ENTRYPOINT = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
 PROXY = "10.0.0.7"  # what the app's connection comes from
 CLIENT = "203.0.113.1"  # what the proxy saw and appended
 FORGED = "1.1.1.1"  # what the client sent itself
@@ -135,13 +134,10 @@ def test_the_limits_ignore_the_header_by_default(start_sessions) -> None:
 def test_the_image_turns_off_uvicorns_own_proxy_headers() -> None:
     [line] = [
         line
-        for line in DOCKERFILE.read_text(encoding="utf-8").splitlines()
-        if line.startswith("CMD ")
+        for line in ENTRYPOINT.read_text(encoding="utf-8").splitlines()
+        if line.startswith("exec ")
     ]
-    # sh -c "<migrate>; exec uvicorn ..." (SCRUM-599): the server is the last part.
-    shell, flag, script = json.loads(line.removeprefix("CMD "))
-    assert (shell, flag) == ("sh", "-c")
-    command = shlex.split(script.rpartition("exec ")[2])
+    command = shlex.split(line.removeprefix("exec "))
     assert command[:2] == ["uvicorn", "app.main:app"]
     assert "--no-proxy-headers" in command
     assert not any("forwarded-allow-ips" in part for part in command)

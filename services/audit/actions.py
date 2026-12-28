@@ -80,6 +80,8 @@ class AuditAction(StrEnum):
     AUTH_REFRESH_TOKEN_REUSED = "auth.refresh_token_reused"
     # The same within the grace period: refused, but the session goes on
     AUTH_REFRESH_GRACE_USED = "auth.refresh_grace_used"
+    # A guest's chats moved into the user's account (SCRUM-544): ids and counts
+    GUEST_SESSION_CLAIMED = "guest.session_claimed"
 
 
 # Actions that may be logged by the system actor (UUID zero)
@@ -88,6 +90,7 @@ SYSTEM_ACTIONS = frozenset(
         AuditAction.REQUEST_EXPIRED,
         AuditAction.LLM_PII_REDACTED,
         AuditAction.VERIFICATION_DOCUMENTS_PURGED,
+        AuditAction.LAWYER_UNVERIFIED,  # scripts.lock_seed_accounts
     }
 )
 

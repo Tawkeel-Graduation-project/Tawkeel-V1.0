@@ -119,6 +119,11 @@ def test_app_engine_pins_the_session_time_zone_to_utc() -> None:
     assert create.call_args.kwargs["connect_args"] == {"options": "-c timezone=UTC"}
 
 
+def test_app_engine_hides_sql_parameters_from_errors() -> None:
+    engine = db_session.create_app_engine("postgresql+psycopg://u:p@h/db")
+    assert engine.hide_parameters is True
+
+
 @pytest.mark.parametrize(
     "schema,row",
     [

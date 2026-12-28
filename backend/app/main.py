@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, Depends, FastAPI, Request, Response, status
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -35,7 +35,6 @@ from app.core.error_tracking import (
     init_error_tracking,
 )
 from app.core.logging import configure_logging
-from app.core.readiness import database_ready
 from app.core.versioning import (
     V1_PREFIX,
     UnversionedDeprecationMiddleware,
@@ -230,13 +229,3 @@ def health_check() -> dict[str, str]:
     """Return a placeholder health response."""
 
     return {"status": "ok"}
-
-
-@app.head("/health/ready", include_in_schema=False)  # many uptime monitors send HEAD
-@app.get("/health/ready")
-async def readiness_check(response: Response) -> dict[str, str]:
-    """200 if the database answers, else 503 (SCRUM-601). No details."""
-    if await database_ready():
-        return {"status": "ready"}
-    response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return {"status": "unavailable"}

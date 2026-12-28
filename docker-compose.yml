@@ -23,10 +23,15 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    # Migrations run as the container starts: if a table is busy or the database
+    # is not reachable yet, try again. "docker compose run" ignores this.
+    restart: on-failure
     environment:
       APP_ENV: ${APP_ENV:?Set APP_ENV in .env}
       LOG_LEVEL: ${LOG_LEVEL:?Set LOG_LEVEL in .env}
-      DATABASE_URL: postgresql://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      # CONTAINER_DATABASE_URL (optional): connect as a user with fewer rights than
+      # POSTGRES_USER, who owns the tables. Not DATABASE_URL: that one says localhost.
+      DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}}
       MIGRATE_ON_START: ${MIGRATE_ON_START:-true}
       # Its own variable: MIGRATION_DATABASE_URL in .env is for commands on the
       # host (localhost); in here the database is db:5432.
@@ -72,7 +77,7 @@ services:
       retries: 3
       # The app starts only after its migrations. Longer than
       # MIGRATION_LOCK_TIMEOUT: raise both together.
-      start_period: 120s
+      start_period: 180s
     depends_on:
       db:
         condition: service_healthy

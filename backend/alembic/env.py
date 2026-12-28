@@ -1,8 +1,10 @@
 import logging
 import os
+import time
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool, text
+from sqlalchemy import Engine, engine_from_config, pool, text
+from sqlalchemy.exc import OperationalError
 
 from alembic import context
 from app.db.base import Base
@@ -29,12 +31,16 @@ target_metadata = Base.metadata
 # second waits here, then finds nothing left to do. Any fixed number works.
 MIGRATION_LOCK_ID = 599_599
 # How long to wait for that turn. Keep it shorter than the healthcheck's
-# start_period (120s in docker-compose.yml): the container then stops with this
+# start_period (180s in docker-compose.yml): the container then stops with this
 # error instead of being called unhealthy while it still waits.
 MIGRATION_LOCK_TIMEOUT = os.environ.get("MIGRATION_LOCK_TIMEOUT") or "90s"
-# For the migrations' own locks: fail rather than hang, and block the running
-# app, when a table it is using stays locked.
-TABLE_LOCK_TIMEOUT = "60s"
+# For the migrations' own locks. While a migration waits for a busy table, every
+# new query on that table waits behind it: give up soon, let the app through, and
+# try the whole upgrade again a little later.
+TABLE_LOCK_TIMEOUT = "5s"
+UPGRADE_ATTEMPTS = 5
+RETRY_WAIT_SECONDS = 3
+LOCK_NOT_AVAILABLE = "55P03"  # PostgreSQL's SQLSTATE for a lock_timeout
 
 logger = logging.getLogger("alembic.env")
 
@@ -92,19 +98,12 @@ def database_is_newer() -> bool:
     return True
 
 
-def run_migrations_online() -> None:
-    """Run migrations in 'online' mode.
+class TableBusy(Exception):
+    """A migration could not lock a table in time; everything was rolled back."""
 
-    In this scenario we need to create an Engine
-    and associate a connection with the context.
 
-    """
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
-
+def migrate_once(connectable: Engine) -> None:
+    """Wait for our turn, then migrate, all in one transaction."""
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
 
@@ -119,8 +118,38 @@ def run_migrations_online() -> None:
                 text("SELECT pg_advisory_xact_lock(:id)"), {"id": MIGRATION_LOCK_ID}
             )
             connection.execute(text(f"SET LOCAL lock_timeout = '{TABLE_LOCK_TIMEOUT}'"))
-            if not database_is_newer():  # read under the lock
-                context.run_migrations()
+            try:
+                if not database_is_newer():  # read under the lock
+                    context.run_migrations()
+            except OperationalError as exc:
+                if getattr(exc.orig, "sqlstate", None) == LOCK_NOT_AVAILABLE:
+                    raise TableBusy("a table stayed locked") from exc
+                raise
+
+
+def run_migrations_online() -> None:
+    """Migrate, and try again when a table was busy. Running out of time while
+    waiting for another container is final: that wait is long already."""
+    connectable = engine_from_config(
+        config.get_section(config.config_ini_section, {}),
+        prefix="sqlalchemy.",
+        poolclass=pool.NullPool,
+    )
+    for attempt in range(1, UPGRADE_ATTEMPTS + 1):
+        try:
+            return migrate_once(connectable)
+        except TableBusy:
+            if attempt == UPGRADE_ATTEMPTS:
+                raise
+            logger.warning(
+                "A table stayed locked for %s (attempt %d of %d); nothing was "
+                "changed. Trying again in %s seconds.",
+                TABLE_LOCK_TIMEOUT,
+                attempt,
+                UPGRADE_ATTEMPTS,
+                RETRY_WAIT_SECONDS,
+            )
+            time.sleep(RETRY_WAIT_SECONDS)
 
 
 if context.is_offline_mode():

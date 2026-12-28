@@ -60,11 +60,13 @@ USER app
 
 EXPOSE 8000
 
-# Migrate first (SCRUM-599). If that fails the app does not start, so the host
-# keeps the previous version running. A rollback to an older image needs
-# ALLOW_UNKNOWN_DB_REVISION=true. MIGRATE_ON_START=false skips the step.
+# Migrate first (SCRUM-599). If that fails the app does not start. A host that
+# waits for the new container to be healthy keeps the old one until then; Compose
+# has already replaced it, so the app stays down until a migration succeeds.
+# A rollback to an older image needs ALLOW_UNKNOWN_DB_REVISION=true.
+# MIGRATE_ON_START=false skips the step; an unknown value stops the start.
 # MIGRATION_DATABASE_URL is taken out of the app process, but docker inspect and
 # docker exec still show it: see "Database user for migrations" in docs/setup.md.
 # uvicorn's own X-Forwarded-For handling stays off: TRUSTED_PROXY_HOPS decides
 # which entry is believed (app.core.client_ip, docs/configuration.md).
-CMD ["sh", "-c", "if [ \"$MIGRATE_ON_START\" != false ]; then alembic upgrade head || exit 1; fi; unset MIGRATION_DATABASE_URL; exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers"]
+CMD ["sh", "-c", "case \"${MIGRATE_ON_START:-true}\" in true|True|TRUE|1|yes|on) alembic upgrade head || exit 1;; false|False|FALSE|0|no|off) ;; *) echo \"MIGRATE_ON_START must be true or false, not: $MIGRATE_ON_START\" >&2; exit 1;; esac; unset MIGRATION_DATABASE_URL; exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers"]

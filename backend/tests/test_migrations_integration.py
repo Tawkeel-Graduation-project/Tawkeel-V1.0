@@ -1,5 +1,6 @@
 """Migrations can run from several starting containers at once (SCRUM-599)."""
 
+import json
 import os
 import re
 import runpy
@@ -77,7 +78,49 @@ CONTAINER_UPGRADE = ("upgrade", "head")
 
 def test_the_container_command_is_the_one_tested_here() -> None:
     dockerfile = (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8")
-    assert "then alembic upgrade head || exit 1;" in dockerfile
+    assert ") alembic upgrade head || exit 1;;" in dockerfile
+
+
+def _start_container_command(tmp_path, value: str | None) -> tuple[int, list[str], str]:
+    """Run the image's CMD with stand-ins for alembic and uvicorn: the exit code,
+    what ran, and the output."""
+    shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("needs a POSIX shell")
+    [line] = re.findall(
+        r"^CMD (.+)$", (BACKEND_DIR / "Dockerfile").read_text(encoding="utf-8"), re.M
+    )
+    # Functions, not files on PATH, so this also runs in Git Bash on Windows.
+    stand_ins = 'alembic() { echo "ran alembic"; }; server() { echo "ran server"; }; '
+    script = json.loads(line)[2]
+    assert script.count("exec uvicorn") == 1
+    env = {k: v for k, v in os.environ.items() if k != "MIGRATE_ON_START"}
+    if value is not None:
+        env["MIGRATE_ON_START"] = value
+    done = subprocess.run(
+        [shell, "-c", stand_ins + script.replace("exec uvicorn", "server")],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    ran = re.findall(r"^ran (\w+)", done.stdout, re.M)
+    return done.returncode, ran, done.stderr
+
+
+@pytest.mark.parametrize(
+    ("value", "code", "ran"),
+    [
+        *[(v, 0, ["alembic", "server"]) for v in (None, "", "true", "TRUE", "1")],
+        *[(v, 0, ["server"]) for v in ("false", "False", "FALSE", "0", "no", "off")],
+        *[(v, 1, []) for v in ("flase", "2", " ")],
+    ],
+)
+def test_migrate_on_start_values(tmp_path, value, code, ran) -> None:
+    result, commands, error = _start_container_command(tmp_path, value)
+    assert (result, commands) == (code, ran), error
+    assert ("MIGRATE_ON_START must be" in error) == (code != 0)
 
 
 def test_the_tests_never_use_the_owner_url_from_the_shell(monkeypatch) -> None:
@@ -91,6 +134,8 @@ def test_compose_does_not_pass_the_host_url_to_the_container() -> None:
     compose = (BACKEND_DIR.parent / "docker-compose.yml").read_text(encoding="utf-8")
     assert "MIGRATION_DATABASE_URL: ${CONTAINER_MIGRATION_DATABASE_URL:-}" in compose
     assert "${MIGRATION_DATABASE_URL" not in compose
+    assert "DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql://" in compose
+    assert "${DATABASE_URL" not in compose
 
 
 def test_the_lock_wait_is_shorter_than_the_healthcheck_grace() -> None:
@@ -99,7 +144,11 @@ def test_the_lock_wait_is_shorter_than_the_healthcheck_grace() -> None:
     wait = re.search(r"\$\{MIGRATION_LOCK_TIMEOUT:-(\d+)s\}", compose)[1]
     grace = re.search(r"start_period: (\d+)s", compose)[1]
     assert f'"MIGRATION_LOCK_TIMEOUT") or "{wait}s"' in env_py
-    assert int(wait) < int(grace)
+    # Our turn, then every attempt at a busy table and the pauses between them.
+    attempts = int(re.search(r"^UPGRADE_ATTEMPTS = (\d+)", env_py, re.M)[1])
+    pause = int(re.search(r"^RETRY_WAIT_SECONDS = (\d+)", env_py, re.M)[1])
+    lock = int(re.search(r'^TABLE_LOCK_TIMEOUT = "(\d+)s"', env_py, re.M)[1])
+    assert int(wait) + attempts * (lock + pause) < int(grace)
 
 
 def test_a_container_gives_up_after_the_lock_timeout(empty_database) -> None:
@@ -113,24 +162,57 @@ def test_a_container_gives_up_after_the_lock_timeout(empty_database) -> None:
     assert code != 0 and "LockNotAvailable" in output
 
 
+def _quick_config(folder: Path) -> str:
+    """The same env.py with much shorter waits; returns the path of its ini."""
+    shutil.copytree(BACKEND_DIR / "alembic", folder / "alembic")
+    env_py = folder / "alembic" / "env.py"
+    source = env_py.read_text(encoding="utf-8")
+    for old, new in (
+        ('TABLE_LOCK_TIMEOUT = "5s"', 'TABLE_LOCK_TIMEOUT = "200ms"'),
+        ("RETRY_WAIT_SECONDS = 3", "RETRY_WAIT_SECONDS = 0.3"),
+    ):
+        assert source.count(old) == 1
+        source = source.replace(old, new)
+    env_py.write_text(source, encoding="utf-8")
+    ini = (BACKEND_DIR / "alembic.ini").read_text(encoding="utf-8")
+    (folder / "alembic.ini").write_text(
+        ini.replace("%(here)s/alembic", (folder / "alembic").as_posix()),
+        encoding="utf-8",
+    )
+    return str(folder / "alembic.ini")
+
+
+def test_a_busy_table_is_tried_again(empty_database, tmp_path) -> None:
+    """The upgrade succeeds once the table is free, and gives up if it never is."""
+    ini = _quick_config(tmp_path)
+    code, output = _finish(_start(empty_database, *CONTAINER_UPGRADE))
+    assert code == 0, output
+    engine = create_engine(empty_database)
+    with engine.connect() as other:
+        other.execute(text("UPDATE alembic_version SET version_num = version_num"))
+        code, output = _finish(_start(empty_database, "-c", ini, "downgrade", "-1"))
+        assert code != 0 and "LockNotAvailable" in output
+        assert output.count("Trying again") == 4  # five attempts, then it fails
+
+        run = _start(empty_database, "-c", ini, "downgrade", "-1")
+        lines = []
+        for line in run.stdout:
+            lines.append(line)
+            if "Trying again" in line:
+                break
+        other.rollback()
+    code, output = _finish(run)
+    assert code == 0, "".join(lines) + output
+    assert "Trying again" in lines[-1]
+    engine.dispose()
+
+
 def test_waiting_for_another_container_has_its_own_timeout(
     empty_database, tmp_path
 ) -> None:
     """The table timeout must not apply while another container migrates."""
-    # The same env.py, with a table timeout far shorter than the wait below.
-    shutil.copytree(BACKEND_DIR / "alembic", tmp_path / "alembic")
-    env_py = tmp_path / "alembic" / "env.py"
-    source = env_py.read_text(encoding="utf-8")
-    assert 'TABLE_LOCK_TIMEOUT = "60s"' in source
-    env_py.write_text(
-        source.replace('TABLE_LOCK_TIMEOUT = "60s"', 'TABLE_LOCK_TIMEOUT = "200ms"'),
-        encoding="utf-8",
-    )
-    ini = (BACKEND_DIR / "alembic.ini").read_text(encoding="utf-8")
-    (tmp_path / "alembic.ini").write_text(
-        ini.replace("%(here)s/alembic", (tmp_path / "alembic").as_posix()),
-        encoding="utf-8",
-    )
+    # A table timeout far shorter than the wait below.
+    ini = _quick_config(tmp_path)
     engine = create_engine(empty_database)
     waiting = text(
         "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
@@ -139,9 +221,7 @@ def test_waiting_for_another_container_has_its_own_timeout(
     )
     with engine.connect() as other:
         other.execute(text("SELECT pg_advisory_xact_lock(599599)"))
-        run = _start(
-            empty_database, "-c", str(tmp_path / "alembic.ini"), *CONTAINER_UPGRADE
-        )
+        run = _start(empty_database, "-c", ini, *CONTAINER_UPGRADE)
         deadline = time.monotonic() + 60
         while not other.scalar(waiting):
             assert run.poll() is None and time.monotonic() < deadline
@@ -151,16 +231,7 @@ def test_waiting_for_another_container_has_its_own_timeout(
         other.rollback()
     code, output = _finish(run)
     assert code == 0, output
-
-    # Once it has the lock, a busy table stops it instead.
-    with engine.connect() as other:
-        other.execute(text("UPDATE alembic_version SET version_num = version_num"))
-        previous = _start(
-            empty_database, "-c", str(tmp_path / "alembic.ini"), "downgrade", "-1"
-        )
-        code, output = _finish(previous)
-        other.rollback()
-    assert code != 0 and "LockNotAvailable" in output
+    assert "Trying again" not in output
     engine.dispose()
 
 

@@ -164,10 +164,11 @@ one, so no lock is needed there.
 next one skip instead of piling up. This uses the repository's `docker compose`
 setup. The container gets only the variables listed under the `app` service in
 `docker-compose.yml` (the four `GUEST_*` settings are there), with their values
-from `.env`; anything else in `.env` is not passed on:
+from `.env`; anything else in `.env` is not passed on. The job doesn't migrate, so
+`-e MIGRATION_DATABASE_URL=` keeps the table owner's URL out of it:
 
 ```cron
-*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
+*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps -e MIGRATION_DATABASE_URL= app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
 ```
 
 Without Docker, from a checkout, loading the backend's env file first (cron

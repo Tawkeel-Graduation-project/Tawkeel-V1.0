@@ -7,10 +7,11 @@ Settings are loaded from environment variables or the root `.env` file:
 | Variable | Default | Description |
 |---|---|---|
 | `DATABASE_URL` | Required | PostgreSQL URL used by the app and migration/seed scripts |
-| `MIGRATE_ON_START` | `true` | Container only: apply pending database migrations before the app starts. `false` skips them ([setup.md](setup.md#database-migrations-and-seed-data)) |
+| `MIGRATE_ON_START` | `true` | Container only: apply pending database migrations before the app starts. `false`, `0`, `no` or `off` skips them; any other value than those and `true`, `1`, `yes`, `on` stops the container ([setup.md](setup.md#database-migrations-and-seed-data)) |
 | `MIGRATION_DATABASE_URL` | `DATABASE_URL` | Optional. PostgreSQL URL used only by Alembic, for a user that owns the tables. Without it, the `DATABASE_URL` user must own them. The app process doesn't get it, but `docker inspect` and `docker exec` show it: for production use a one-shot migrate service or a secret file ([setup.md](setup.md#database-user-for-migrations)) |
+| `CONTAINER_DATABASE_URL` | Built from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` | Compose only: the `DATABASE_URL` that `docker-compose.yml` gives the app container, with host `db:5432`. Set it to connect as a restricted user; then set `CONTAINER_MIGRATION_DATABASE_URL` to the owner too, or migrations fail. `DATABASE_URL` itself is for commands on the host and is not passed on |
 | `CONTAINER_MIGRATION_DATABASE_URL` | Empty | Compose only: the `MIGRATION_DATABASE_URL` that `docker-compose.yml` gives the app container, with host `db:5432`. `MIGRATION_DATABASE_URL` itself is for commands on the host (`localhost`) and is not passed on |
-| `MIGRATION_LOCK_TIMEOUT` | `90s` | How long a starting container waits for another one that is migrating, as a PostgreSQL duration (`90s`, `5min`). Keep it shorter than the healthcheck's `start_period` (120s in `docker-compose.yml`) |
+| `MIGRATION_LOCK_TIMEOUT` | `90s` | How long a starting container waits for another one that is migrating, as a PostgreSQL duration (`90s`, `5min`). Keep it shorter than the healthcheck's `start_period` (180s in `docker-compose.yml`) |
 | `ALLOW_UNKNOWN_DB_REVISION` | `false` | `true` lets the app start when the database is at a migration this version doesn't know. Only for a rollback ([setup.md](setup.md#rolling-back-to-an-older-image)) |
 | `JWT_SECRET_KEY` | Required | At least 32 characters, at least 8 distinct characters, no edge whitespace, and not a `replace_with...` placeholder |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Token lifetime from 1 to 1440 minutes |

@@ -16,6 +16,7 @@ from services.llm.exceptions import (
     LLMConfigurationError,
     ProviderAuthError,
     ProviderRateLimitedError,
+    ProviderTimeoutError,
 )
 from services.llm.factory import _build_openai_provider
 from services.llm.models import LLMResponse, TokenUsage
@@ -193,14 +194,100 @@ def test_an_outage_stops_the_run_without_writing_results(
     monkeypatch.setattr(eval_script, "RESULTS_DIR", tmp_path)
     args = _args(label="openai", only=None)
     assert asyncio.run(eval_script.run_cases(args, _QuotaGoneRecording())) == 5
-    assert "could not be reached" in capsys.readouterr().out
+    assert "stopped, ProviderRateLimitedError" in capsys.readouterr().out
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_longer_timeout_keeps_room_to_retry(no_filter_after) -> None:
+def test_a_longer_timeout_keeps_room_to_retry(
+    monkeypatch: pytest.MonkeyPatch, no_filter_after
+) -> None:
+    """Runs the real retry loop on a fake clock: all 3 attempts start."""
+    from services.llm.providers import local
+
     provider = eval_script.openai_provider(_args(timeout=120.0), _settings())
     assert provider.timeout == 120.0
-    assert provider.total_deadline >= provider.max_attempts * provider.timeout
+    clock = [0.0]
+    monkeypatch.setattr(local.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        local.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)
+    )
+    attempts = []
+
+    def times_out():
+        attempts.append(clock[0])
+        clock[0] += provider.timeout
+        raise TimeoutError("slow")
+
+    with pytest.raises(ProviderTimeoutError):
+        provider._with_retries(times_out)
+    assert len(attempts) == provider.max_attempts == 3
+
+
+# --- third review (#599) ------------------------------------------------------
+
+
+class _Scripted:
+    """Answers the preflight, then raises the next error for each case."""
+
+    _model_name = "gpt-test"
+
+    def __init__(self, errors: list[BaseException]) -> None:
+        self.script = list(errors)
+        self.calls = 0
+
+    def generate(self, messages, parameters=None) -> LLMResponse:
+        self.calls += 1
+        if self.calls == 1:
+            return LLMResponse(content="{}", model="m", provider="p")
+        raise self.script.pop(0) if self.script else InvalidPromptError("400")
+
+    async def agenerate(self, messages, parameters=None) -> LLMResponse:
+        return self.generate(messages, parameters)
+
+
+class _ScriptedRecording(eval_script._Recording, _Scripted):
+    def __init__(self, errors: list[BaseException]) -> None:
+        super().__init__(errors)
+        self._start_recording()
+
+
+def _three_cases(monkeypatch: pytest.MonkeyPatch, tmp_path) -> argparse.Namespace:
+    monkeypatch.setattr(eval_script, "RESULTS_DIR", tmp_path)
+    ids = [c["id"] for c in eval_script.load_jsonl(eval_script.DATASET_PATH)][:4]
+    return _args(label="openai", only=ids)
+
+
+def test_a_refused_or_rejected_answer_is_a_failed_case_not_an_outage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
+) -> None:
+    args = _three_cases(monkeypatch, tmp_path)
+    # content: null fails LLMResponse validation; a 400 is InvalidPromptError.
+    errors = [ValueError("content is null"), InvalidPromptError("400")]
+    assert asyncio.run(eval_script.run_cases(args, _ScriptedRecording(errors))) == 0
+    assert "stopped" not in capsys.readouterr().out
+    assert (tmp_path / "openai.json").exists()
+
+
+def test_timeouts_in_a_row_stop_the_run_and_keep_the_finished_cases(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
+) -> None:
+    import json
+
+    args = _three_cases(monkeypatch, tmp_path)
+    errors = [InvalidPromptError("400")] + [ProviderTimeoutError("slow")] * 3
+    assert asyncio.run(eval_script.run_cases(args, _ScriptedRecording(errors))) == 5
+    assert "3 network failures or timeouts in a row" in capsys.readouterr().out
+    assert not (tmp_path / "openai.json").exists()
+    partial = json.loads((tmp_path / "openai.partial.json").read_text("utf-8"))
+    # The refused case and the first two timeouts were scored before the stop.
+    assert partial["partial"] and len(partial["results"]) == 3
+    assert partial["stopped_at"] == args.only[3]
+
+
+def test_one_timeout_is_scored_and_the_run_goes_on() -> None:
+    result = {"ok": False, "_errors": [ProviderTimeoutError("slow")]}
+    assert eval_script.stop_reason(result, down_in_a_row=1) is None
+    assert eval_script.stop_reason(result, down_in_a_row=3) is not None
 
 
 def test_the_token_estimate_counts_the_schema_instructions() -> None:

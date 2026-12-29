@@ -56,6 +56,12 @@ from rag_smoke import (  # noqa: E402
     pick_questions,
     preflight_json_mode,
 )
+from services.llm.exceptions import (  # noqa: E402
+    LLMConfigurationError,
+    ModelNotFoundError,
+    ProviderRateLimitedError,
+    ProviderUnavailableError,
+)
 from services.llm.models import LLMMessage, LLMParameters, LLMResponse  # noqa: E402
 from services.llm.providers.local import LocalLLMProvider  # noqa: E402
 from services.llm.providers.openai import OpenAIProvider  # noqa: E402
@@ -70,8 +76,13 @@ DATA_DIR = BACKEND_DIR / "data"
 EVAL_DIR = DATA_DIR / "eval"
 DATASET_PATH = EVAL_DIR / "prompt_eval.jsonl"
 RESULTS_DIR = EVAL_DIR / "results"
-# Failures that mean the model wasn't reached, not that it answered badly.
-PROVIDER_DOWN = {"provider_unavailable", "timeout", "configuration_error"}
+# Errors that stop the run at once: a bad key or setting, a missing model, a
+# 429 (rate limit or used-up quota). Decided from the exception itself, because
+# the chain reports several kinds of failure as "provider_unavailable".
+STOP_NOW = (LLMConfigurationError, ModelNotFoundError, ProviderRateLimitedError)
+# Network failures and timeouts: one is scored as a failed case; this many in a
+# row means the model is down, so the run stops.
+DOWN_IN_A_ROW = 3
 NAMESPACE = uuid.UUID("3b8f0d55-1c2e-4f6a-9d7b-325000000325")
 
 SEED = 325
@@ -365,15 +376,22 @@ class _Recording:
 
     outputs: list[str]
     tokens: dict[str, int]
+    errors: list[BaseException]
 
     def _start_recording(self) -> None:
         self.outputs = []
         self.tokens = {"input": 0, "output": 0}
+        self.errors = []
 
     def generate(
         self, messages: list[LLMMessage], parameters: LLMParameters | None = None
     ) -> LLMResponse:
-        response = super().generate(messages, parameters)  # type: ignore[misc]
+        try:
+            response = super().generate(messages, parameters)  # type: ignore[misc]
+        except Exception as exc:
+            # Kept so the run can tell an outage from a refused answer.
+            self.errors.append(exc)
+            raise
         self.outputs.append(response.content or "")
         usage = getattr(response, "usage", None)
         if usage is not None:
@@ -491,7 +509,25 @@ async def run_case(
         "first_valid": first_valid,
         "raw_outputs": list(provider.outputs),
         "tokens": dict(provider.tokens),
+        "provider_errors": [type(e).__name__ for e in provider.errors],
+        "_errors": list(provider.errors),
     }
+
+
+def stop_reason(result: dict, down_in_a_row: int) -> str | None:
+    """Why the run should stop after this case, or None to go on.
+
+    A refusal, an invalid answer or one rejected request (400/422) is a failed
+    case, not a reason to stop.
+    """
+    if result["ok"]:
+        return None
+    last = result["_errors"][-1] if result["_errors"] else None
+    if isinstance(last, STOP_NOW):
+        return f"{type(last).__name__} (key, quota or settings)"
+    if isinstance(last, ProviderUnavailableError) and down_in_a_row >= DOWN_IN_A_ROW:
+        return f"{down_in_a_row} network failures or timeouts in a row"
+    return None
 
 
 def print_case(result: dict) -> None:
@@ -557,7 +593,10 @@ def openai_provider(args: argparse.Namespace, settings: Any) -> RecordingOpenAIP
     if args.timeout:
         # Room for every attempt, so a longer --timeout still retries.
         attempts = getattr(settings, "llm_max_attempts", 3)
-        total_deadline = max(total_deadline, timeout * attempts)
+        backoff = getattr(settings, "llm_retry_backoff_seconds", 0.5)
+        # Each attempt, the waits before attempts 2..n, and a second to spare.
+        waits = backoff * (2 ** (attempts - 1) - 1)
+        total_deadline = max(total_deadline, timeout * attempts + waits + 1.0)
     return RecordingOpenAIProvider(
         model_name=args.model or getattr(settings, "openai_model", None),
         api_key=key.get_secret_value() if key else None,
@@ -639,6 +678,7 @@ async def run_cases(args: argparse.Namespace, provider: _Recording) -> int:
         )
 
     results = []
+    down_in_a_row = 0
     for case in cases:
         if args.provider == "openai":
             # As the chat does: one redaction scope per conversation.
@@ -652,14 +692,35 @@ async def run_cases(args: argparse.Namespace, provider: _Recording) -> int:
         else:
             result = await run_case(case, articles, provider)
         print_case(result)
-        if result["failure"] in PROVIDER_DOWN:
-            # An outage, a revoked key or an exhausted quota is not a wrong
-            # answer: stop, and keep any earlier results file as it is.
-            print(
-                f"[!] {case['id']}: the model could not be reached "
-                f"({result['failure']}). Stopped after {len(results) + 1} of "
-                f"{len(cases)} cases; no results were written."
-            )
+        errors = result.pop("_errors")
+        down = bool(errors) and isinstance(errors[-1], ProviderUnavailableError)
+        down_in_a_row = down_in_a_row + 1 if down and not result["ok"] else 0
+        reason = stop_reason({**result, "_errors": errors}, down_in_a_row)
+        if reason:
+            # Not a wrong answer: stop, keep the finished cases apart, and
+            # leave any earlier full results file as it is.
+            print(f"[!] {case['id']}: stopped, {reason}.")
+            if results:
+                partial = RESULTS_DIR / f"{args.label}.partial.json"
+                RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+                partial.write_text(
+                    json.dumps(
+                        {
+                            "label": args.label,
+                            "model": model,
+                            "partial": True,
+                            "stopped_at": case["id"],
+                            "reason": reason,
+                            "results": results,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                print(f"    {len(results)} finished cases saved to {partial}")
+            print(f"    No full results were written ({len(results)} of {len(cases)}).")
             return 5
         results.append(result)
 

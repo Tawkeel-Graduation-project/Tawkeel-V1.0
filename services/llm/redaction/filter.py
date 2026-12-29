@@ -274,6 +274,64 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 
 _MARKS = "[ً-ٰٟـ]*"
 _CAR_PLATE_SEP = rf"(?:{CAR_PLATE_SEP_CLASS}|\\[nrt])*"
+_CAR_PLATE_SPLIT_RE = re.compile(r"^([^\d]+)(\d{3,4})$")
+_COMMON_JOINED_PLATE_WORDS = frozenset(
+    {
+        "من",
+        "في",
+        "عن",
+        "لا",
+        "ما",
+        "ان",
+        "هو",
+        "هي",
+        "هم",
+        "كم",
+        "كل",
+        "قد",
+        "لم",
+        "لن",
+        "لو",
+        "هل",
+        "مع",
+        "بي",
+        "لي",
+        "له",
+        "به",
+        "بس",
+        "مش",
+        "ده",
+        "دي",
+        "حق",
+        "اي",
+        "حد",
+        "او",
+        "ام",
+        "اب",
+        "اخ",
+        "بو",
+        "يا",
+        "رب",
+        "ال",
+        "علي",
+        "ومن",
+        "حتي",
+    }
+)
+_VEHICLE_CUE_BEFORE_RE = re.compile(
+    r"(?<!\w)(?:رقم(?:ها|ه)?|لوحت(?:ها|ه)|نمرت(?:ها|ه)|(?:ال)?لوح[ةه]|(?:ال)?نمر[ةه]"
+    r"|عربيت(?:ي|ه|ها|نا)|(?:ال)?عربي[ةه]|سيارت(?:ي|ه|ها|نا)|(?:ال)?سيار[ةه]"
+    r"|(?:ال)?ميكروباص)"
+    r"[^.!؟\n؛]{0,24}$"
+)
+_VEHICLE_CUE_AFTER_RE = re.compile(
+    r"^[ \t\u00a0]*(?:هي[ \t\u00a0]+)?(?:نمر[ةه]|لوح[ةه]|رقم)[ \t\u00a0]+"
+    r"(?:عربيت|سيارت|(?:ال)?عربي[ةه]|(?:ال)?سيار[ةه])"
+)
+_CURRENCY_AFTER_RE = re.compile(r"^[ \t\u00a0]*(?:جنيه|جنيها|الف|ألف|مليون)(?!\w)")
+_PLATE_INV_ANY_RE = re.compile(
+    r"[\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
+)
 _DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
 
 
@@ -307,14 +365,26 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
         compact = CAR_PLATE_STRIP_RE.sub("", norm)
         if not compact:
             return None
-        body = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in compact) + _MARKS
-        start = (
-            r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
-            if _is_word(compact[0])
-            else ""
-        )
-        end = r"(?![^\W_])" if _is_word(compact[-1]) else ""
-        return re.compile(start + body + end)
+        m_cp = _CAR_PLATE_SPLIT_RE.fullmatch(compact)
+        if m_cp is None:
+            body = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in compact) + _MARKS
+            start = (
+                r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
+                if _is_word(compact[0])
+                else ""
+            )
+            end = r"(?![^\W_])" if _is_word(compact[-1]) else ""
+            return re.compile(start + body + end)
+        letters, digits = m_cp.groups()
+        digits_pat = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in digits)
+        letters_joined_pat = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in letters)
+        l_start = r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
+        d_start = rf"(?<!{_DIGIT})"
+        branches = [
+            f"{l_start}{letters_joined_pat}{_CAR_PLATE_SEP}{digits_pat}(?!{_DIGIT}){_MARKS}",
+            f"{d_start}{digits_pat}{_CAR_PLATE_SEP}{letters_joined_pat}(?![^\\W_]){_MARKS}",
+        ]
+        return re.compile("(?:" + "|".join(branches) + ")")
     body = _MARKS.join(_char_pattern(ch) for ch in norm) + _MARKS
     # A word start, also after one attached letter ("وأحمد", "بـأحمد").
     start = (
@@ -458,6 +528,54 @@ def _non_overlapping(hits: list[_Hit]) -> list[_Hit]:
     return sorted(chosen, key=lambda h: h.start)
 
 
+def _is_joined_common_plate_allowed(
+    text: str, start: int, end: int, row_value: str
+) -> bool:
+    """Prevent a stored short plate ('م ن 500') from masking ordinary joined
+    words ('دفعت من 500 جنيه', 'اتفصلت في 2025') without a vehicle cue, while
+    still catching ZWC-obfuscated plates and natural vehicle references."""
+    norm = normalize(EntityType.CAR_PLATE, row_value)
+    m_cp = _CAR_PLATE_SPLIT_RE.fullmatch(norm)
+    if m_cp is None:
+        return True
+    letters = m_cp.group(1)
+    if letters not in _COMMON_JOINED_PLATE_WORDS:
+        return True
+    raw_match = text[start:end]
+    # Any invisible/bidi char inside the match signals obfuscation, not prose.
+    if _PLATE_INV_ANY_RE.search(raw_match):
+        return True
+    letter_indices = [
+        i
+        for i, ch in enumerate(raw_match)
+        if ("\u0621" <= ch <= "\u063f")
+        or ("\u0641" <= ch <= "\u064a")
+        or (ch.isascii() and ch.isalpha())
+    ]
+    if len(letter_indices) != len(letters):
+        return True
+    for i in range(len(letter_indices) - 1):
+        between = raw_match[letter_indices[i] + 1 : letter_indices[i + 1]]
+        if any(
+            not ("\u064b" <= c <= "\u065f" or c in ("\u0670", "\u0640"))
+            for c in between
+        ):
+            return True
+    before = text[max(0, start - 48) : start]
+    after = text[end : end + 40]
+    if _VEHICLE_CUE_AFTER_RE.search(after):
+        return True
+    if _VEHICLE_CUE_BEFORE_RE.search(before):
+        if _CURRENCY_AFTER_RE.search(after) and re.search(
+            r"(?:بعت|اتباعت|دفعت|سعر|ثمن)", before
+        ):
+            return False
+        if letters == "في" and re.search(r"اتباعت|اتفصلت|اشتغلت|اشتريت|بعت", before):
+            return False
+        return True
+    return False
+
+
 def _redact(
     text: str,
     spans: list[_Hit],
@@ -466,11 +584,17 @@ def _redact(
 ) -> str:
     hits = list(spans)
     for row, pattern in patterns:
-        hits += [
-            _Hit(m.start(), m.end(), row.entity_type, row.placeholder, m.group())
-            for m in pattern.finditer(text)
-            if m.end() > m.start()
-        ]
+        is_plate = row.entity_type is EntityType.CAR_PLATE
+        for m in pattern.finditer(text):
+            if m.end() <= m.start():
+                continue
+            if is_plate and not _is_joined_common_plate_allowed(
+                text, m.start(), m.end(), row.value
+            ):
+                continue
+            hits.append(
+                _Hit(m.start(), m.end(), row.entity_type, row.placeholder, m.group())
+            )
     chosen = _non_overlapping(hits)
 
     out: list[str] = []

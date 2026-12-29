@@ -22,9 +22,10 @@ _LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": 
 _MARKS = re.compile("[ً-ٰٟـ]")
 CAR_PLATE_SEP_CLASS = (
     r"[\u064b-\u065f\u0670\u0640 \t\u00a0\u200b-\u200f\u061c\ufeff"
-    r"\u202a-\u202e\u2066-\u2069\-\r\n/]"
+    r"\u202a-\u202e\u2060\u2066-\u2069\-\r\n/]"
 )
 CAR_PLATE_STRIP_RE = re.compile(rf"(?:{CAR_PLATE_SEP_CLASS}|\\[nrt])+")
+_CAR_PLATE_DIGITS_FIRST_RE = re.compile(r"^(\d{3,4})([^\d]+)$")
 _DIGIT_ONLY = frozenset({EntityType.PHONE, EntityType.NATIONAL_ID})
 
 
@@ -41,7 +42,11 @@ def normalize(entity_type: EntityType, value: str) -> str:
     if entity_type is EntityType.EMAIL:
         return text.casefold()
     if entity_type is EntityType.CAR_PLATE:
-        return CAR_PLATE_STRIP_RE.sub("", text)
+        compact = CAR_PLATE_STRIP_RE.sub("", text)
+        m = _CAR_PLATE_DIGITS_FIRST_RE.fullmatch(compact)
+        if m is not None:
+            return m.group(2) + m.group(1)
+        return compact
     return text
 
 

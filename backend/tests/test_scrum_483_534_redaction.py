@@ -1156,3 +1156,437 @@ def test_pr602_round2_manal_and_noura_regressions() -> None:
         for s in detector.detect("عنواني 14 شارع النصر، ومش عارف، القاهرة")
         if s.entity_type is EntityType.ADDRESS
     ] == ["14 شارع النصر"]
+
+
+def test_pr602_round3_esraa_manal_and_noura_threads() -> None:
+    """PR #602 Round 3: Esraa (3+3), Manal (2), and Noura (#16-#33)."""
+    import time
+
+    detector = RuleBasedDetector()
+
+    def _new_filter():
+        return (
+            build_default_outbound_filter(store=InMemoryPlaceholderStore()),
+            uuid.uuid4(),
+        )
+
+    # Manal Round 2 + Esraa #1/#3 & follow-ups + Noura #21/#22/#23: no redaction.
+    for clean in (
+        "الأستاذ قالي ارفع قضية",
+        "اسمي اتكتب غلط في العقد",
+        "الدكتور كتب تقرير طبي",
+        "شركة النور ش.م.م. القاهرة",
+        "ولا باسم مستعار الحق المتنازع فيه كله",
+        "باسم مدينه",
+        "التأمين ضد إصابات العمل",
+        "قضية ضد رب العمل",
+        "قدم العامل استقالته كتابة",
+        "زوجي طلقني غيابي من شهر",
+        "مديري نقلني لفرع تاني",
+        "والدي كتب الشقة باسم أخويا",
+        "لو اختلفنا على مواصفات الحاجة أثبت إزاي؟",
+        "يعاقب المتهم بالحبس مدة",
+        "أقوال الشاهد بعد",
+        "أنا مالك الشقة والمستأجر رافض يدفع",
+        "أنا أم لطفلين وبشتغل 8 ساعات",
+        "السعر 1200.50 1500",
+        "من 10/2024 2025",
+        "البنود أ ب ج 2025",
+        "المواد أ ب 123",
+        "بند 3 أ ب 100",
+        "سيارة بنز 2020",
+        "ب و174",
+    ):
+        assert detector.detect(clean) == [], (clean, detector.detect(clean))
+
+    # Esraa #2 & follow-up + Noura #16/#17/#19/#20/#30: person detections.
+    for txt, exp in (
+        ("موكلي السيد/ أحمد محمد علي اتفصل من الشغل", ["أحمد محمد علي"]),
+        ("صاحب الشغل اسمه حسام فاروق", ["حسام فاروق"]),
+        ("السيدة عايشة محمد حسن حضرت", ["عايشة محمد حسن"]),
+        ("الأستاذ أحمد وعلي حضروا", ["أحمد", "علي"]),
+        ("أنا سارة وعلى فكرة الموضوع مهم", ["سارة"]),
+        ("الأستاذ أحمد وعلي مدار السنة", ["أحمد"]),
+        ("الأستاذ أحمد ومالك الشقة حضروا", ["أحمد"]),
+        ("أنا أحمد وأم لطفلين", ["أحمد"]),
+        ("الموكل أحمد وراغب في الصلح", ["أحمد"]),
+        ("السيدة سارة ونور الشمس", ["سارة"]),
+        ("السيد مسلم أحمد", ["مسلم أحمد"]),
+        ("اسمي عايشة محمد", ["عايشة محمد"]),
+        ("السيد محمد والي", ["محمد والي"]),
+        ("السيد حسن ورداني", ["حسن ورداني"]),
+        ("الأستاذ\nأحمد علي", ["أحمد علي"]),
+        ("اسمي أحمد اتخصم مني يومين", ["أحمد"]),
+        ("أخي محمد ضربه صاحب الشغل", ["محمد"]),
+        ("السيد مُحمد علي", ["مُحمد علي"]),
+        ("السيد أحمَد علي", ["أحمَد علي"]),
+    ):
+        got = [
+            s.text for s in detector.detect(txt) if s.entity_type is EntityType.PERSON
+        ]
+        assert got == exp, (txt, got)
+
+    # #20 Turn-2 continuity after stripping verb.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        c1 = flt.prepare([LLMMessage.user("اسمي أحمد اتخصم مني يومين")])
+        assert c1.messages[0].content == "اسمي [شخص_1] اتخصم مني يومين"
+        c2 = flt.prepare([LLMMessage.user("أحمد عايز تعويض")])
+        assert c2.messages[0].content == "[شخص_1] عايز تعويض"
+
+    # #28: name directly before an address is trimmed, never dropped.
+    for txt, exp_p in (
+        ("أنا أحمد علي شارع النصر، المعادي، القاهرة", "أحمد علي"),
+        ("الموكل أحمد علي عمارة 7 شارع النصر، المعادي، القاهرة", "أحمد علي"),
+    ):
+        flt, sid = _new_filter()
+        with redaction_scope("conversation", sid):
+            out = flt.prepare([LLMMessage.user(txt)]).messages[0].content
+            assert exp_p not in out, (txt, out)
+            assert "[شخص_1]" in out and "[عنوان_1]" in out, (txt, out)
+
+    # #19 & #32: Unicode space, newline, and spaced dashes in phones.
+    for phone in (
+        "010\n12345678",
+        "010\u202f12345678",
+        "010 - 12345678",
+        "040 - 3312345",
+        "02 – 23456789",
+    ):
+        got = [(s.entity_type, s.text) for s in detector.detect(phone)]
+        assert got == [(EntityType.PHONE, phone)], (phone, got)
+
+    # #25: stored 2-letter plate doesn't mask joined common Arabic words.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        flt.prepare([LLMMessage.user("عربيتي م ن 500")])
+        assert (
+            flt.prepare([LLMMessage.user("دفعت من 500 جنيه لحد 900")])
+            .messages[0]
+            .content
+            == "دفعت من 500 جنيه لحد 900"
+        )
+        assert (
+            "[لوحة_سيارة_1]"
+            in flt.prepare([LLMMessage.user("م ن 500")]).messages[0].content
+        )
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        flt.prepare([LLMMessage.user("عربيتي ف ي 2025")])
+        assert (
+            flt.prepare([LLMMessage.user("اتفصلت في 2025 من الشغل")])
+            .messages[0]
+            .content
+            == "اتفصلت في 2025 من الشغل"
+        )
+
+    # #29: digits-first car plates detect and normalize with letters-first.
+    for txt, exp in (
+        ("عربيتي 1234 أ ب ج", "1234 أ ب ج"),
+        ("رقم السيارة 1234 أبج", "1234 أبج"),
+    ):
+        got = [
+            s.text
+            for s in detector.detect(txt)
+            if s.entity_type is EntityType.CAR_PLATE
+        ]
+        assert got == [exp], (txt, got)
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        c1 = flt.prepare([LLMMessage.user("عربيتي أ ب ج 1234")])
+        c2 = flt.prepare([LLMMessage.user("رقم السيارة 1234 أبج")])
+        assert "[لوحة_سيارة_1]" in c1.messages[0].content
+        assert "[لوحة_سيارة_1]" in c2.messages[0].content
+
+    # #18, #24, #31, #33: address continuation, facility stops, longest place,
+    # building letter/slash numbers.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        out = (
+            flt.prepare(
+                [LLMMessage.user("14 شارع النصر 01012345678 الدور الخامس شقة 5")]
+            )
+            .messages[0]
+            .content
+        )
+        assert "الدور الخامس" not in out and "شقة 5" not in out, out
+        assert "01012345678" not in out, out
+
+    for txt, exp_addr in (
+        ("ساكن في شارع النصر، مكتب العمل رفض الشكوى بتاعتي", ["شارع النصر"]),
+        ("ساكن في شارع النصر، قسم الشرطة رفض يعمل محضر", ["شارع النصر"]),
+        ("ساكن في 14 شارع النصر، المعادي ومحتاج مساعدة", ["14 شارع النصر، المعادي"]),
+        ("14 شارع النصر، المعادي الجديدة", ["14 شارع النصر، المعادي الجديدة"]),
+        ("14أ شارع النصر", ["14أ شارع النصر"]),
+        ("14 ب شارع النصر", ["14 ب شارع النصر"]),
+        ("١٤/٣ شارع النصر", ["١٤/٣ شارع النصر"]),
+    ):
+        got = [
+            s.text for s in detector.detect(txt) if s.entity_type is EntityType.ADDRESS
+        ]
+        assert got == exp_addr, (txt, got)
+
+    # 40k-char ReDoS stress guard (linear O(n), no catastrophic backtracking).
+    for hostile in (
+        "010" + " " * 40000 + "12345678",
+        "010" + "-" * 40000 + "12345678",
+        "الأستاذ " + "أ" * 40000,
+        "عربيتي أ" + "\u200b" * 40000 + "ب",
+    ):
+        t0 = time.perf_counter()
+        detector.detect(hostile)
+        assert (time.perf_counter() - t0) * 1000 < 250
+
+
+def test_pr602_round35_review_and_security_regressions() -> None:
+    """PR #602 Round-3.5: address every finding from preflight and security gates."""
+    import time
+
+    detector = RuleBasedDetector()
+
+    def _new_filter():
+        return (
+            build_default_outbound_filter(store=InMemoryPlaceholderStore()),
+            uuid.uuid4(),
+        )
+
+    # 1. Cued 2-letter + 3-digit plates (incl. ZWC, نقل) detect; uncued stay clean.
+    for txt, exp_pl in (
+        ("عربيتي ق س123", ["ق س123"]),
+        ("نمرة سيارتي أ ب345", ["أ ب345"]),
+        ("سيارة نقل ط م567", ["ط م567"]),
+        ("عربيتي ب\u200bو174", ["ب\u200bو174"]),
+        ("لوحة السيارة س د\u200b123", ["س د\u200b123"]),
+        ("عربيتي ب و174", ["ب و174"]),
+    ):
+        got = [
+            s.text
+            for s in detector.detect(txt)
+            if s.entity_type is EntityType.CAR_PLATE
+        ]
+        assert got == exp_pl, (txt, got)
+    assert detector.detect("ب و174") == []
+
+    # 2. ZWC (9+), U+2060, shadda, tatweel, ومن reuse, and 2/3-letter prose.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        c1 = flt.prepare([LLMMessage.user("عربيتي م ن 500")]).messages[0].content
+        assert "[لوحة_سيارة_1]" in c1
+        for evasive in (
+            "عربيتي م ن" + "\u200b" * 9 + "500",
+            "عربيتي م\u2060ن 500",
+            "بعت من\u200b 500",
+            "من\u200b500",
+            "رقمها من 500",
+            "لوحتها من 500",
+            "عربيتي القديمة من 500",
+            "عربيتي، من 500",
+            "سيارتي الحمراء من 500 اتسرقت",
+            "من 500 هي نمرة عربيتي",
+            "عربيتي القديمة 500 من",
+            "عربيتي ومن 500",
+        ):
+            out = flt.prepare([LLMMessage.user(evasive)]).messages[0].content
+            assert "[لوحة_سيارة_1]" in out and "[لوحة_سيارة_2]" not in out, (
+                evasive,
+                out,
+            )
+        for prose in (
+            "دفعت مـن 500 جنيه",
+            "بعت العربية من 500 جنيه",
+            "دفعت من 500 جنيه لحد 900",
+        ):
+            assert flt.prepare([LLMMessage.user(prose)]).messages[0].content == prose
+
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        flt.prepare([LLMMessage.user("عربيتي 1234 أ ب ج")])
+        out = (
+            flt.prepare([LLMMessage.user("1234" + "\u200b" * 9 + "ابج")])
+            .messages[0]
+            .content
+        )
+        assert out == "[لوحة_سيارة_1]", out
+        shadda_out = flt.prepare([LLMMessage.user("1234 أبجّ")]).messages[0].content
+        assert shadda_out == "[لوحة_سيارة_1]", shadda_out
+
+    for t1_plate, prose in (
+        ("عربيتي ف ي 2025", "اتباعت العربية في 2025"),
+        ("عربيتي ف ي 2025", "اتفصلت في 2025 من الشغل"),
+        ("عربيتي ع ل ي 500", "دفعت على 500 جنيه"),
+        ("عربيتي و م ن 500", "دفعت ومن 500 جنيه"),
+        ("عربيتي ر ب 500", "دفعت رب 500 جنيه"),
+    ):
+        flt, sid = _new_filter()
+        with redaction_scope("conversation", sid):
+            flt.prepare([LLMMessage.user(t1_plate)])
+            assert flt.prepare([LLMMessage.user(prose)]).messages[0].content == prose
+
+    # 3. Unlisted names, prefix exemptions, surnames, أ.د., vs ج.م.
+    for txt, exp_p in (
+        ("أختي نيفين كامل اتفصلت", ["نيفين كامل"]),
+        ("دعوى ضد شنودة كامل", ["شنودة كامل"]),
+        ("عقد باسم نيفين محمود", ["نيفين محمود"]),
+        ("أصيب العامل شنودة كامل في المصنع", ["شنودة كامل"]),
+        ("الحاج زغلول", ["زغلول"]),
+        ("الحاج عبدو", ["عبدو"]),
+        ("الموكل والي محمد حضر", ["والي محمد"]),
+        ("المحامي فاليري جورج", ["فاليري جورج"]),
+        ("الموكل بالي حسن", ["بالي حسن"]),
+        ("السيد أحمد بيرم", ["أحمد بيرم"]),
+        ("السيد محمد بيبرس", ["محمد بيبرس"]),
+        ("السيد أحمد طلب تعويض", ["أحمد"]),
+        ("السيد محمد فتح", ["محمد فتح"]),
+        ("مديري john smith", ["john smith"]),
+        ("الأستاذة أ.د. سارة علي", ["سارة علي"]),
+        ("أنا سارة منصور ومحتاجة استشارة", ["سارة منصور"]),
+        ("أنا أحمد علي وعاوزة استشارة", ["أحمد علي"]),
+        ("أنا أحمد علي واطردت من الشغل", ["أحمد علي"]),
+        ("أنا أحمد علي ومفيش حل", ["أحمد علي"]),
+        ("أنا أحمد علي وجوزي ضربني", ["أحمد علي"]),
+        ("أنا أحمد علي ومراتي رافعة قضية", ["أحمد علي"]),
+        ("أنا أحمد علي وسوف أرفع دعوى", ["أحمد علي"]),
+        ("السيد محمد وكيل النيابة", ["محمد"]),
+        ("السيد محمد عَلَى الحساب", ["محمد"]),
+        ("حضر الموظف راضي الجلسة", ["راضي"]),
+        ("أنا عايشة محمد", ["عايشة محمد"]),
+        ("أنا مسلم أحمد", ["مسلم أحمد"]),
+        ("السيدة عايشة محمد حسن حضرت", ["عايشة محمد حسن"]),
+        ("الأستاذ أحمد وعلي حضروا", ["أحمد", "علي"]),
+        ("أنا سارة وعلى فكرة الموضوع مهم", ["سارة"]),
+        ("الأستاذ أحمد وعلي مدار السنة", ["أحمد"]),
+        ("الأستاذ أحمد ومالك الشقة حضروا", ["أحمد"]),
+        ("أنا أحمد وأم لطفلين", ["أحمد"]),
+        ("الموكل أحمد وراغب في الصلح", ["أحمد"]),
+        ("السيدة سارة ونور الشمس", ["سارة"]),
+        ("السيد مسلم أحمد", ["مسلم أحمد"]),
+        ("اسمي عايشة محمد", ["عايشة محمد"]),
+    ):
+        got = [
+            s.text for s in detector.detect(txt) if s.entity_type is EntityType.PERSON
+        ]
+        assert got == exp_p, (txt, got)
+
+    assert detector.detect("بمبلغ 500 ج.م. أحمد علي") == []
+
+    # 4. Ambiguous names & adjective-ambiguous intros.
+    for clean in (
+        "الشاهد مسلم المفتاح للمالك",
+        "السيد عايشة في المحكمة",
+        "الأستاذ مسلم في المسجد",
+        "أنا مالك عقار ومش عارف أعمل إيه",
+        "أنا أم طفلين ومطلقة",
+        "أنا أم عزباء وعندي مشكلة",
+    ):
+        assert [
+            s.text for s in detector.detect(clean) if s.entity_type is EntityType.PERSON
+        ] == [], (clean, detector.detect(clean))
+
+    # 5. Multi-person و-conjunction chaining & Turn-2 continuity.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        c1 = (
+            flt.prepare([LLMMessage.user("الأستاذ أحمد ومحمود حضروا")])
+            .messages[0]
+            .content
+        )
+        assert "أحمد" not in c1 and "محمود" not in c1, c1
+        assert "[شخص_1]" in c1 and "[شخص_2]" in c1, c1
+        c2 = flt.prepare([LLMMessage.user("محمود رفض التوقيع")]).messages[0].content
+        assert c2 == "[شخص_2] رفض التوقيع", c2
+
+    # 6. Multi-phone, trailing-email, and stop-verb address continuations.
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        out = (
+            flt.prepare(
+                [
+                    LLMMessage.user(
+                        "14 شارع النصر 01012345678 الدور الخامس 01122334455 شقة 5"
+                    )
+                ]
+            )
+            .messages[0]
+            .content
+        )
+        assert "[هاتف_1]" in out and "[هاتف_2]" in out, out
+        assert "الدور الخامس" not in out and "شقة 5" not in out, out
+        t2 = flt.prepare([LLMMessage.user("رقمه 01122334455")]).messages[0].content
+        assert t2 == "رقمه [هاتف_2]", t2
+
+    flt, sid = _new_filter()
+    with redaction_scope("conversation", sid):
+        out = (
+            flt.prepare(
+                [LLMMessage.user("14 شارع النصر 01012345678 الدور الخامس a@b.com")]
+            )
+            .messages[0]
+            .content
+        )
+        assert "[بريد_1]" in out and "@b.com" not in out, out
+        assert "الدور الخامس" not in out, out
+
+    stop_addrs = [
+        s.text
+        for s in detector.detect(
+            "14 شارع النصر 01012345678 الدور الخامس شقة 5 ومحتاج محامي"
+        )
+        if s.entity_type is EntityType.ADDRESS
+    ]
+    assert stop_addrs == ["14 شارع النصر", "الدور الخامس شقة 5"], stop_addrs
+
+    # 7. Bare phone false positives vs genuine mobile followed by "ألف".
+    for clean in (
+        "10 20 30 40 50",
+        "من 10 2024 2025",
+        "المبلغ 1000000000 جنيه",
+        "قيمة العقد 1500000000 جنيه",
+        "الرقم الضريبي 1234567890",
+        "رقم الفاتورة 1020304050",
+        "السعر 1200 1500 20",
+        "عربيتي 2020 كيا",
+        "سيارتي 2020 بنز",
+        "السيارة 2020 نقل",
+        "عربيتي 2020 مش مرخصة",
+        "عربيتي 2020 هو موديل قديم",
+        "عربيتي 2020 هي الأولى",
+        "سيارتي 2020 لو فيها خبطة",
+        "السيارة 2020 كان فيها حادثة",
+        "سيارتي 2020 لم ترخص",
+        "بمبلغ 1500 ج م",
+        "قانون 1948 ق م",
+        "حكم 1234 س ص",
+        "دفعت 1000 ق ش",
+        "ص ب 1234",
+        "البندين أ ب 123",
+        "المادتين أ ب ج 2025",
+        "بند 3 - 4 أ ب 100",
+        "المادة 14 مكرر أ ب 100",
+        "البنود 1، 2 أ ب ج 2025",
+    ):
+        assert detector.detect(clean) == [], (clean, detector.detect(clean))
+
+    assert [
+        (s.entity_type, s.text) for s in detector.detect("رقمي 01012345678 ألف شكر")
+    ] == [(EntityType.PHONE, "01012345678")]
+
+    # 8. Address facilities, complaint stops, and building-letter suffix narrowing.
+    for txt, exp_addr in (
+        ("14 شارع النصر، مكتب النور", ["14 شارع النصر، مكتب النور"]),
+        ("14 شارع النصر، قسم ثاني", ["14 شارع النصر، قسم ثاني"]),
+        ("14 شارع النصر، شقة5 مش عايز", ["14 شارع النصر، شقة5"]),
+        ("ساكن في شارع النصر، قسم الشرطة في المعادي قالي ارجع", ["شارع النصر"]),
+        ("ساكن في شارع النصر، مكتب العمل في القاهرة قال لي مفيش حل", ["شارع النصر"]),
+        ("14 شارع النصر، الدور الخامس ومحتاج استشارة", ["14 شارع النصر، الدور الخامس"]),
+        ("14 و شارع النصر", ["شارع النصر"]),
+        ("السنة 2024 م شارع النصر", ["شارع النصر"]),
+    ):
+        got = [
+            s.text for s in detector.detect(txt) if s.entity_type is EntityType.ADDRESS
+        ]
+        assert got == exp_addr, (txt, got)
+
+    # 9. CPU budget guard for repeated facility continuations (no uncompiled loop).
+    t0 = time.perf_counter()
+    detector.detect("14 شارع النصر، مكتب النور" * 1600)
+    assert (time.perf_counter() - t0) * 1000 < 150

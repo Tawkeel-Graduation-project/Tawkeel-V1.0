@@ -13,7 +13,7 @@ import re
 
 from services.llm.redaction.detector import Span
 from services.llm.redaction.labels import EntityType
-from services.llm.redaction.normalize import to_ascii_digits
+from services.llm.redaction.normalize import VEHICLE_NOUN_RE_FRAG, to_ascii_digits
 
 _AR_LETTER = r"\u0621-\u063F\u0641-\u064A"
 _AR_MARKS_RE = re.compile(r"[\u064b-\u065f\u0670\u0640]+")
@@ -25,6 +25,127 @@ _ARABIC_FOLD = str.maketrans(
 
 def _fold_word(word: str) -> str:
     return _AR_MARKS_RE.sub("", word).translate(_ARABIC_FOLD).casefold()
+
+
+_INV_CHARS_SET = frozenset(
+    "\u200b\u200c\u200d\u200e\u200f\u061c\ufeff\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069"
+)
+_DIACRITIC_TATWEEL_SET = frozenset(
+    [chr(c) for c in range(0x064B, 0x0660)] + ["\u0670", "\u0640"]
+)
+_UNICODE_SPACES_SET = frozenset(
+    "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+)
+_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+
+def _canonicalize_with_map(
+    text: str, *, zwc_as_space: bool = False
+) -> tuple[str, list[int]]:
+    """Build a canonical view of ``text`` preserving 1-to-1 raw char offsets.
+
+    Strips Arabic diacritics/tatweel, drops (or spaces) ZWC/bidi invisibles,
+    normalizes Unicode horizontal spaces to ASCII ' ', and converts Arabic-Indic
+    digits to ASCII while keeping original Arabic letter forms ('على' vs 'علي').
+    """
+    chars: list[str] = []
+    idx_map: list[int] = []
+    for i, ch in enumerate(text):
+        if ch in _DIACRITIC_TATWEEL_SET:
+            continue
+        if ch in _INV_CHARS_SET:
+            if zwc_as_space:
+                chars.append(" ")
+                idx_map.append(i)
+            continue
+        if ch in _UNICODE_SPACES_SET:
+            chars.append(" ")
+            idx_map.append(i)
+            continue
+        chars.append(ch.translate(_DIGIT_TRANS))
+        idx_map.append(i)
+    return "".join(chars), idx_map
+
+
+def _map_span(
+    text: str, idx_map: list[int], c_start: int, c_end: int
+) -> tuple[int, int]:
+    if c_start >= c_end or c_start >= len(idx_map):
+        return 0, 0
+    raw_start = idx_map[c_start]
+    raw_end = idx_map[min(c_end, len(idx_map)) - 1] + 1
+    n = len(text)
+    while raw_end < n and text[raw_end] in _DIACRITIC_TATWEEL_SET:
+        raw_end += 1
+    return raw_start, raw_end
+
+
+def _canon_probe(s: str, *, zwc_as_space: bool = False) -> str:
+    """Folded canonical string for short lookbehind/lookahead boundary probes."""
+    out: list[str] = []
+    for ch in s:
+        if ch in _DIACRITIC_TATWEEL_SET:
+            continue
+        if ch in _INV_CHARS_SET:
+            if zwc_as_space:
+                out.append(" ")
+            continue
+        if ch in _UNICODE_SPACES_SET:
+            out.append(" ")
+            continue
+        out.append(ch.translate(_DIGIT_TRANS))
+    return "".join(out).translate(_ARABIC_FOLD).casefold()
+
+
+def _smart_zwc_split_with_map(text: str) -> tuple[str, list[int]]:
+    """Build a canonical view that drops intra-word ZWC (single-char edge fragments)
+    while turning inter-word ZWC (between >=2-char runs) into ASCII spaces.
+
+    Handles mixed obfuscation like 'م\\u200bحمود\\u200bعلى' -> 'محمود على' in one pass.
+    """
+    raw_chunks: list[tuple[list[str], list[int]]] = []
+    cur_chars: list[str] = []
+    cur_idx: list[int] = []
+    seps: list[int] = []
+    for i, ch in enumerate(text):
+        if ch in _DIACRITIC_TATWEEL_SET:
+            continue
+        if ch in _INV_CHARS_SET:
+            if cur_chars:
+                raw_chunks.append((cur_chars, cur_idx))
+                cur_chars, cur_idx = [], []
+                seps.append(i)
+            continue
+        if ch in _UNICODE_SPACES_SET or ch.isspace():
+            if cur_chars:
+                raw_chunks.append((cur_chars, cur_idx))
+                cur_chars, cur_idx = [], []
+                seps.append(-1)
+            raw_chunks.append(([ch if ch in ("\n", "\r", "\t") else " "], [i]))
+            seps.append(-1)
+            continue
+        cur_chars.append(ch.translate(_DIGIT_TRANS))
+        cur_idx.append(i)
+    if cur_chars:
+        raw_chunks.append((cur_chars, cur_idx))
+    chars: list[str] = []
+    idx_map: list[int] = []
+    cur_word_len = 0
+    for ci, (c_list, i_list) in enumerate(raw_chunks):
+        is_ws = len(c_list) == 1 and c_list[0].isspace()
+        if ci > 0 and seps[ci - 1] >= 0:
+            nxt_len = len(c_list)
+            if not is_ws and cur_word_len >= 2 and nxt_len >= 2:
+                chars.append(" ")
+                idx_map.append(seps[ci - 1])
+                cur_word_len = 0
+        if is_ws:
+            cur_word_len = 0
+        else:
+            cur_word_len += len(c_list)
+        chars.extend(c_list)
+        idx_map.extend(i_list)
+    return "".join(chars), idx_map
 
 
 # Egyptian National ID: 14 digits starting with 2 (1900s) or 3 (2000s),
@@ -41,19 +162,25 @@ _NATIONAL_ID_RE = re.compile(
 # optional +20/0020/020 or parenthesized area code like (02)).
 _PH_SP = r"[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 _PH_DASH = r"[\-\u2010-\u2014]"
+_PH_ZWC = r"[\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
+_PH_SEP_RUN = rf"(?:{_PH_SP}|{_PH_DASH}|{_PH_ZWC})+"
 _PH_SP_DASH = (
-    rf"(?:{_PH_SP}{{1,3}}(?:{_PH_DASH}{_PH_SP}{{0,3}})?|{_PH_DASH}{_PH_SP}{{0,3}})"
+    rf"(?:{_PH_SP}{{1,3}}(?:{_PH_DASH}{_PH_SP}{{0,3}})?|{_PH_DASH}{_PH_SP}{{0,3}}"
+    rf"|{_PH_ZWC}+)"
 )
 _PHONE_DELIM = (
     rf"(?:{_PH_SP}{{1,3}}(?:{_PH_DASH}{_PH_SP}{{0,3}})?|"
-    rf"{_PH_DASH}{_PH_SP}{{0,3}}|\r?\n{_PH_SP}{{0,2}}|[./])?"
+    rf"{_PH_DASH}{_PH_SP}{{0,3}}|\r?\n{_PH_SP}{{0,2}}|[./]|{_PH_ZWC}+)?"
+)
+_PHONE_CUE_BEFORE_RE = re.compile(
+    r"(?:رقمي|رقم|هاتفي|هاتف|تليفوني|تليفون|موبايلي|موبايل|فون"
+    r"|اتصل(?:\s+علي)?|كلمني(?:\s+علي)?)(?:\s+هو)?[ :]*$"
 )
 _LANDLINE_DELIM = rf"(?:{_PH_SP_DASH}|\r?\n{_PH_SP}{{0,2}}|[./])?"
 _MOBILE_PHONE_RE = (
     rf"(?:(?:(?:\+|00|0)?20{_PHONE_DELIM})?01[0125](?:{_PHONE_DELIM}\d){{8}}"
     rf"|(?:\+|00|0)?20{_PHONE_DELIM}1[0125](?:{_PHONE_DELIM}\d){{8}}"
-    rf"|1[0125](?:{_PH_SP_DASH}\d{{4}}{_PH_SP_DASH}\d{{4}}"
-    rf"|{_PH_SP_DASH}\d{{3}}{_PH_SP_DASH}\d{{5}}|\d{{8}}))"
+    rf"|1[0125](?:{_PH_SP_DASH}?\d){{8}})"
 )
 _ISO_DATE_RE = re.compile(
     r"(?<!\d)(?:19|20)\d{2}[-/.](?:0[1-9]|1[0-2])[-/.](?:0[1-9]|[12]\d|3[01])(?!\d)"
@@ -64,6 +191,7 @@ _PHONE_NON_PHONE_REF_BEFORE_RE = re.compile(
     r"|محضر|ايصال|إيصال|ملف|طلب|عقد|شيك|حساب)"
     r"|(?:ال)?(?:فاتور[ةه]|قضي[ةه]|دعو[ىي]|محضر|ايصال|إيصال|ملف|طلب|عقد|شيك"
     r"|حساب|سجل(?:\s+التجاري)?)[ \t\u00a0]+رقم"
+    r"|سجل[ \t\u00a0]+تجاري"
     r"|(?:ال)?(?:مواد|ماد[ةه]|بنود|بند))"
     r"[ \t\u00a0:]*$"
 )
@@ -244,10 +372,9 @@ _PLATE_CURRENCY_AFTER_RE = re.compile(
     r"^[ \t\u00a0]*(?:جنيه|جنيها|الف|ألف|مليون|دولار|ريال)(?!\w)"
 )
 _VEHICLE_CUE_PREFIX_RE = re.compile(
-    r"(?<!\w)(?:(?:ال)?لوح[ةه]|(?:ال)?نمر[ةه]|عربيت[يى]|(?:ال)?عربي[ةه]"
-    r"|سيارت[يى]|(?:ال)?سيار[ةه]|(?:ال)?ميكروباص)"
-    r"(?:[ \t\u00a0]+(?:نقل|ملاكي|اجرة|أجرة|تاكسي))?"
-    r"(?:[ \t\u00a0]+رقم)?[ \t\u00a0:]*$"
+    rf"(?<!\w){VEHICLE_NOUN_RE_FRAG}"
+    rf"(?:{_PH_SP_DASH}+(?:نقل|ملاكي|اجرة|أجرة|تاكسي))?"
+    rf"(?:{_PH_SP_DASH}+رقم(?:ها|ه)?)?(?:{_PH_SP}|{_PH_ZWC}|:)*$"
 )
 _LEGAL_REF_BEFORE_PLATE_RE = re.compile(
     r"(?<!\w)(?:ال)?(?:ماد[ةه]|مادتين|مواد|بند|بندين|بنود|فقر[ةه]|فقرتين|فقرات"
@@ -266,17 +393,62 @@ _NON_PLATE_WORDS = (
     r"|عقد|بيع|شراء|ثمن|سعر|قسط|مبلغ|الف|ألف|الاف|آلاف|مليون|جنيه|جنيها|شهر|يوم|ساعه|ساعة"
     r"|دقيقه|دقيقة|متر|كيلو|كم|شقه|شقة|دور|عماره|عمارة|طابق|ماده|مادة|بند|فقره|فقرة|عامل|موظف"
     r"|عمل|شغل|مصر|اسم|بي|ام|جي|ومن"
+    r"|لتر|فئة|فئه|باب|غاز|كاش|نصف|أول|اول|طن|فضي|فضى|بني|بنى|بيج|بيض|سود|حمر|زرق|خضر|صفر"
+    r"|بيد|اكس|كيو|اتش|ايه|بيك|فول|موف|هاي|رش|جري|جير"
 )
+_NON_PLATE_WORDS_SET: frozenset[str] = frozenset(
+    _fold_word(w) for w in _NON_PLATE_WORDS.split("|")
+)
+_EXPLICIT_PLATE_NUM_CUE_RE = re.compile(r"(?:لوح|نمر|رقم)")
+_POSS_VEHICLE_CUE_RE = re.compile(r"(?:سيارت[ييهك]|عربيت[ييهك]|لوحت[ييهك]|نمرت[ييهك])")
+_SPACED_COLOR_BEFORE_RE = re.compile(r"(?:سيار[ةه]|عربي[ةه])[ \t\u00a0]*$")
+
+
+def _is_engine_displacement_match(
+    norm: str,
+    m_start: int,
+    p_start: int,
+    p_end: int,
+    digits: str,
+    letters_folded: str,
+    is_digits_first: bool,
+) -> bool:
+    if not is_digits_first:
+        return False
+    before = _canon_probe(norm[max(0, m_start - 25) : p_start])
+    tail_compact = re.sub(
+        r"[\s\.\-\u2010-\u2014]+", "", _canon_probe(norm[p_end : p_end + 16])
+    )
+    if letters_folded == "سي" and tail_compact.startswith("سي"):
+        return True
+    if letters_folded == "سيس" and tail_compact.startswith("ي"):
+        return True
+    is_eng_num = (
+        digits.isdigit() and 1000 <= int(digits) <= 6000 and int(digits) % 100 == 0
+    )
+    if (
+        letters_folded == "سي"
+        and is_eng_num
+        and not _EXPLICIT_PLATE_NUM_CUE_RE.search(before)
+    ):
+        return True
+    if letters_folded == "سس":
+        if _EXPLICIT_PLATE_NUM_CUE_RE.search(before):
+            return False
+        return is_eng_num
+    return False
+
+
 _PLATE_CUE_GAP = (
     r"[ \t\u00a0\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]*"
 )
+_PLATE_CUE_SEP = rf"(?:{_PH_SP}|{_PH_ZWC})"
 _CAR_PLATE_CUE_RE = re.compile(
-    r"(?<!\w)(?:رقم[ \t\u00a0]{1,16})?"
-    r"(?:(?:ال)?لوح[ةه]|(?:ال)?نمر[ةه]|عربيت[يى]|(?:ال)?عربي[ةه]"
-    r"|سيارت[يى]|(?:ال)?سيار[ةه]|(?:ال)?ميكروباص)"
-    r"(?:[ \t\u00a0]{1,16}(?:نقل|ملاكي|أجرة|اجرة|تاكسي))?"
-    r"(?:[ \t\u00a0]{1,16}رقم)?"
-    r"(?:[ \t\u00a0]{1,16}|[ \t\u00a0]{0,16}:[ \t\u00a0]{0,16})"
+    rf"(?<!\w)(?:رقم(?:ها|ه)?{_PLATE_CUE_SEP}{{1,16}})?"
+    rf"{VEHICLE_NOUN_RE_FRAG}"
+    rf"(?:{_PLATE_CUE_SEP}{{1,16}}(?:نقل|ملاكي|أجرة|اجرة|تاكسي))?"
+    rf"(?:{_PLATE_CUE_SEP}{{1,16}}رقم(?:ها|ه)?)?"
+    rf"(?:{_PLATE_CUE_SEP}{{1,16}}|{_PLATE_CUE_SEP}{{0,16}}:{_PLATE_CUE_SEP}{{0,16}})"
     rf"(?:(?P<plate>(?!(?:{_NON_PLATE_WORDS})(?![{_AR_LETTER}]))"
     rf"{_PLATE_LET}(?:{_PLATE_INV}(?:[ \t\u00a0\.]{_PLATE_INV})?{_PLATE_LET}){{1,2}}"
     rf"{_PLATE_CUE_GAP}\d{{3,4}}(?!\d))"
@@ -389,12 +561,21 @@ _GENERIC_ADDRESS_HEADS: dict[str, frozenset[str]] = {
             "مياه",
             "الحراسه",
             "حراسه",
+            "سكني",
+            "جديد",
+            "اداري",
+            "تجاري",
         }
     ),
     "طريق": frozenset(
         {
             "عام",
             "سريع",
+            "جديد",
+            "قديم",
+            "رئيسي",
+            "فرعي",
+            "جانبي",
             "قانوني",
             "صحيح",
             "غير",
@@ -671,18 +852,20 @@ _CONT_SEP_RE = re.compile(r"(?:[،,][ \t\u00a0]*|\r?\n[ \t\u00a0]*)")
 _WORD_TOKEN = rf"(?:[A-Za-z]{{2,}}|(?:[{_AR_LETTER}]{_AR_MARK_RUN}){{2,}})"
 _NAME_CAPTURE = rf"(?P<name>{_WORD_TOKEN}(?:[ \t\u00a0]+{_WORD_TOKEN}){{0,4}})"
 _WAW_CHAIN_RE = re.compile(rf"[ \t\u00a0]+و{_NAME_CAPTURE}")
+_INV_OPT = r"[\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]*"
 _SEP = (
     r"(?:[ \t\u00a0]*/[ \t\u00a0]*(?:\r?\n[ \t\u00a0]*)?"
     r"|[ \t\u00a0]*:[ \t\u00a0]*(?:\r?\n[ \t\u00a0]*)?"
     r"|[ \t\u00a0]*\r?\n[ \t\u00a0]*"
     r"|[ \t\u00a0]+)"
+    rf"{_INV_OPT}"
 )
 
 _HONORIFIC_PERSON_RE = re.compile(
     r"(?<!\w)[وف]?"
     r"(?:السيدة|السيده|السيد|الأستاذة|الأستاذه|الأستاذ|الاستاذة|الاستاذه|الاستاذ"
     r"|الحاجة|الحاجه|الحاج|الدكتورة|الدكتوره|الدكتور|المهندسة|المهندسه|المهندس"
-    r"|(?<!\.)(?:أ\.|م\.)|(?<!\.)د\.|(?<=أ\.)د\.|Mr\.?|Mrs\.?|Ms\.?|Dr\.?)"
+    r"|(?<!\.)(?:أ\.|ا\.|م\.)|(?<!\.)د\.|(?<=أ\.)د\.|Mr\.?|Mrs\.?|Ms\.?|Dr\.?)"
     rf"{_SEP}(?={_NAME_CAPTURE})"
 )
 # Distinguish "الحاجة" (Hajja) from the legal idiom "دعت/دون الحاجة إلى/لذلك".
@@ -708,7 +891,8 @@ _ROLE_PERSON_RE = re.compile(
     rf"(?={_NAME_CAPTURE})"
 )
 _BARE_LAWYER_PERSON_RE = re.compile(
-    rf"(?<!\w)[وفل]?(?:المحامية|المحاميه|المحامي)[ \t\u00a0]+(?={_NAME_CAPTURE})"
+    rf"(?<!\w)[وفل]?(?:المحامية|المحاميه|المحامي)"
+    rf"[ \t\u00a0]+{_INV_OPT}(?={_NAME_CAPTURE})"
 )
 
 # Generic nouns "العامل/الموظف" appear in almost every labour-law article, so
@@ -724,7 +908,9 @@ _WORKER_ROLE_PERSON_RE = re.compile(
 )
 
 # Self-introductions and relation/party triggers (SCRUM-481).
-_SELF_INTRO_ANA_RE = re.compile(rf"(?<!\w)[وف]?[أا]نا[ \t\u00a0]+(?={_NAME_CAPTURE})")
+_SELF_INTRO_ANA_RE = re.compile(
+    rf"(?<!\w)[وف]?[أا]نا[ \t\u00a0]+{_INV_OPT}(?={_NAME_CAPTURE})"
+)
 _EXPLICIT_SELF_INTRO_RE = re.compile(
     r"(?<!\w)"
     r"(?:[وف]?ب?[أاإ]سم[يى](?:[ \t\u00a0]+هو)?|(?i:my[ \t]+name(?:[ \t]+is|['’]s)))"
@@ -739,7 +925,7 @@ _RELATION_PERSON_RE = re.compile(
     rf"{_SEP}(?={_NAME_CAPTURE})"
 )
 _PREPOSITION_PERSON_RE = re.compile(
-    rf"(?<!\w)[وف]?(?:باسم|ضد)[ \t\u00a0]+(?={_NAME_CAPTURE})"
+    rf"(?<!\w)[وف]?(?:باسم|ضد)[ \t\u00a0]+{_INV_OPT}(?={_NAME_CAPTURE})"
 )
 
 _KNOWN_AR_FIRST_NAMES: frozenset[str] = frozenset(
@@ -1103,6 +1289,12 @@ _KNOWN_AR_FIRST_NAMES: frozenset[str] = frozenset(
         "نهال",
         "نهله",
         "نهي",
+        "نهاد",
+        "رفيق",
+        "شهير",
+        "شهيره",
+        "زينهم",
+        "برعي",
         "نورا",
         "نوران",
         "نورهان",
@@ -1169,6 +1361,10 @@ _ADJECTIVE_AMBIGUOUS_FIRST_NAMES: frozenset[str] = frozenset(
         "فرج",
         "رزق",
         "طالب",
+        "نجاح",
+        "كامل",
+        "رضا",
+        "حسن",
     }
 )
 _AL_SURNAMES: frozenset[str] = frozenset(
@@ -1179,6 +1375,9 @@ _AL_SURNAMES: frozenset[str] = frozenset(
         "الشناوي",
         "الدسوقي",
         "المصري",
+        "الشهابي",
+        "الهواري",
+        "السيسي",
         "العربي",
         "الجندي",
         "البدري",
@@ -1407,6 +1606,68 @@ _COLLOQUIAL_NON_NAME_WORDS: frozenset[str] = frozenset(
         "غابوا",
         "تغيبوا",
         "اتفقوا",
+        "حضرا",
+        "وقعا",
+        "اتفقا",
+        "قدما",
+        "رفضا",
+        "طلبا",
+        "قالا",
+        "رفعا",
+        "شهدا",
+        "اقرا",
+        "تقدما",
+        "تنازلا",
+        "تصالحا",
+        "تعاقدا",
+        "استقالا",
+        "دفعا",
+        "استلما",
+        "اتصلا",
+        "سافرا",
+        "ذهبا",
+        "جاءا",
+        "وقعتا",
+        "حضرتا",
+        "اتفقتا",
+        "قدمتا",
+        "رفضتا",
+        "طلبتا",
+        "قالتا",
+        "رفعتا",
+        "شهدتا",
+        "استقالتا",
+        "دفعتا",
+        "استلمتا",
+        "قدموا",
+        "طلبوا",
+        "قالوا",
+        "رفعوا",
+        "اقروا",
+        "تقدموا",
+        "تنازلوا",
+        "تصالحوا",
+        "تعاقدوا",
+        "استقالوا",
+        "دفعوا",
+        "استلموا",
+        "اتصلوا",
+        "سافروا",
+        "ذهبوا",
+        "جاءوا",
+        "اشتكوا",
+        "اشتكيا",
+        "يحضرون",
+        "يحضران",
+        "يعملون",
+        "يعملان",
+        "يتفقون",
+        "يتفقان",
+        "نصحني",
+        "كتبلي",
+        "اداني",
+        "فحصني",
+        "شخصني",
         "مات",
         "راح",
         "جه",
@@ -1581,6 +1842,68 @@ _AR_VERB_CLAUSE_WORDS: frozenset[str] = frozenset(
         "غابوا",
         "تغيبوا",
         "اتفقوا",
+        "حضرا",
+        "وقعا",
+        "اتفقا",
+        "قدما",
+        "رفضا",
+        "طلبا",
+        "قالا",
+        "رفعا",
+        "شهدا",
+        "اقرا",
+        "تقدما",
+        "تنازلا",
+        "تصالحا",
+        "تعاقدا",
+        "استقالا",
+        "دفعا",
+        "استلما",
+        "اتصلا",
+        "سافرا",
+        "ذهبا",
+        "جاءا",
+        "وقعتا",
+        "حضرتا",
+        "اتفقتا",
+        "قدمتا",
+        "رفضتا",
+        "طلبتا",
+        "قالتا",
+        "رفعتا",
+        "شهدتا",
+        "استقالتا",
+        "دفعتا",
+        "استلمتا",
+        "قدموا",
+        "طلبوا",
+        "قالوا",
+        "رفعوا",
+        "اقروا",
+        "تقدموا",
+        "تنازلوا",
+        "تصالحوا",
+        "تعاقدوا",
+        "استقالوا",
+        "دفعوا",
+        "استلموا",
+        "اتصلوا",
+        "سافروا",
+        "ذهبوا",
+        "جاءوا",
+        "اشتكوا",
+        "اشتكيا",
+        "يحضرون",
+        "يحضران",
+        "يعملون",
+        "يعملان",
+        "يتفقون",
+        "يتفقان",
+        "نصحني",
+        "كتبلي",
+        "اداني",
+        "فحصني",
+        "شخصني",
         "مات",
         "مريض",
         "تعبان",
@@ -1618,6 +1941,9 @@ _AR_VERB_CLAUSE_WORDS: frozenset[str] = frozenset(
         "نقلني",
         "بعت",
         "بعتلي",
+        "قاللي",
+        "يرفض",
+        "ترفض",
         "راح",
         "راحت",
         "جه",
@@ -1744,11 +2070,16 @@ _AMBIG_ANA_DESC_WORDS: frozenset[str] = frozenset(
 )
 
 
+_PRESENT_DUAL_PLURAL_VERB_RE = re.compile(rf"^[يت][{_AR_LETTER}]{{2,}}(?:ون|ان|وا)$")
+
+
 def _is_arabic_verb_or_clause_word(word: str, *, allow_prefix: bool = False) -> bool:
     folded = _fold_word(word)
     if folded in _KNOWN_AR_FIRST_NAMES:
         return False
-    if folded in _AR_VERB_CLAUSE_WORDS:
+    if folded in _AR_VERB_CLAUSE_WORDS or folded in _DUAL_PLURAL_VERBS:
+        return True
+    if _PRESENT_DUAL_PLURAL_VERB_RE.fullmatch(folded):
         return True
     if allow_prefix and folded.startswith(("ات", "بي", "ماجر")):
         return True
@@ -1988,9 +2319,267 @@ _ALLAH_PREFIXES: frozenset[str] = frozenset(
     }
 )
 
+_OCCUPATIONAL_SURNAME_WORDS: frozenset[str] = frozenset(
+    _fold_word(w)
+    for w in {
+        "نجار",
+        "حداد",
+        "صباغ",
+        "جزار",
+        "خياط",
+        "بناء",
+        "بنا",
+        "طباخ",
+        "عطار",
+        "نساج",
+        "حلاق",
+        "فلاح",
+        "صياد",
+        "عسكري",
+        "جندي",
+        "ساعاتي",
+        "ساعاتى",
+        "حلواني",
+        "قهوجي",
+        "فخراني",
+        "زيات",
+        "نقاش",
+        "حجار",
+        "سراج",
+    }
+)
+_JOB_TITLE_WORDS: frozenset[str] = frozenset(
+    _fold_word(w)
+    for w in {
+        "محاسب",
+        "محاسبه",
+        "مهندس",
+        "مهندسه",
+        "طبيب",
+        "طبيبه",
+        "دكتور",
+        "دكتوره",
+        "محامي",
+        "محاميه",
+        "مدرس",
+        "مدرسه",
+        "مبرمج",
+        "مصمم",
+        "سائق",
+        "سباك",
+        "كهربائي",
+        "فني",
+        "مدير",
+        "مديره",
+        "سكرتير",
+        "سكرتيره",
+        "صيدلي",
+        "صيدلانيه",
+        "ممرض",
+        "ممرضه",
+        "طالبه",
+        "تاجر",
+        "بائع",
+        "مقاول",
+        "وكيل",
+        "وكيله",
+    }
+)
+_DUAL_PLURAL_VERBS: frozenset[str] = frozenset(
+    _fold_word(w)
+    for w in {
+        "حضرا",
+        "وقعا",
+        "اتفقا",
+        "قدما",
+        "رفضا",
+        "طلبا",
+        "قالا",
+        "رفعا",
+        "شهدا",
+        "اقرا",
+        "تقدما",
+        "تنازلا",
+        "تصالحا",
+        "تعاقدا",
+        "استقالا",
+        "دفعا",
+        "استلما",
+        "اتصلا",
+        "سافرا",
+        "ذهبا",
+        "جاءا",
+        "غادرا",
+        "تعبا",
+        "شاكرا",
+        "سمعا",
+        "وقعتا",
+        "حضرتا",
+        "اتفقتا",
+        "قدمتا",
+        "رفضتا",
+        "طلبتا",
+        "قالتا",
+        "رفعتا",
+        "شهدتا",
+        "استقالتا",
+        "دفعتا",
+        "استلمتا",
+        "حضروا",
+        "وقعوا",
+        "اتفقوا",
+        "قدموا",
+        "رفضوا",
+        "طلبوا",
+        "قالوا",
+        "رفعوا",
+        "شهدوا",
+        "اقروا",
+        "تقدموا",
+        "تنازلوا",
+        "تصالحوا",
+        "تعاقدوا",
+        "استقالوا",
+        "دفعوا",
+        "استلموا",
+        "اتصلوا",
+        "سافروا",
+        "ذهبوا",
+        "جاءوا",
+        "اشتكوا",
+        "اشتكيا",
+        "غابوا",
+        "تغيبوا",
+        "يحضرون",
+        "يحضران",
+        "يعملون",
+        "يعملان",
+        "يتفقون",
+        "يتفقان",
+    }
+)
+
+
+_ALA_NAME_END_VERBS: frozenset[str] = frozenset(
+    _fold_word(w)
+    for w in {
+        "حضر",
+        "حضرت",
+        "حضرا",
+        "حضروا",
+        "يطالب",
+        "تطالب",
+        "يقر",
+        "تقر",
+        "يدعي",
+        "تدعي",
+        "يعمل",
+        "يشتغل",
+        "تشتغل",
+        "يرفض",
+        "ترفض",
+        "يقول",
+        "تقول",
+        "يقدم",
+        "يطعن",
+        "تطعن",
+        "يشهد",
+        "تشهد",
+        "يتنازل",
+        "تتنازل",
+        "يؤكد",
+        "تؤكد",
+        "يفيد",
+        "تفيد",
+        "استقال",
+        "استقالت",
+        "سافر",
+        "سافرت",
+        "توفي",
+        "توفى",
+        "كتب",
+        "كتبت",
+        "دافع",
+        "دافعت",
+        "اتصل",
+        "اتصلت",
+        "غادر",
+        "غادرت",
+        "اشتكي",
+        "اشتكت",
+        "تغيب",
+        "تغيبت",
+        "ترك",
+        "تركت",
+        "هرب",
+        "هربت",
+        "باع",
+        "اشتري",
+    }
+)
+_ALA_DUAL_END_VERBS: frozenset[str] = frozenset(
+    _fold_word(w) for w in {"رفض", "طلب", "وقف", "دفع"}
+)
+_ALA_PREP_GOV_BEFORE_RE = re.compile(
+    r"(?<!\w)(?:وقع|وقعت|وافق|وافقت|حصل|حصلت|ينص|نص|اعتمد|اعتمدت)(?!\w)"
+)
+_SAYED_NON_NAME_BEFORE_RE = re.compile(
+    r"(?<!\w)(?:قرار|مبلغ|دعم|حكم|حق|اجر|عقد|شرط|بند|طلب|تقرير|بيان)[ ]+$"
+)
+
+
+def _is_dual_or_plural_verb(word: str) -> bool:
+    folded = _fold_word(word)
+    if folded in _KNOWN_AR_FIRST_NAMES:
+        return False
+    return folded in _DUAL_PLURAL_VERBS or bool(
+        _PRESENT_DUAL_PLURAL_VERB_RE.fullmatch(folded)
+    )
+
+
 _NON_NAME_WORDS: frozenset[str] = frozenset(
     _fold_word(w)
     for w in {
+        "عقد",
+        "مبلغ",
+        "قيمة",
+        "قيمه",
+        "الرئيس",
+        "وزير",
+        "فقط",
+        "ثنائي",
+        "ثلاثي",
+        "رباعي",
+        "خماسي",
+        "بس",
+        "امبارح",
+        "اخوه",
+        "اخوها",
+        "اخوهم",
+        "اخته",
+        "اختها",
+        "شاف",
+        "كلم",
+        "سال",
+        "قابل",
+        "جاب",
+        "كسب",
+        "زار",
+        "شكر",
+        "عاد",
+        "نجح",
+        "وافق",
+        "اكد",
+        "حجز",
+        "ضحك",
+        "شهاده",
+        "صيانه",
+        "مشروع",
+        "عميل",
+        "مستشار",
+        "متهم",
+        "مدني",
+        "ايه",
         "رقمه",
         "رقم",
         "القومي",
@@ -2285,39 +2874,6 @@ _NON_NAME_WORDS: frozenset[str] = frozenset(
         "مطبوع",
         "ناقص",
         "مختلف",
-        "محاسب",
-        "محاسبه",
-        "مهندس",
-        "مهندسه",
-        "طبيب",
-        "طبيبه",
-        "دكتور",
-        "دكتوره",
-        "محامي",
-        "محاميه",
-        "مدرس",
-        "مدرسه",
-        "مبرمج",
-        "مصمم",
-        "سائق",
-        "نجار",
-        "سباك",
-        "كهربائي",
-        "فني",
-        "مدير",
-        "مديره",
-        "سكرتير",
-        "سكرتيره",
-        "صيدلي",
-        "صيدلانيه",
-        "ممرض",
-        "ممرضه",
-        "طالبه",
-        "تاجر",
-        "بائع",
-        "مقاول",
-        "وكيل",
-        "وكيله",
         "جدا",
         "مسيحي",
         "مسلم",
@@ -2465,7 +3021,59 @@ _NON_NAME_WORDS: frozenset[str] = frozenset(
 )
 
 
-def _is_generic_address_head(keyword: str, body: str, *, has_leading_num: bool) -> bool:
+_ADDR_NON_PLACE_UNIT_AFTER_RE = re.compile(
+    rf"^[ ]*(?:ساعة|ساعات|ساعه|يوم|أيام|ايام|شهر|شهور|أشهر|اشهر"
+    rf"|سنة|سنه|سنوات|سنين|متر|كيلو|كم|جنيه|جنيها|ألف|الف|مليون"
+    rf"|دولار|ريال|م2|م²|طابق|شقق|وحده|وحدات"
+    rf"|دقيقة|دقيقه|دقائق|لسنة|لسنه|أدوار|ادوار|شقة|شقه|غرفة|غرفه"
+    rf"|طوابق|محلات|فيلا|%|م(?![{_AR_LETTER}A-Za-z\d]))(?![{_AR_LETTER}A-Za-z\d])"
+)
+_ADDR_NON_PLACE_CUE_BEFORE_RE = re.compile(
+    r"(?:(?:قانون|ماد[ةه]|بند)(?:[ ]+رقم)?|لسن[ةه]|عام|سن[ةه]"
+    r"|لمد[ةه]|مد[ةه]|بمساح[ةه]|بعرض|بطول|بمبلغ|بقيم[ةه]|بسعر|نسب[ةه])[ ]*$"
+)
+
+
+def _has_address_number_or_place(text: str, *, skip_first_word: bool = False) -> bool:
+    if skip_first_word:
+        m0 = re.match(rf"[ \t\u00a0]*[{_AR_LETTER}A-Za-z\d]+", text)
+        rest = text[m0.end() :] if m0 is not None else text
+    else:
+        rest = text
+    rest_c = _canon_probe(rest)
+    rest_sp = _canon_probe(rest, zwc_as_space=True)
+    for dm in re.finditer(r"(?<!\d)\d+(?!\d)", rest_c):
+        before_d = rest_c[max(0, dm.start() - 28) : dm.start()]
+        after_d = rest_c[dm.end() : dm.end() + 24]
+        if before_d.endswith("م"):
+            continue
+        if _ADDR_NON_PLACE_CUE_BEFORE_RE.search(before_d):
+            continue
+        if _ADDR_NON_PLACE_UNIT_AFTER_RE.search(after_d):
+            continue
+        # Also test zwc_as_space view for cases like "500 وحدة\u200bسكنية".
+        sp_pos = rest_sp.find(dm.group(0))
+        if sp_pos != -1 and _ADDR_NON_PLACE_UNIT_AFTER_RE.search(
+            rest_sp[sp_pos + len(dm.group(0)) : sp_pos + len(dm.group(0)) + 24]
+        ):
+            continue
+        return True
+    toks = re.findall(rf"[{_AR_LETTER}A-Za-z]+", rest)
+    for i, tok in enumerate(toks):
+        tf = _fold_word(tok)
+        if tf in _FOLDED_EGYPT_PLACES:
+            return True
+        if (
+            i + 1 < len(toks)
+            and f"{tf} {_fold_word(toks[i + 1])}" in _FOLDED_EGYPT_PLACES
+        ):
+            return True
+    return False
+
+
+def _is_generic_address_head(
+    keyword: str, body: str, *, has_leading_num: bool, continuation: str = ""
+) -> bool:
     if has_leading_num:
         return False
     folded_kw = _fold_word(keyword)
@@ -2503,7 +3111,15 @@ def _is_generic_address_head(keyword: str, body: str, *, has_leading_num: bool) 
     first = re.match(rf"[{_AR_LETTER}A-Za-z\d]+", body.lstrip())
     if first is None:
         return True
-    return _fold_word(first.group(0)) in generic
+    if _fold_word(first.group(0)) not in generic:
+        return False
+    if _has_address_number_or_place(body, skip_first_word=True):
+        return False
+    if continuation and _has_address_number_or_place(
+        continuation, skip_first_word=False
+    ):
+        return False
+    return True
 
 
 def _match_place_prefix_len(segment: str) -> int | None:
@@ -2896,16 +3512,55 @@ def _is_waw_conjunction(raw_word: str, *, strong_trigger: bool) -> bool:
     stem = _fold_word(raw_word[1:])
     if (
         folded in _NON_NAME_WORDS
+        or folded in _JOB_TITLE_WORDS
         or folded in _AR_VERB_CLAUSE_WORDS
         or folded in _COLLOQUIAL_NON_NAME_WORDS
         or stem in _NON_NAME_WORDS
+        or stem in _JOB_TITLE_WORDS
         or stem in _AR_VERB_CLAUSE_WORDS
         or stem in _COLLOQUIAL_NON_NAME_WORDS
         or stem in _KNOWN_AR_FIRST_NAMES
+        or stem in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES
         or stem.startswith(_WAW_CONJ_PREFIXES)
     ):
         return True
     return not strong_trigger
+
+
+def _is_plausible_unlisted_two_word(
+    words: list[re.Match[str]], *, allow_job_surname: bool = True
+) -> bool:
+    if len(words) < 2:
+        return False
+    w0 = words[0].group(0)
+    w1 = words[1].group(0)
+    if not (re.search(rf"[{_AR_LETTER}]", w0) and re.search(rf"[{_AR_LETTER}]", w1)):
+        return False
+    w0_f = _fold_word(w0)
+    w1_f = _fold_word(w1)
+    if (
+        w0.startswith("ال")
+        or _AR_MARKS_RE.sub("", w0) == "على"
+        or w0_f.endswith(("ات", "ني", "لي"))
+        or w0_f in _NON_NAME_WORDS
+        or w0_f in _JOB_TITLE_WORDS
+        or w0_f in _COLLOQUIAL_NON_NAME_WORDS
+        or w0_f in _OFFICIAL_TITLE_WORDS
+        or w0_f in _ROLE_BLOCKED_PREFIX_WORDS
+        or w0_f in _PREP_AFTER_ALA
+        or w0_f in _DUAL_PLURAL_VERBS
+        or _is_arabic_verb_or_clause_word(w0, allow_prefix=True)
+        or _is_colloquial_non_name(w0)
+    ):
+        return False
+    if (
+        w1_f in _KNOWN_AR_FIRST_NAMES
+        or w1_f in _AL_SURNAMES
+        or (allow_job_surname and w1_f in _OCCUPATIONAL_SURNAME_WORDS)
+        or (w1_f.startswith("عبد") and len(w1_f) >= 4)
+    ):
+        return True
+    return False
 
 
 def _trim_person_name(
@@ -2925,6 +3580,10 @@ def _trim_person_name(
     allow_ambig_first_bypass: bool = False,
     strong_trigger: bool = False,
     require_known_if_single_ar: bool = False,
+    allow_job_surname: bool = False,
+    allow_unlisted_two_word: bool = False,
+    strict_ambig_single: bool = True,
+    context_before: str = "",
     min_words: int = 1,
 ) -> tuple[int, int, str] | None:
     """Stop name capture at non-name stopwords; enforce role/title/min-word guards."""
@@ -2961,6 +3620,7 @@ def _trim_person_name(
             next_f in _AMBIG_ROLE_NEXT_NON_NAMES
             or next_f.startswith("بال")
             or next_f in _NON_NAME_WORDS
+            or (not allow_job_surname and next_f in _JOB_TITLE_WORDS)
         ):
             return None
     is_two_cap_latin = (
@@ -2980,8 +3640,16 @@ def _trim_person_name(
         or (first_folded.startswith("عبد") and len(first_folded) >= 4)
         or is_two_cap_latin
     )
-    if (ana_intro or require_known_first_name) and not is_known_or_compound_first:
+    accepted_unlisted_two_word = False
+    if ana_intro and not is_known_or_compound_first:
         return None
+    if require_known_first_name and not is_known_or_compound_first:
+        if allow_unlisted_two_word and _is_plausible_unlisted_two_word(
+            words, allow_job_surname=allow_job_surname
+        ):
+            accepted_unlisted_two_word = True
+        else:
+            return None
     if not is_known_or_compound_first and _is_arabic_verb_or_clause_word(
         first_raw, allow_prefix=not strong_trigger
     ):
@@ -2994,7 +3662,7 @@ def _trim_person_name(
         ana_intro
         or relation_trigger
         or prep_trigger
-        or (require_known_first_name and not worker_trigger)
+        or (require_known_first_name and strict_ambig_single and not worker_trigger)
     )
     if is_weak_ambig_check and first_folded in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES:
         if len(words) < 2:
@@ -3011,11 +3679,14 @@ def _trim_person_name(
             )
             or _is_arabic_verb_or_clause_word(w2_raw, allow_prefix=False)
             or w2_f in _NON_NAME_WORDS
+            or (not allow_job_surname and w2_f in _JOB_TITLE_WORDS)
             or w2_f in _AMBIG_ANA_DESC_WORDS
         ):
             return None
     effective_min = min_words
-    if is_weak_ambig_check and first_folded in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES:
+    if accepted_unlisted_two_word:
+        effective_min = max(effective_min, 2)
+    elif is_weak_ambig_check and first_folded in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES:
         effective_min = 2
     elif relation_trigger or prep_trigger or worker_trigger:
         if is_known_or_compound_first:
@@ -3032,6 +3703,7 @@ def _trim_person_name(
             or _fold_word(words[1].group(0)) in _AL_SURNAMES
         )
         and _fold_word(words[1].group(0)) not in _NON_NAME_WORDS
+        and (allow_job_surname or _fold_word(words[1].group(0)) not in _JOB_TITLE_WORDS)
         and not _is_arabic_verb_or_clause_word(words[1].group(0), allow_prefix=False)
     )
     kept: list[re.Match[str]] = []
@@ -3044,6 +3716,10 @@ def _trim_person_name(
             and _fold_word(kept[-1].group(0)) in _ALLAH_PREFIXES
         )
         if idx > 0 and _is_arabic_verb_or_clause_word(raw_word, allow_prefix=False):
+            break
+        if idx > 0 and raw_word.startswith("لل") and folded not in _AL_SURNAMES:
+            break
+        if idx >= 2 and folded in _OFFICIAL_TITLE_WORDS and folded != "السيد":
             break
         if (
             kept
@@ -3064,12 +3740,40 @@ def _trim_person_name(
             next_w = words[idx + 1].group(0) if idx + 1 < len(words) else None
             if next_w is not None:
                 next_f = _fold_word(next_w)
-                if next_w.startswith("ال") or next_f in _PREP_AFTER_ALA:
+                is_known_next = (
+                    next_f in _KNOWN_AR_FIRST_NAMES
+                    or next_f in _AL_SURNAMES
+                    or (next_f.startswith("عبد") and len(next_f) >= 4)
+                ) and (
+                    next_f not in _PREP_AFTER_ALA
+                    and _AR_MARKS_RE.sub("", next_w) != "على"
+                )
+                is_boundary_next = idx > 0 and (
+                    next_f in _ALA_NAME_END_VERBS
+                    or next_f in _OCCUPATIONAL_SURNAME_WORDS
+                    or (
+                        not _ALA_PREP_GOV_BEFORE_RE.search(context_before)
+                        and (
+                            next_f in _ALA_DUAL_END_VERBS
+                            or _is_arabic_verb_or_clause_word(
+                                next_w, allow_prefix=False
+                            )
+                        )
+                    )
+                )
+                if not is_known_next and not is_boundary_next:
                     break
         elif (
             (check_first or idx > 0)
             and not is_compound_allah
-            and folded in _NON_NAME_WORDS
+            and (
+                folded in _NON_NAME_WORDS
+                or folded in _JOB_TITLE_WORDS
+                or (
+                    folded in _OCCUPATIONAL_SURNAME_WORDS
+                    and (idx == 0 or not allow_job_surname)
+                )
+            )
             and not (
                 idx == 0
                 and allow_ambig_first_bypass
@@ -3114,8 +3818,9 @@ class RuleBasedDetector:
                 )
             )
 
-        iso_dates = [(im.start(), im.end()) for im in _ISO_DATE_RE.finditer(norm)]
-        for m in _PHONE_RE.finditer(norm):
+        ph_canon, ph_map = _canonicalize_with_map(text, zwc_as_space=False)
+        iso_dates = [(im.start(), im.end()) for im in _ISO_DATE_RE.finditer(ph_canon)]
+        for m in _PHONE_RE.finditer(ph_canon):
             raw_phone = m.group(0)
             stripped_ph = raw_phone.lstrip()
             digits = re.sub(r"\D", "", raw_phone)
@@ -3128,7 +3833,7 @@ class RuleBasedDetector:
                 continue
             if _DATE_FULL_RE.match(raw_phone) or (
                 _DATE_TAIL_RE.match(raw_phone)
-                and _DAY_PREFIX_RE.search(norm[max(0, m.start() - 4) : m.start()])
+                and _DAY_PREFIX_RE.search(ph_canon[max(0, m.start() - 4) : m.start()])
             ):
                 continue
             if 9 <= len(digits) <= 15:
@@ -3142,23 +3847,48 @@ class RuleBasedDetector:
                         stripped_ph,
                     )
                 )
+                raw_ps, raw_pe = _map_span(text, ph_map, m.start(), m.end())
+                raw_stripped = norm[raw_ps:raw_pe].lstrip()
+                before_raw = norm[max(0, raw_ps - 32) : raw_ps]
+                before_drop = _canon_probe(before_raw)
+                before_sp = _canon_probe(before_raw, zwc_as_space=True)
+                has_non_phone_ref = bool(
+                    _PHONE_NON_PHONE_REF_BEFORE_RE.search(before_drop)
+                    or _PHONE_NON_PHONE_REF_BEFORE_RE.search(before_sp)
+                )
+                has_phone_cue = bool(
+                    _PHONE_CUE_BEFORE_RE.search(before_drop)
+                    or _PHONE_CUE_BEFORE_RE.search(before_sp)
+                )
                 if not is_explicit_mobile and (
-                    _PHONE_NON_PHONE_REF_BEFORE_RE.search(
-                        norm[max(0, m.start() - 32) : m.start()]
-                    )
+                    has_non_phone_ref
                     or (
                         len(digits) == 10
                         and not stripped_ph.startswith(("+", "0", "("))
                         and (
                             _PHONE_CURRENCY_AFTER_RE.search(
-                                norm[m.end() : m.end() + 16]
+                                ph_canon[m.end() : m.end() + 16]
                             )
-                            or bool(
+                            or any(
                                 re.fullmatch(
-                                    r"1[0125][ \t\u00a0\-\u2010-\u2014]+"
-                                    r"(?:19|20)\d{2}[ \t\u00a0\-\u2010-\u2014]+"
-                                    r"(?:19|20)\d{2}",
-                                    stripped_ph,
+                                    rf"1[0125]{_PH_SEP_RUN}(?:19|20)\d{{2}}"
+                                    rf"{_PH_SEP_RUN}(?:19|20)\d{{2}}",
+                                    cand,
+                                )
+                                for cand in (stripped_ph, raw_stripped)
+                            )
+                            or (
+                                not has_phone_cue
+                                and any(
+                                    re.fullmatch(
+                                        rf"\d{{2}}(?:{_PH_SEP_RUN}\d{{2}}){{4}}"
+                                        rf"|\d{{4}}{_PH_SEP_RUN}\d{{4}}{_PH_SEP_RUN}\d{{2}}"
+                                        rf"|\d{{4}}{_PH_SEP_RUN}\d{{3}}{_PH_SEP_RUN}\d{{3}}"
+                                        rf"|\d{{2}}{_PH_SEP_RUN}\d{{2}}{_PH_SEP_RUN}"
+                                        rf"(?:19|20)\d{{2}}{_PH_SEP_RUN}\d{{2}}",
+                                        cand,
+                                    )
+                                    for cand in (stripped_ph, raw_stripped)
                                 )
                             )
                         )
@@ -3168,9 +3898,9 @@ class RuleBasedDetector:
                 spans.append(
                     Span(
                         entity_type=EntityType.PHONE,
-                        start=m.start(),
-                        end=m.end(),
-                        text=text[m.start() : m.end()],
+                        start=raw_ps,
+                        end=raw_pe,
+                        text=text[raw_ps:raw_pe],
                     )
                 )
 
@@ -3221,6 +3951,12 @@ class RuleBasedDetector:
                 and _PLATE_INV_ANY_RE.search(m.group(0)) is None
             ):
                 continue
+            if (
+                letters_folded == "فضي"
+                and re.match(r"^(?:19|20)\d{2}$", m.group("digits"))
+                and _SPACED_COLOR_BEFORE_RE.search(before)
+            ):
+                continue
             pl_starts.append(m.start())
             pl_ends.append(m.end())
             spans.append(
@@ -3238,10 +3974,24 @@ class RuleBasedDetector:
             if _LEGAL_REF_BEFORE_PLATE_RE.search(before):
                 continue
             has_cue = _VEHICLE_CUE_PREFIX_RE.search(before) is not None
-            letter_tokens = re.findall(rf"[{_AR_LETTER}]", m.group("letters"))
+            raw_letters = m.group("letters")
+            has_letter_sep = bool(re.search(r"[\s\-/\.]", raw_letters))
+            letter_tokens = re.findall(rf"[{_AR_LETTER}]", raw_letters)
             letters_folded = _fold_word("".join(letter_tokens))
+            if _is_engine_displacement_match(
+                norm,
+                m.start(),
+                m.start(),
+                m.end(),
+                m.group("digits"),
+                letters_folded,
+                True,
+            ):
+                continue
             if not has_cue and _PLATE_INV_ANY_RE.search(m.group(0)) is None:
                 if letters_folded in _PLATE_ABBREV_BLOCK:
+                    continue
+                if not has_letter_sep and letters_folded in _NON_PLATE_WORDS_SET:
                     continue
                 if len(letter_tokens) >= 2 and _fold_word(letter_tokens[1]) == "و":
                     if (
@@ -3271,6 +4021,31 @@ class RuleBasedDetector:
         for m in _CAR_PLATE_CUE_RE.finditer(norm):
             p_grp = "plate" if m.group("plate") is not None else "plate_rev"
             p_start, p_end = m.start(p_grp), m.end(p_grp)
+            p_raw = m.group(p_grp)
+            p_letters = _fold_word("".join(re.findall(rf"[{_AR_LETTER}]", p_raw)))
+            p_letters_only = re.sub(r"\d+", "", p_raw).strip()
+            p_digits = re.sub(r"\D+", "", p_raw)
+            if (
+                not re.search(r"[\s\-/\.]", p_letters_only)
+                and p_letters in _NON_PLATE_WORDS_SET
+            ):
+                continue
+            if (
+                p_letters == "فضي"
+                and re.match(r"^(?:19|20)\d{2}$", p_digits)
+                and not _EXPLICIT_PLATE_NUM_CUE_RE.search(norm[m.start() : p_start])
+            ):
+                continue
+            if _is_engine_displacement_match(
+                norm,
+                m.start(),
+                p_start,
+                p_end,
+                p_digits,
+                p_letters,
+                p_grp == "plate_rev",
+            ):
+                continue
             if not _overlaps_plate(p_start, p_end):
                 pos = bisect.bisect_left(pl_starts, p_start)
                 pl_starts.insert(pos, p_start)
@@ -3310,15 +4085,20 @@ class RuleBasedDetector:
                 body_raw = body_raw[: stop.start()]
             body = body_raw.rstrip()
             has_num = m.group("num") is not None
+            base_end = body_start + len(body)
+            ext_end = (
+                base_end
+                if stop is not None or _CONT_SEP_RE.match(addr_norm, base_end) is None
+                else _extend_address(addr_norm, base_end)
+            )
+            cont_peek = addr_norm[base_end:ext_end] if stop is None else ""
             if (len(body) >= 2 or body.isdigit()) and not _is_generic_address_head(
-                m.group("kw"), body, has_leading_num=has_num
+                m.group("kw"),
+                body,
+                has_leading_num=has_num,
+                continuation=cont_peek,
             ):
-                base_end = body_start + len(body)
-                end = (
-                    base_end
-                    if stop is not None
-                    else _extend_address(addr_norm, base_end)
-                )
+                end = ext_end
                 clipped = (
                     structured[s_idx].start
                     if s_idx < s_count and m.start() < structured[s_idx].start < end
@@ -3488,6 +4268,9 @@ class RuleBasedDetector:
                 False,
                 True,
                 False,
+                True,
+                False,
+                False,
                 1,
             ),
             (
@@ -3505,6 +4288,9 @@ class RuleBasedDetector:
                 False,
                 False,
                 False,
+                True,
+                True,
+                False,
                 1,
             ),
             (
@@ -3519,6 +4305,9 @@ class RuleBasedDetector:
                 False,
                 False,
                 True,
+                False,
+                False,
+                False,
                 False,
                 False,
                 False,
@@ -3539,6 +4328,9 @@ class RuleBasedDetector:
                 True,
                 True,
                 False,
+                True,
+                False,
+                False,
                 1,
             ),
             (
@@ -3554,6 +4346,9 @@ class RuleBasedDetector:
                 False,
                 False,
                 True,
+                False,
+                False,
+                False,
                 False,
                 False,
                 1,
@@ -3573,6 +4368,9 @@ class RuleBasedDetector:
                 True,
                 False,
                 True,
+                True,
+                False,
+                False,
                 1,
             ),
             (
@@ -3583,6 +4381,9 @@ class RuleBasedDetector:
                 False,
                 True,
                 True,
+                False,
+                False,
+                False,
                 False,
                 False,
                 False,
@@ -3607,6 +4408,9 @@ class RuleBasedDetector:
                 False,
                 False,
                 False,
+                False,
+                False,
+                False,
                 1,
             ),
             (
@@ -3624,133 +4428,324 @@ class RuleBasedDetector:
                 False,
                 False,
                 False,
+                False,
+                False,
+                False,
                 1,
             ),
         )
-        for (
-            pattern,
-            after_role,
-            reject_al_prefix,
-            check_official_title,
-            skip_leading_titles,
-            check_first_stopword,
-            require_known_first_name,
-            ana_intro,
-            relation_trigger,
-            prep_trigger,
-            worker_trigger,
-            allow_ambig_first_bypass,
-            strong_trigger,
-            require_known_if_single_ar,
-            min_words,
-        ) in person_specs:
-            for m in pattern.finditer(text):
-                local_req_known = require_known_first_name
-                local_reject_al = reject_al_prefix
-                local_strong = strong_trigger
-                if pattern is _HONORIFIC_PERSON_RE:
-                    raw_hdr = m.group(0).strip()
-                    trigger = _fold_word(raw_hdr.rstrip(":/").strip().lstrip("وف"))
-                    if trigger == "السيد" and ":" not in raw_hdr and "/" not in raw_hdr:
-                        prev_w = re.search(
-                            rf"([{_AR_LETTER}]+)[ \t\u00a0]+$",
-                            text[max(0, m.start() - 24) : m.start()],
-                        )
+        person_views: list[tuple[str, list[int]]] = [
+            _canonicalize_with_map(text, zwc_as_space=False)
+        ]
+        if _PLATE_INV_ANY_RE.search(text) is not None:
+            person_views.append(_smart_zwc_split_with_map(text))
+            person_views.append(_canonicalize_with_map(text, zwc_as_space=True))
+
+        for p_canon, p_map in person_views:
+            for (
+                pattern,
+                after_role,
+                reject_al_prefix,
+                check_official_title,
+                skip_leading_titles,
+                check_first_stopword,
+                require_known_first_name,
+                ana_intro,
+                relation_trigger,
+                prep_trigger,
+                worker_trigger,
+                allow_ambig_first_bypass,
+                strong_trigger,
+                require_known_if_single_ar,
+                allow_job_surname,
+                allow_unlisted_two_word,
+                _unused_flag,
+                min_words,
+            ) in person_specs:
+                for m in pattern.finditer(p_canon):
+                    raw_m_start, _ = _map_span(text, p_map, m.start(), m.start() + 1)
+                    local_req_known = require_known_first_name
+                    local_reject_al = reject_al_prefix
+                    local_strong = strong_trigger
+                    local_skip_titles = skip_leading_titles
+                    local_allow_job_surname = allow_job_surname
+                    local_allow_unlisted_two_word = allow_unlisted_two_word
+                    local_strict_ambig_single = True
+                    raw_name = m.group("name")
+                    name_start = m.start("name")
+                    if pattern is _HONORIFIC_PERSON_RE:
+                        if _overlaps_person(raw_m_start, raw_m_start + 1):
+                            continue
+                        raw_hdr = m.group(0).strip()
+                        trigger = _fold_word(raw_hdr.rstrip(":/").strip().lstrip("وف"))
                         if (
-                            prev_w is not None
-                            and _fold_word(prev_w.group(1)) in _KNOWN_AR_FIRST_NAMES
+                            trigger == "السيد"
+                            and ":" not in raw_hdr
+                            and "/" not in raw_hdr
+                            and raw_hdr[0] not in ("و", "ف")
                         ):
-                            continue
-                    if trigger == "الحاجه":
-                        if _HAJJA_PRE_RE.search(
-                            text[max(0, m.start() - 12) : m.start()]
-                        ) or _HAJJA_POST_RE.match(m.group("name")):
-                            continue
-                    if trigger in ("الحاج", "الحاجه"):
-                        local_req_known = True
-                        local_strong = False
-                        first_tok = re.match(_WORD_TOKEN, m.group("name"))
-                        if first_tok is None or _is_colloquial_non_name(
-                            first_tok.group(0)
+                            prev_win_start = max(0, m.start() - 24)
+                            prev_w = re.search(
+                                rf"(?<![{_AR_LETTER}])"
+                                rf"([{_AR_LETTER}]{{2,}})[ ]+$",
+                                p_canon[prev_win_start : m.start()],
+                            )
+                            if prev_w is not None:
+                                prev_raw = prev_w.group(1)
+                                prev_start = prev_win_start + prev_w.start(1)
+                                prev_f = _fold_word(prev_raw)
+                                if (
+                                    prev_f not in _KNOWN_AR_FIRST_NAMES
+                                    and prev_raw[0] in ("و", "ف")
+                                    and prev_f not in _WAW_NAME_WORDS
+                                    and _fold_word(prev_raw[1:])
+                                    in _KNOWN_AR_FIRST_NAMES
+                                ):
+                                    prev_start += 1
+                                    prev_raw = prev_raw[1:]
+                                    prev_f = _fold_word(prev_raw)
+                                if (
+                                    prev_f in _KNOWN_AR_FIRST_NAMES
+                                    and prev_raw != "على"
+                                    and prev_f != "باسم"
+                                    and not (
+                                        prev_f in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES
+                                        and _SAYED_NON_NAME_BEFORE_RE.search(
+                                            _canon_probe(
+                                                p_canon[
+                                                    max(0, prev_start - 18) : prev_start
+                                                ]
+                                            )
+                                        )
+                                    )
+                                ):
+                                    r_ps, r_me = _map_span(
+                                        text, p_map, prev_start, m.end()
+                                    )
+                                    if _overlaps_person(r_ps, r_me):
+                                        continue
+                                    next_tok = re.match(_WORD_TOKEN, raw_name)
+                                    next_f = (
+                                        _fold_word(next_tok.group(0))
+                                        if next_tok is not None
+                                        else ""
+                                    )
+                                    next_is_title = next_f in _OFFICIAL_TITLE_WORDS
+                                    next_is_intro_title = next_f in {
+                                        "السيد",
+                                        "السيده",
+                                        "الاستاذ",
+                                        "الاستاذه",
+                                        "الدكتور",
+                                        "الدكتوره",
+                                        "المهندس",
+                                        "المهندسه",
+                                        "الحاج",
+                                        "الحاجه",
+                                    }
+                                    if not (
+                                        prev_f in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES
+                                        and next_is_title
+                                    ):
+                                        is_after_ana = bool(
+                                            re.search(
+                                                r"(?<!\w)[وف]?[أا]نا[ ]+$",
+                                                p_canon[
+                                                    max(0, prev_start - 16) : prev_start
+                                                ],
+                                            )
+                                        )
+                                        tail_is_name = (
+                                            _trim_person_name(
+                                                raw_name,
+                                                name_start,
+                                                check_first_stopword=True,
+                                                check_official_title=True,
+                                                allow_job_surname=False,
+                                                strong_trigger=True,
+                                                min_words=1,
+                                            )
+                                            is not None
+                                        )
+                                        if is_after_ana or tail_is_name:
+                                            raw_name = p_canon[
+                                                prev_start : m.end("name")
+                                            ]
+                                            name_start = prev_start
+                                            local_skip_titles = False
+                                            local_allow_job_surname = not is_after_ana
+                                            local_strong = not is_after_ana
+                                        elif (
+                                            prev_f != "علي" and not next_is_intro_title
+                                        ):
+                                            sayed_end = m.start() + len(
+                                                m.group(0).rstrip(" \t\r\n:/")
+                                            )
+                                            rs, re_ = _map_span(
+                                                text, p_map, prev_start, sayed_end
+                                            )
+                                            _emit_person(rs, re_)
+                                            continue
+                        if trigger == "الحاجه":
+                            if _HAJJA_PRE_RE.search(
+                                p_canon[max(0, m.start() - 12) : m.start()]
+                            ) or _HAJJA_POST_RE.match(m.group("name")):
+                                continue
+                        if trigger in ("الحاج", "الحاجه"):
+                            local_req_known = True
+                            local_strong = False
+                            first_tok = re.match(_WORD_TOKEN, raw_name)
+                            if first_tok is None or _is_colloquial_non_name(
+                                first_tok.group(0)
+                            ):
+                                continue
+                        if (
+                            trigger in ("الدكتور", "الدكتوره", "المهندس", "المهندسه")
+                            and ":" not in raw_hdr
+                            and "/" not in raw_hdr
                         ):
-                            continue
-                    if trigger in ("د.", "أ.", "م.", "ا."):
-                        local_req_known = True
-                        local_reject_al = True
-                        local_strong = False
-                elif _overlaps_person(m.start(), m.start() + 1):
-                    continue
-                trimmed = _trim_person_name(
-                    m.group("name"),
-                    m.start("name"),
-                    after_role=after_role,
-                    reject_al_prefix=local_reject_al,
-                    check_official_title=check_official_title,
-                    skip_leading_titles=skip_leading_titles,
-                    check_first_stopword=check_first_stopword,
-                    require_known_first_name=local_req_known,
-                    ana_intro=ana_intro,
-                    relation_trigger=relation_trigger,
-                    prep_trigger=prep_trigger,
-                    worker_trigger=worker_trigger,
-                    allow_ambig_first_bypass=allow_ambig_first_bypass,
-                    strong_trigger=local_strong,
-                    require_known_if_single_ar=require_known_if_single_ar,
-                    min_words=min_words,
-                )
-                if trimmed is None:
-                    continue
-                if pattern is _PREPOSITION_PERSON_RE and m.group(0).lstrip(
-                    "وف"
-                ).startswith("باسم"):
-                    val_words = trimmed[2].split()
-                    if val_words and all(_fold_word(w) == "باسم" for w in val_words):
+                            local_req_known = True
+                            local_reject_al = True
+                            local_strong = False
+                            local_allow_unlisted_two_word = True
+                            local_strict_ambig_single = False
+                        if trigger in ("د.", "أ.", "م.", "ا."):
+                            local_req_known = True
+                            local_reject_al = True
+                            local_strong = False
+                            local_allow_unlisted_two_word = True
+                    elif _overlaps_person(raw_m_start, raw_m_start + 1):
                         continue
-                start, end, _ = trimmed
-                if not _emit_person(start, end):
-                    continue
-                # Emit chained people after "و" when the token starts with a
-                # known unambiguous first name (e.g. "الأستاذ أحمد ومحمود حضروا").
-                cur_end = end
-                for _ in range(4):
-                    cm = _WAW_CHAIN_RE.match(text, cur_end)
-                    if cm is None:
-                        break
-                    rest = cm.group("name")
-                    rest_base = cm.start("name")
-                    w_tokens = list(re.finditer(_WORD_TOKEN, rest))
-                    if not w_tokens:
-                        break
-                    w0 = w_tokens[0].group(0)
-                    w0_f = _fold_word(w0)
-                    if (
-                        _fold_word("و" + w0) in _WAW_NAME_WORDS
-                        or w0_f not in _KNOWN_AR_FIRST_NAMES
-                        or (w0_f in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES and w0_f != "علي")
-                        or _AR_MARKS_RE.sub("", w0) == "على"
-                    ):
-                        break
-                    if w0_f == "علي" and len(w_tokens) >= 2:
-                        w1 = w_tokens[1].group(0)
-                        w1_f = _fold_word(w1)
+                    trimmed = _trim_person_name(
+                        raw_name,
+                        name_start,
+                        after_role=after_role,
+                        reject_al_prefix=local_reject_al,
+                        check_official_title=check_official_title,
+                        skip_leading_titles=local_skip_titles,
+                        check_first_stopword=check_first_stopword,
+                        require_known_first_name=local_req_known,
+                        ana_intro=ana_intro,
+                        relation_trigger=relation_trigger,
+                        prep_trigger=prep_trigger,
+                        worker_trigger=worker_trigger,
+                        allow_ambig_first_bypass=allow_ambig_first_bypass,
+                        strong_trigger=local_strong,
+                        require_known_if_single_ar=require_known_if_single_ar,
+                        allow_job_surname=local_allow_job_surname,
+                        allow_unlisted_two_word=local_allow_unlisted_two_word,
+                        strict_ambig_single=local_strict_ambig_single,
+                        context_before=_canon_probe(
+                            p_canon[max(0, m.start() - 28) : m.start()]
+                        ),
+                        min_words=min_words,
+                    )
+                    if trimmed is None:
+                        continue
+                    if pattern is _PREPOSITION_PERSON_RE and m.group(0).lstrip(
+                        "وف"
+                    ).startswith("باسم"):
+                        val_words = trimmed[2].split()
+                        if val_words and all(
+                            _fold_word(w) == "باسم" for w in val_words
+                        ):
+                            continue
+                    c_start, c_end, _ = trimmed
+                    r_start, r_end = _map_span(text, p_map, c_start, c_end)
+                    if not _emit_person(r_start, r_end):
+                        continue
+                    # Emit chained people after "و" when starting with a known
+                    # unambiguous first name or an adjective-ambiguous first name
+                    # followed by a known surname/occupational surname/verb/job.
+                    cur_end = c_end
+                    for _ in range(4):
+                        cm = _WAW_CHAIN_RE.match(p_canon, cur_end)
+                        if cm is None:
+                            break
+                        rest = cm.group("name")
+                        rest_base = cm.start("name")
+                        w_tokens = list(re.finditer(_WORD_TOKEN, rest))
+                        if not w_tokens:
+                            break
+                        w0 = w_tokens[0].group(0)
+                        w0_f = _fold_word(w0)
                         if (
-                            w1.startswith("ال")
-                            or w1_f in _PREP_AFTER_ALA
-                            or w1_f in {"مدار", "فكره"}
+                            _fold_word("و" + w0) in _WAW_NAME_WORDS
+                            or w0_f not in _KNOWN_AR_FIRST_NAMES
+                            or w0 == "على"
                         ):
                             break
-                    sub = _trim_person_name(
-                        rest,
-                        rest_base,
-                        check_first_stopword=True,
-                        min_words=1,
+                        if w0_f in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES and w0_f != "علي":
+                            if len(w_tokens) < 2:
+                                break
+                            w1 = w_tokens[1].group(0)
+                            w1_f = _fold_word(w1)
+                            is_known_surname = (
+                                w1_f in _KNOWN_AR_FIRST_NAMES
+                                or w1_f in _AL_SURNAMES
+                                or w1_f in _OCCUPATIONAL_SURNAME_WORDS
+                                or (w1_f.startswith("عبد") and len(w1_f) >= 4)
+                            )
+                            if (
+                                not is_known_surname
+                                and not _is_dual_or_plural_verb(w1)
+                                and w1_f not in _JOB_TITLE_WORDS
+                            ):
+                                break
+                        if w0_f == "علي" and len(w_tokens) >= 2:
+                            w1 = w_tokens[1].group(0)
+                            w1_f = _fold_word(w1)
+                            if (
+                                w1.startswith("ال")
+                                or w1_f in _PREP_AFTER_ALA
+                                or w1_f in {"مدار", "فكره"}
+                            ):
+                                break
+                        sub = _trim_person_name(
+                            rest,
+                            rest_base,
+                            check_first_stopword=True,
+                            allow_job_surname=local_allow_job_surname,
+                            min_words=1,
+                        )
+                        if sub is None:
+                            break
+                        sc_start, sc_end, _ = sub
+                        sr_start, sr_end = _map_span(text, p_map, sc_start, sc_end)
+                        if not _emit_person(sr_start, sr_end):
+                            break
+                        cur_end = sc_end
+
+            # Handle comma-terminated "<first> السيد، ..." (e.g. "أحمد السيد، محمود").
+            for sm in re.finditer(
+                rf"(?<![{_AR_LETTER}])([{_AR_LETTER}]{{2,}})[ ]+السيد[ ]*[،,]",
+                p_canon,
+            ):
+                p_raw = sm.group(1)
+                p_f = _fold_word(p_raw)
+                p_st = sm.start(1)
+                if (
+                    p_f not in _KNOWN_AR_FIRST_NAMES
+                    and p_raw[0] in ("و", "ف")
+                    and _fold_word(p_raw[1:]) in _KNOWN_AR_FIRST_NAMES
+                ):
+                    p_st += 1
+                    p_raw = p_raw[1:]
+                    p_f = _fold_word(p_raw)
+                if (
+                    p_f in _KNOWN_AR_FIRST_NAMES
+                    and p_raw != "على"
+                    and p_f not in ("باسم", "علي")
+                    and not (
+                        p_f in _ADJECTIVE_AMBIGUOUS_FIRST_NAMES
+                        and _SAYED_NON_NAME_BEFORE_RE.search(
+                            _canon_probe(p_canon[max(0, p_st - 18) : p_st])
+                        )
                     )
-                    if sub is None:
-                        break
-                    sub_start, sub_end, _ = sub
-                    if not _emit_person(sub_start, sub_end):
-                        break
-                    cur_end = sub_end
+                ):
+                    c_end_sayed = sm.start() + len(sm.group(0).rstrip(" \t،,"))
+                    rs, re_ = _map_span(text, p_map, p_st, c_end_sayed)
+                    _emit_person(rs, re_)
 
         spans.sort(key=lambda s: (s.start, s.end))
         return spans

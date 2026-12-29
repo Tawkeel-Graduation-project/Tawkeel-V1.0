@@ -1762,10 +1762,16 @@ def test_pr602_round35_review_and_security_regressions() -> None:
         ]
         assert got == exp_addr, (txt, got)
 
-    # 9. CPU budget guard for repeated facility continuations (no uncompiled loop).
+    # 9. O(N) linearity guard for repeated facility continuations.
+    detector.detect("14 شارع النصر، مكتب النور" * 10)
+    t0 = time.perf_counter()
+    detector.detect("14 شارع النصر، مكتب النور" * 800)
+    t1 = (time.perf_counter() - t0) * 1000
     t0 = time.perf_counter()
     detector.detect("14 شارع النصر، مكتب النور" * 1600)
-    assert (time.perf_counter() - t0) * 1000 < 150
+    t2 = (time.perf_counter() - t0) * 1000
+    assert t2 / max(t1, 1.0) < 3.5, (t1, t2)
+    assert t2 < 450, t2
 
 
 def test_scrum_481_pr_602_round4_regressions() -> None:
@@ -2023,6 +2029,437 @@ def test_scrum_481_pr_602_round4_regressions() -> None:
 
     from services.llm.redaction.detector_rules import _address_continuation_len
 
+    _address_continuation_len("الدور 1 " * 10)
+    t0 = time.perf_counter()
+    _address_continuation_len("الدور 1 " * 1500)
+    t1 = (time.perf_counter() - t0) * 1000
     t0 = time.perf_counter()
     _address_continuation_len("الدور 1 " * 3000)
-    assert (time.perf_counter() - t0) * 1000 < 200
+    t2 = (time.perf_counter() - t0) * 1000
+    assert t2 / max(t1, 1.0) < 3.5, (t1, t2)
+    assert t2 < 450, t2
+
+
+def test_scrum_481_pr_602_round5_regressions() -> None:
+    """PR #602 Round-5: Noura #1-#12 verbatim + sibling edge cases."""
+    from services.llm.redaction import (
+        InMemoryPlaceholderStore,
+        PlaceholderFilter,
+        redaction_scope,
+    )
+
+    detector = RuleBasedDetector()
+
+    def _run_turns(turns: list[str]) -> list[str]:
+        flt = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        outs: list[str] = []
+        with redaction_scope("conversation", uuid.uuid4()):
+            for text in turns:
+                call = flt.prepare([LLMMessage.user(text)])
+                outs.append(call.messages[0].content)
+        return outs
+
+    # #1: Bare 10-digit mobile with separators between any digits.
+    for ph_txt, exp in (
+        ("رقمي 100 123 4567", ["100 123 4567"]),
+        ("رقمي 100-123-4567", ["100-123-4567"]),
+        ("رقمي 10–2024–2025", []),
+        ("من 10 2024 2025", []),
+    ):
+        assert [
+            s.text for s in detector.detect(ph_txt) if s.entity_type is EntityType.PHONE
+        ] == exp, ph_txt
+
+    # #2: Unlisted first name + plausible 2nd name word after أ./المحامي.
+    for p_txt, exp in (
+        ("أ. شهيرة كامل حضرت", ["شهيرة كامل"]),
+        ("المحامي شهير فؤاد حضر", ["شهير فؤاد"]),
+        ("أ. زينهم كامل حضر", ["زينهم كامل"]),
+        ("المحامي برعي فؤاد حضر", ["برعي فؤاد"]),
+        ("د. شهادة الخبرة", []),
+        ("د. عقد العمل", []),
+        ("أ. عقد العمل", []),
+        ("المحامي بتاعي مش بيرد", []),
+    ):
+        assert [
+            s.text for s in detector.detect(p_txt) if s.entity_type is EntityType.PERSON
+        ] == exp, p_txt
+
+    # #3: Job words allowed as surnames after titles or اسمي (not weak أنا).
+    for p_txt, exp in (
+        ("السيد محمد نجار", ["محمد نجار"]),
+        ("اسمي محمد نجار", ["محمد نجار"]),
+        ("الدكتور محمد نجار", ["محمد نجار"]),
+    ):
+        assert [
+            s.text for s in detector.detect(p_txt) if s.entity_type is EntityType.PERSON
+        ] == exp, p_txt
+    (t1_job,) = _run_turns(["أنا رفعت السيد محاسب"])
+    assert "رفعت السيد" not in t1_job
+    assert "محاسب" in t1_job
+
+    # #4: First name + السيد + surname hides the whole name.
+    for p_txt, exp in (
+        ("كلمت أحمد السيد محمود", ["أحمد السيد محمود"]),
+        ("على السيد محمود", ["محمود"]),
+        ("باسم السيد محمود", ["محمود"]),
+    ):
+        assert [
+            s.text for s in detector.detect(p_txt) if s.entity_type is EntityType.PERSON
+        ] == exp, p_txt
+
+    # #5: على inside names kept only at end or before known name.
+    t1_ala, t2_ala = _run_turns(["وقع السيد أحمد على عقد", "أحمد رفض الدفع"])
+    assert "على عقد" in t1_ala
+    assert "أحمد" not in t1_ala
+    assert t2_ala == "[شخص_1] رفض الدفع"
+    for p_txt, exp in (
+        ("السيد أحمد على حسن", ["أحمد على حسن"]),
+        ("السيد أحمد على", ["أحمد على"]),
+        ("السيد أحمد على حضر", ["أحمد على"]),
+    ):
+        assert [
+            s.text for s in detector.detect(p_txt) if s.entity_type is EntityType.PERSON
+        ] == exp, p_txt
+
+    # #6: Adjective-ambiguous names in و-chains with surname or dual/plural verb.
+    for p_txt, exp in (
+        ("السيد أحمد وشريف محمود حضرا", ["أحمد", "شريف محمود"]),
+        ("السيد أحمد وشريف حضرا", ["أحمد", "شريف"]),
+        ("السيد أحمد وشريف حضروا", ["أحمد", "شريف"]),
+        ("السيد أحمد وكريم الأخلاق", ["أحمد"]),
+        ("السيد أحمد وعادل في حكمه", ["أحمد"]),
+    ):
+        assert [
+            s.text for s in detector.detect(p_txt) if s.entity_type is EntityType.PERSON
+        ] == exp, p_txt
+
+    # #7: Generic street/road heads are NOT generic with a number or known place.
+    for a_txt, exp in (
+        ("ساكن في شارع عام 1973، المعادي", ["شارع عام 1973، المعادي"]),
+        ("طريق العمل الجديد 5", ["طريق العمل الجديد 5"]),
+        ("ساكن في شارع عام، المعادي", ["شارع عام، المعادي"]),
+        ("شارع تجاري كبير لمدة سنتين", []),
+        ("برج المراقبة في الموقع بيشتغل ٢٤ ساعة", []),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(a_txt)
+            if s.entity_type is EntityType.ADDRESS
+        ] == exp, a_txt
+
+    # #8: Require known first name after الدكتور / المهندس.
+    for p_txt, exp in (
+        ("الدكتور نصحني بالراحة", []),
+        ("الدكتور كتبلي اجازة", []),
+        ("المهندس قالي المبنى سليم", []),
+        ("الدكتور طارق حسن", ["طارق حسن"]),
+        ("المهندس كريم عادل", ["كريم عادل"]),
+    ):
+        assert [
+            s.text for s in detector.detect(p_txt) if s.entity_type is EntityType.PERSON
+        ] == exp, p_txt
+
+    # #9: Exclude engine size and car colors/specs from plates.
+    for pl_txt in (
+        "سيارة 1600 سي سي",
+        "سيارة فضي 2018",
+        "سيارة بني 2019",
+        "سيارة 2018 بيج",
+        "عربية 1500 سي سي",
+    ):
+        assert [
+            s.text
+            for s in detector.detect(pl_txt)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == [], pl_txt
+
+    # #10: Repeated non-word plates redact on Turn 2 without a vehicle cue.
+    t1_pl, t2_pl = _run_turns(["عربيتي أبج 1234", "أبج 1234 اتسرقت امبارح"])
+    assert "[لوحة_سيارة_1]" in t1_pl
+    assert t2_pl == "[لوحة_سيارة_1] اتسرقت امبارح"
+    for t1_word, t2_word in (
+        ("لوحة عام 2024", "عام 2024 كان صعب"),
+        ("لوحة مصر 2025", "مصر 2025 فيها قانون"),
+        ("لوحة من 500", "أكثر من 500 جنيه"),
+    ):
+        _t1_w, t2_w = _run_turns([t1_word, t2_word])
+        assert t2_w == t2_word, (t1_word, t2_w)
+
+    # #11: Possessive vehicle words shared between detector and filter.
+    for pl_txt in (
+        "سيارته أبج 1234",
+        "لوحتها أبج 1234",
+        "سيارتي رقمها أبج 1234",
+    ):
+        assert [
+            s.text
+            for s in detector.detect(pl_txt)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == ["أبج 1234"], pl_txt
+
+    # #12: Single unlisted first names after اسمي (while blocking non-name exceptions).
+    for p_txt, exp in (
+        ("اسمي شهيرة", ["شهيرة"]),
+        ("اسمي نهاد", ["نهاد"]),
+        ("اسمي زينهم", ["زينهم"]),
+        ("اسمي اتكتب غلط في العقد", []),
+        ("اسمي موجود في العقد", []),
+        ("اسمي الثلاثي مش مكتوب", []),
+        ("اسمي ظاهر في الكشف", []),
+        ("اسمي فاضي", []),
+        ("اسمي نازل في القرعة", []),
+        ("اسمي ثنائي بس", []),
+        ("اسمي محذوف من السيستم", []),
+        ("اسمي \u200bشهيرة", ["شهيرة"]),
+        ("اسمي\xa0\u200bشهيرة", ["شهيرة"]),
+    ):
+        assert [
+            s.text for s in detector.detect(p_txt) if s.entity_type is EntityType.PERSON
+        ] == exp, p_txt
+
+    # Dual Goldfish Gate regression cases (obfuscation, السيد, على, plates, jobs, addr).
+    for ph_g, exp_ph in (
+        ("رقمي 10 12 34 56 78", ["10 12 34 56 78"]),
+        ("موبايلي 1012-3456-78", ["1012-3456-78"]),
+        ("رقمي 10\u200b1234\u200b5678", ["10\u200b1234\u200b5678"]),
+        ("رقمي 10\u20092024\u20092025", []),
+        ("10\u200920\u200930\u200940\u200950", []),
+        ("مبالغ 1000 500 200", []),
+        ("أيام 12 05 2025 14", []),
+    ):
+        assert [
+            s.text for s in detector.detect(ph_g) if s.entity_type is EntityType.PHONE
+        ] == exp_ph, ph_g
+
+    for p_g, exp_p in (
+        ("أ. \u200bشهيرة كامل حضرت", ["شهيرة كامل"]),
+        ("أ. \u202eشهيرة كامل حضرت", ["شهيرة كامل"]),
+        ("أ. شروط تعاقد", []),
+        ("أ. مادة قانونية", []),
+        ("أ. شهادة ميلاد", []),
+        ("المحامي حجز جلسة", []),
+        ("المحامي ضحك عليا", []),
+        ("السيد أحمد مدير المبيعات", ["أحمد"]),
+        ("السيد محمد محامي بالنقض", ["محمد"]),
+        ("السيد أحمد مهندس معماري", ["أحمد"]),
+        ("اسمي سارة محاسبة في شركة", ["سارة"]),
+        ("السيد أحمد والسيد محمود", ["أحمد", "محمود"]),
+        ("كلمت أحمد والسيد محمود", ["محمود"]),
+        ("كلمت أَحْمَد السيد محمود", ["أَحْمَد السيد محمود"]),
+        ("كلمت أحمـد السيد محمود", ["أحمـد السيد محمود"]),
+        ("كلمت وأحمد السيد محمود", ["أحمد السيد محمود"]),
+        ("أحمد السيد رفض الدفع", ["أحمد السيد"]),
+        ("محمد السيد حضر الجلسة", ["محمد السيد"]),
+        ("دفع عادل السيد مبلغ", ["عادل السيد"]),
+        ("الدكتور طارق قاللي", ["طارق"]),
+        ("السيد أحمد وشريف محاسب", ["أحمد", "شريف"]),
+        ("السيد أحمد وشريف يجتمعون", ["أحمد", "شريف"]),
+        ("السيد أحمد وعادل بحكمه", ["أحمد"]),
+        ("السيد أحمد ونجاح المشروع", ["أحمد"]),
+        ("حصل السيد أحمد على رفض طلب", ["أحمد"]),
+        ("وافق السيد أحمد على وقف", ["أحمد"]),
+    ):
+        assert [
+            s.text for s in detector.detect(p_g) if s.entity_type is EntityType.PERSON
+        ] == exp_p, p_g
+
+    for t_ala_1, t_ala_keep in (
+        ("وقع السيد أحمد على طلب", "على طلب"),
+        ("وقع السيد أحمد على دفع", "على دفع"),
+    ):
+        o1, o2 = _run_turns([t_ala_1, "أحمد رفض الدفع"])
+        assert t_ala_keep in o1, (t_ala_1, o1)
+        assert o2 == "[شخص_1] رفض الدفع", (t_ala_1, o2)
+
+    for pl_g, exp_pl in (
+        ("لوحة رقم سي 1234 سي", ["سي 1234"]),
+        ("عربيتي رقمها سي 1234 سي", ["سي 1234"]),
+        ("عندي س ي 1234 سي", ["س ي 1234"]),
+        ("سيارتي سس 1234", ["سس 1234"]),
+        ("سيارة 1600 س س", []),
+        ("سيارة 1600 س.س", []),
+        ("سيارة 1600 س-س", []),
+        ("سيارة 1600 سـي سـي", []),
+        ("عربيتي 1600 س س", []),
+        ("سيارة 2020 موف", []),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(pl_g)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == exp_pl, pl_g
+
+    for a_g in (
+        "شارع عام قانون رقم 14 لسنة 2025",
+        "برج سكني بمقدم 100000 جنيه",
+        "طريق جديد بطول 50 كم",
+        "برج جديد فيه 5 أدوار",
+        "شارع عام 123م",
+    ):
+        assert [
+            s.text for s in detector.detect(a_g) if s.entity_type is EntityType.ADDRESS
+        ] == [], a_g
+
+    _t1_x, t2_x = _run_turns(["عربيتي أ ك س 1234", "اكس 1234 اتسرقت"])
+    assert "[لوحة_سيارة_1]" in t2_x, t2_x
+    for t1_w, t2_w in (
+        ("لوحة آخر 2024", "آخر 2024 كان صعب"),
+        ("لوحة عدد 2024", "عدد 2024 كبير"),
+        ("لوحة مدة 2024", "مدة 2024 انتهت"),
+        ("لوحة طلب 2024", "طلب 2024 مرفوض"),
+        ("لوحة أمر 2024", "أمر 2024 صادر"),
+        ("لوحة نصر 2025", "نصر 2025 كسب"),
+    ):
+        _tw1, tw2 = _run_turns([t1_w, t2_w])
+        assert tw2 == t2_w, (t1_w, tw2)
+
+    # Canonicalization & closed-rule regression cases (Dual Goldfish Round-5).
+    for ph_c, exp_ph in (
+        ("رقمي\u200b 10 12 34 56 78", ["10 12 34 56 78"]),
+        ("رقمي\u200910 12 34 56 78", ["10 12 34 56 78"]),
+        ("رقمي\u202e10 12 34 56 78", ["10 12 34 56 78"]),
+        ("رقمى 10 12 34 56 78", ["10 12 34 56 78"]),
+        ("رَقْمِي 10 12 34 56 78", ["10 12 34 56 78"]),
+        ("رقـمي 10 12 34 56 78", ["10 12 34 56 78"]),
+        ("رقمي هو 10 12 34 56 78", ["10 12 34 56 78"]),
+        (
+            "رقمي 100\u200b\u200b\u200b\u200b1234567",
+            ["100\u200b\u200b\u200b\u200b1234567"],
+        ),
+        ("من 10\u200b2024\u200b2025", []),
+        ("سجل تجاري 100 123 4567", []),
+    ):
+        assert [
+            s.text for s in detector.detect(ph_c) if s.entity_type is EntityType.PHONE
+        ] == exp_ph, ph_c
+
+    for p_c, exp_p in (
+        ("أ.\u200bشهيرة كامل حضرت", ["شهيرة كامل"]),
+        ("أ.\u2009شهيرة كامل حضرت", ["شهيرة كامل"]),
+        ("أ. شه\u200bيرة كامل حضرت", ["شه\u200bيرة كامل"]),
+        ("المحامي\u200b شهير فؤاد حضر", ["شهير فؤاد"]),
+        ("اسمي\u200bشهيرة", ["شهيرة"]),
+        ("اسمي شه\u200bيرة", ["شه\u200bيرة"]),
+        ("اسمي أحم\u200bد كامل", ["أحم\u200bد كامل"]),
+        ("السَّيِّد أحمد محمود", ["أحمد محمود"]),
+        ("السـيد أحمد محمود", ["أحمد محمود"]),
+        ("الدُّكْتُور طارق حسن", ["طارق حسن"]),
+        ("المُهَنْدِس كريم عادل", ["كريم عادل"]),
+        ("كلمت أحمد السَّيِّد محمود", ["أحمد السَّيِّد محمود"]),
+        ("كلمت أحمد\u200b السيد محمود", ["أحمد\u200b السيد محمود"]),
+        ("أحمد السيد\u200b محمود", ["أحمد السيد\u200b محمود"]),
+        ("أحمد السيد، محمود", ["أحمد السيد"]),
+        ("أحمد السيد المدير", ["أحمد السيد"]),
+        ("كلمت أحمد السيد امبارح", ["أحمد السيد"]),
+        ("قرار صالح السيد محمود", ["محمود"]),
+        ("مبلغ كامل السيد محمود", ["محمود"]),
+        ("الدكتور شهيرة كامل", ["شهيرة كامل"]),
+        ("المهندس شهير فؤاد", ["شهير فؤاد"]),
+        ("الدكتور عادل", ["عادل"]),
+        ("أ. شهيرة نجار", ["شهيرة نجار"]),
+        ("ا. شهيرة كامل حضرت", ["شهيرة كامل"]),
+        ("السيد أحمد على رفض", ["أحمد على"]),
+        ("السيد أحمد على سافر", ["أحمد على"]),
+        ("السيد أحمد وأمل جديد", ["أحمد"]),
+        ("السيد أحمد ورضا تام", ["أحمد"]),
+        ("السيد أحمد وحسن النية", ["أحمد"]),
+        ("السيد أحمد وشريف تماماً", ["أحمد"]),
+        ("السيد أحمد وناصر للقضية", ["أحمد", "ناصر"]),
+        ("المحامي شاف محمد", []),
+        ("أ. شهادة حسن", []),
+        ("د. فحوصات علي", []),
+        ("اسمي متاح", []),
+        ("اسمي خطأ", []),
+        ("اسمي سليم", ["سليم"]),
+        ("اسمي واضح", []),
+        ("اسمي كذا", []),
+        ("اسمي معروف", []),
+    ):
+        assert [
+            s.text for s in detector.detect(p_c) if s.entity_type is EntityType.PERSON
+        ] == exp_p, p_c
+
+    for pl_c, exp_pl in (
+        ("سيارتي 1234 سس", ["1234 سس"]),
+        ("سيارتي 1234 س س", ["1234 س س"]),
+        ("عربيتي 1234 سـس", ["1234 سـس"]),
+        ("سيارتي 1234 س\u200bس", ["1234 س\u200bس"]),
+        ("سيارة 1600 سي.سي", []),
+        ("سيارة 1600 سي-سي", []),
+        ("سيارة 1600 س ي س ي", []),
+        ("سيارة 1600 سي\u200bسي", []),
+        ("سيارة 1600 سى سى", []),
+        ("لوحة 1600 سي سي", []),
+        ("سيارة ف ض ي 2018", []),
+        ("سيارة 2020 جري", []),
+        ("سيارة جير 2018", []),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(pl_c)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == exp_pl, pl_c
+    _t1_si, t2_si = _run_turns(["سيارتي سي 1234", "سي 1234 اتسرقت"])
+    assert "[لوحة_سيارة_1]" in t2_si, t2_si
+
+    for a_c in (
+        "شارع عام 123\u200bم",
+        "برج سكني بمقدم 100000 دولار",
+        "برج سكني بمساحة 150 م2",
+        "برج سكني مكون من 10 طابق",
+        "برج سكني 12 شقق",
+        "برج سكني جديد 500 وحدة",
+        "شارع عام 123 م\u200b2",
+        "برج سكني 150 م\u200b٢",
+        "برج سكني جديد 500 وحدة\u200bسكنية",
+    ):
+        assert [
+            s.text for s in detector.detect(a_c) if s.entity_type is EntityType.ADDRESS
+        ] == [], a_c
+
+    # Final Goldfish micro-pass: mixed ZWC, multi-word cues, non-eng سس, سي T2, على.
+    for ph_f, exp_f in (
+        ("رقمي\u200bهو 10 12 34 56 78", ["10 12 34 56 78"]),
+        ("اتصل\u200bعلي 10 12 34 56 78", ["10 12 34 56 78"]),
+        ("رقمي 1\u200b00 123 4567", ["1\u200b00 123 4567"]),
+        ("رقمي 0\u200b1\u200b0 1234 5678", ["0\u200b1\u200b0 1234 5678"]),
+        ("رقمي 100\u200b\u2009123 4567", ["100\u200b\u2009123 4567"]),
+        ("سجل\u200bتجاري 100 123 4567", []),
+    ):
+        assert [
+            s.text for s in detector.detect(ph_f) if s.entity_type is EntityType.PHONE
+        ] == exp_f, ph_f
+
+    for p_f, exp_p in (
+        ("اسمي م\u200bحمود\u200bعلى", ["م\u200bحمود\u200bعلى"]),
+        ("اسمي م\u200bحمود\u200bحسن", ["م\u200bحمود\u200bحسن"]),
+        ("السيد أحمد على رفض الطلب", ["أحمد على"]),
+        ("السيد أحمد على دفع المبلغ", ["أحمد على"]),
+        ("السيد أحمد على قال", ["أحمد على"]),
+        ("السيد أحمد على مات", ["أحمد على"]),
+        ("اسمي إيه", []),
+        ("اسمي ايه", []),
+    ):
+        assert [
+            s.text for s in detector.detect(p_f) if s.entity_type is EntityType.PERSON
+        ] == exp_p, p_f
+
+    for pl_f, exp_pl in (
+        ("سيارة 1234 سس", ["1234 سس"]),
+        ("سيارة 1234 س س", ["1234 س س"]),
+        ("عربيتي\u200bأبج 1234", ["أبج 1234"]),
+        ("سيارتي\u2009أبج 1234", ["أبج 1234"]),
+        ("سيارته\u200b1234 أبج", ["1234 أبج"]),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(pl_f)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == exp_pl, pl_f
+
+    _t1_s, t2_s = _run_turns(["سيارتي سي 1234", "سي 1234 سي سي"])
+    assert "[لوحة_سيارة_1]" in t2_s, t2_s
+    for w_fp in ("سكن", "سفر", "نفع", "منع", "قطع", "ملك", "وصل", "سلف"):
+        _w1, w2 = _run_turns([f"لوحة {w_fp} 2024", f"{w_fp} 2024 مهم"])
+        assert w2 == f"{w_fp} 2024 مهم", (w_fp, w2)

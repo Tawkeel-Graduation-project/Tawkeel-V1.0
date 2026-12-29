@@ -54,7 +54,32 @@ Run on 2026-12-26 on a free Google Colab T4 GPU (Ollama, same model and settings
 - **Tokens:** qwen used 44,445 input tokens (31 calls, with 3 repairs). The script's estimate (characters ÷ 2.5) is about 47,600 for one call per case. An earlier version counted only the prompt, the sources and the question, and gave about 30,000. OpenAI's tokenizer differs from qwen's, so its real count is only known after the run, which records it.
 - The GPU latency (3 s) is not what the app gets on a laptop CPU.
 
+## A bigger model: qwen2.5:14b (2026-12-29)
+
+There is no OpenAI key yet, so the stronger model checked is qwen2.5:14b, run exactly like the 7b one (free Colab T4 GPU, Ollama, the same 28 cases and the same system prompt, sha256 `83a71b5cf7c96e68`). Results: `backend/data/eval/results/qwen2.5-14b-2026-12.{json,md}`.
+
+| Metric | qwen2.5-7b-2026-12 | qwen2.5-14b-2026-12 |
+|---|---|---|
+| First-try parseable JSON | 28/28 (100%) | 28/28 (100%) |
+| First-try valid (schema + sources) | 25/28 (89%) | 28/28 (100%) |
+| Final status accuracy | 22/28 (79%) | 25/28 (89%) |
+|   expected answered | 20/20 (100%) | 20/20 (100%) |
+|   expected needs_clarification | 0/3 (0%) | 0/3 (0%) |
+|   expected no_source | 2/5 (40%) | 5/5 (100%) |
+| Gold article cited (positives) | 20/20 (100%) | 20/20 (100%) |
+| Citation precision (gold / all cited) | 20/29 (69%) | 20/24 (83%) |
+| Unsupported claims | 0 | 1 |
+| Repairs (>1 attempt) | 3 | 0 |
+| Latency p50 / p95 (T4 GPU) | 3.0 s / 7.3 s | 7.4 s / 22.6 s |
+| Tokens in / out | 44,445 / 3,209 | 40,323 / 3,146 |
+
+- **It refuses correctly.** 14b says "no source" in all 5 cases where the right article was removed (7b: 2 of 5; on neg-02 it answered from a nearby article). That was the 7b's most serious weakness, because a wrong answer with a real citation looks trustworthy.
+- **Cleaner output:** every first answer is valid, so no repairs are needed.
+- **Still never asks a question back (0/3, same as 7b).** clar-02 and clar-03 get an answer, and clar-01 gets "no source". Since the bigger model doesn't fix it, it is more likely the prompt or the test cases than the model size; worth a separate look.
+- **The one unsupported claim was caught.** On pos-03 the answer mentions Article 122 while citing only Article 71; the citation check marked it (`article_mismatch`), so the chat would not present it as supported.
+- **Cost of size:** about 2.5x slower on the same GPU, and it needs about 9 GB of GPU memory. On the laptop CPU, where 7b already takes minutes per answer, 14b is not practical; it needs a GPU server.
+
 ## Not done
 
-- The OpenAI run itself: it needs a key (the team's OpenAI account) and a model name.
+- The OpenAI run itself: it needs a key (the team's OpenAI account) and a model name. The 14b run above stands in for "a stronger model" until then.
 - The cost cap (`LLM_PRICES`, monthly budget) applies to the app, not to this script. The run prints its token use, so the cost can be checked afterwards.

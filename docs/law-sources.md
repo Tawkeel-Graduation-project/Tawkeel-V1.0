@@ -1,6 +1,6 @@
 # Law sources and usage terms (SCRUM-581)
 
-Where the three laws in [`backend/data/laws/`](../backend/data/laws/README.md) come from, and whether we may use them. Checked on 11 December 2026.
+Where the laws in [`backend/data/laws/`](../backend/data/laws/README.md) come from, and whether we may use them. Checked on 11 December 2026.
 
 > This is a student team's reading, not legal advice. A lawyer should confirm it before a public or paid launch.
 
@@ -21,17 +21,21 @@ We keep to three rules:
 | Labour Law 14/2025 | 18 (تابع), 3 May 2025 | **Not recorded.** A copy of the same issue is on [manshurat.org](https://manshurat.org/node/76603) | 30 Oct 2026 |
 | Personal Data Protection Law 151/2020 | 28 bis (هـ), 15 Jul 2020 | [mcit.gov.eg](https://mcit.gov.eg/Upcont/Documents/Reports%20and%20Documents_1232021000_Law_No_151_2020_Personal_Data_Protection.pdf), the communications ministry | 30 Oct 2026 |
 | Consumer Protection Law 181/2018 | 37 (تابع), 13 Sep 2018 | WIPO Lex, file `eg065ar.pdf` | 30 Sep 2026 |
+| Civil Code 131/1948 | الوقائع المصرية 108 مكرر (أ), 29 Jul 1948 | Text: [WIPO Lex EG026AR](https://www.wipo.int/wipolex/en/legislation/details/8362), compiled to Law 55/1970. Fixes checked on a scan of the 1948 issue from [manshurat.org](https://manshurat.org/node/69432) | Text before 2026; scan 29 Dec 2026 |
 
 - **Labour law:** our PDF has 112 pages and is 600 KB. Manshurat lists its download as 934.55 KB, so ours is probably a different file of the same issue.
 - **Which labour text the chat uses:** `backend/data/laws/labor-14-2025.jsonl`, read by OCR from our own PDF (SCRUM-582). `docs/legal/inputs/law-14-2025.txt` comes from the manshurat copy and is only a reference for legal reviews; it is not loaded into the chat.
+- **Civil Code:** the text is not from the Gazette. It is WIPO's compiled text, and its errors were fixed from the 1948 Gazette scan (SCRUM-510; the list of fixes is in Esraa's data-layer repository, `civil_code/source_fixes.csv`). Three changes after 1970 were added from a lawyer's website (mohamyeg.com), which names the Gazette issue for each; those issues were not read. The website's text was only compared with ours, not copied.
 - The `access_date` field in the consumer records says 30 Oct 2026. The file was saved a month earlier, as in the table.
 
-The three PDFs are not in this repository. Esraa keeps them in her private data-layer repository (`gazette_pdfs/`); ask her for a copy. File fingerprints (SHA-256), to check a copy is the same file:
+The PDFs are not in this repository. Esraa keeps them in her private data-layer repository (`gazette_pdfs/`); ask her for a copy. File fingerprints (SHA-256), to check a copy is the same file:
 
 ```text
 labour    4e6dd6d27d1680dc36aa8767539aa24277306831f73eca3e0b0b08a4e96a62c0
 personal  9b809f6d15e3ff0ccc83d152093d82f3e59620f9dd371d6d8a81b0824f5047fe
 consumer  6f30d4da41cf69ff31c7bf59906af50d47356165d3ed917daf626f2b4e72e794
+civil     4dacf6a1f9fe56c46ef21d0cf1bfd1e86388d8fb56f9f346fff6aa3c1ba5310c  (WIPO EG026AR)
+civil-1948-scan  e8d8071153678ac0b2078798cfdaf68780321b8efee645eef5d3dcdc88fcb618
 ```
 
 ## What the law says
@@ -57,4 +61,4 @@ WIPO Lex lists later changes to Law 82/2002 (up to Law 178/2020), and Article 14
 
 - We didn't find or check any terms from the Official Gazette's own publisher.
 - Where our labour PDF was downloaded is unknown.
-- Later amendments to the three laws are not tracked.
+- Later amendments to the Gazette laws are not tracked. For the Civil Code, only three are added, and the list may be incomplete.

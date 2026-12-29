@@ -221,6 +221,8 @@ export interface SentRequest {
   respondedAt: string | null;
   /** Optional reason the lawyer gave when declining. */
   declineReason: string | null;
+  /** Declined by the platform, not the lawyer: they are no longer available (SCRUM-550). */
+  declinedBySystem: boolean;
 }
 
 /** One row of the client's "My requests" page (SCRUM-349). */
@@ -235,6 +237,7 @@ export interface ClientRequest {
   createdAt: string;
   respondedAt: string | null;
   declineReason: string | null;
+  declinedBySystem: boolean;
 }
 
 /**
@@ -385,10 +388,13 @@ export function sendIntakeToLawyer(
   return API_URL ? real.send(id, lawyerId, shareSummaryVersion, token) : mock.send(id, lawyerId);
 }
 
-/** Lawyers who already declined this intake: they are not offered again. */
+/**
+ * Lawyers who already declined this intake: they are not offered again. A
+ * platform decline doesn't count: that lawyer may be chosen once verified again.
+ */
 export function declinedLawyerIds(intake: Intake): string[] {
   return [...intake.previousRequests, ...(intake.request ? [intake.request] : [])]
-    .filter((r) => r.status === "declined")
+    .filter((r) => r.status === "declined" && !r.declinedBySystem)
     .map((r) => r.lawyerId);
 }
 
@@ -480,6 +486,7 @@ interface SentRequestResponse {
   /** Added by SCRUM-347; treated as null while the backend doesn't send them. */
   responded_at?: string | null;
   decline_reason?: string | null;
+  declined_by_system?: boolean;
 }
 
 /** GET /client/requests row (exists today; the optional fields come with SCRUM-347/349). */
@@ -546,6 +553,7 @@ function fromRequest(data: SentRequestResponse): SentRequest {
     createdAt: data.created_at,
     respondedAt: data.responded_at ?? null,
     declineReason: data.decline_reason ?? null,
+    declinedBySystem: data.declined_by_system ?? false,
   };
 }
 
@@ -982,6 +990,7 @@ const mock = {
       createdAt: new Date().toISOString(),
       respondedAt: null,
       declineReason: null,
+      declinedBySystem: false,
     };
     all[index] = intake;
     writeAll(all);
@@ -1145,6 +1154,7 @@ function withRequestDefaults(request: SentRequest): SentRequest {
     status: toRequestStatus(request.status),
     respondedAt: request.respondedAt ?? null,
     declineReason: request.declineReason ?? null,
+    declinedBySystem: request.declinedBySystem ?? false,
   };
 }
 

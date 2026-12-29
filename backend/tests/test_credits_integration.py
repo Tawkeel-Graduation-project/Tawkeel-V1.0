@@ -10,7 +10,7 @@ import asyncio
 import os
 import threading
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,11 +19,14 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi.testclient import TestClient
 from services.credits.service import (
+    STALE_AFTER,
     CreditsExhaustedError,
     Policy,
     Subject,
+    balance_of,
     consume_credit,
     grant_credits,
+    keep_charge,
     refund_credit,
 )
 from services.legal.consent import record_consent
@@ -59,6 +62,7 @@ JAN = datetime(2027, 1, 2, 10, tzinfo=UTC)
 MIGRATION = next(
     (Path(__file__).parents[1] / "alembic" / "versions").glob("c9e4a7b2d615_*.py")
 )
+OPEN_CHARGES = next(MIGRATION.parent.glob("e5a1c8d4b736_*.py"))
 
 
 @pytest.fixture(scope="module")
@@ -329,6 +333,110 @@ def test_refunds_are_idempotent(db) -> None:
         "question",
         "refund",
     ]
+
+
+def _open(db, user) -> dict:
+    db.expire_all()
+    return db.scalar(
+        select(CreditAccount.open_charges).where(CreditAccount.user_id == user.id)
+    )
+
+
+def test_a_charge_nobody_settled_is_given_back_later(db) -> None:
+    """Noura's review of #557: the server stopped in the middle of the answer."""
+    user = _client(db)
+    subject = Subject.user(user.id)
+    assert _consume(db, subject, key="k").balance == 29
+    assert list(_open(db, user)) == ["question:k"]
+
+    soon = DEC + STALE_AFTER - timedelta(seconds=1)  # maybe still being answered
+    assert _consume(db, subject, key="k", now=soon).replayed
+    assert balance_of(db, subject, now=soon, policy=POLICY) == 29
+
+    late = DEC + STALE_AFTER
+    assert balance_of(db, subject, now=late, policy=POLICY) == 30
+    again = _consume(db, subject, key="k", now=late)
+    assert (again.balance, again.replayed) == (29, False)
+    assert [r.idempotency_key for r in _rows(db, user)[1:]] == [
+        "question:k",
+        "refund:k",
+        "question:k#2",
+    ]
+    # Settled now: never given back.
+    assert keep_charge(db, subject, "k", attempt=again.key) is None
+    db.commit()
+    assert _open(db, user) == {}
+    assert balance_of(db, subject, now=late + STALE_AFTER, policy=POLICY) == 29
+
+
+def test_the_last_credit_comes_back_and_a_new_month_adds_nothing_on_top(db) -> None:
+    user = _client(db)
+    subject, one = Subject.user(user.id), Policy(monthly=1, guest=1)
+    _consume(db, subject, key="lost", policy=one)
+    assert not _consume(db, subject, now=DEC + STALE_AFTER, policy=one).replayed
+    # Still open when January starts: the allowance, not one more.
+    assert _consume(db, subject, now=JAN, policy=one).balance == 0
+
+
+def test_a_slow_answer_is_never_free_and_never_charged_twice(db) -> None:
+    """It outlives STALE_AFTER: its credit comes back while it is written."""
+    user = _client(db)
+    subject = Subject.user(user.id)
+    slow = _consume(db, subject, key="slow")
+    late = DEC + STALE_AFTER
+    assert _consume(db, subject, key="other", now=late).balance == 29
+    # The answer arrives after all: charged again, once.
+    assert keep_charge(db, subject, "slow", attempt=slow.key, now=late) == 28
+    assert keep_charge(db, subject, "slow", attempt=slow.key, now=late) is None
+    db.commit()
+    assert balance_of(db, subject, now=late, policy=POLICY) == 28
+    assert _rows(db, user)[-1].idempotency_key == "question:slow#2"
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_slow_question_never_settles_its_resend(db, answered) -> None:
+    user = _client(db)
+    subject = Subject.user(user.id)
+    slow = _consume(db, subject, key="k")
+    late = DEC + STALE_AFTER
+    resent = _consume(db, subject, key="k", now=late)  # given back, charged again
+    assert (resent.balance, resent.key) == (29, "question:k#2")
+    if answered:
+        assert keep_charge(db, subject, "k", attempt=slow.key, now=late) is None
+    else:
+        assert refund_credit(db, subject, "k", attempt=slow.key, now=late) is None
+    db.commit()
+    assert list(_open(db, user)) == ["question:k#2"]
+    # The resend settles itself: here it failed too, and is given back once.
+    assert refund_credit(db, subject, "k", attempt=resent.key, now=late) == 30
+    assert refund_credit(db, subject, "k", attempt=resent.key, now=late) is None
+    db.commit()
+    assert _open(db, user) == {}
+
+
+def test_the_routes_settle_every_charge(api, db) -> None:
+    client, act_as = api
+    user = _client(db)
+    act_as(user)
+    for kind in (ReplyKind.ANSWERED, ReplyKind.ANSWER_FAILED):
+        with patch("app.client.router.ask", _fake_ask(kind)):
+            assert _chat(client).status_code == 200
+        assert _open(db, user) == {}
+
+
+def test_a_refund_that_failed_is_given_back_later(api, db) -> None:
+    client, act_as = api
+    user = _client(db)
+    act_as(user)
+    with (
+        patch("app.client.router.ask", _fake_ask(ReplyKind.ANSWER_FAILED)),
+        patch("app.credits.charging.refund_credit", side_effect=RuntimeError),
+    ):
+        assert _chat(client).json()["credits_remaining"] == 29
+    assert len(_open(db, user)) == 1
+    later = datetime.now(UTC) + STALE_AFTER
+    left = balance_of(db, Subject.user(user.id), now=later, policy=POLICY)
+    assert left == 30
 
 
 def test_a_retry_after_a_refund_is_charged_again(api, db) -> None:
@@ -718,10 +826,10 @@ def test_delete_my_data_anonymizes_and_keeps_the_rows(db) -> None:
     assert result.counts["credit_notes_cleared"] == 1
 
 
-def _run(db: Session, step: str) -> None:
+def _run(db: Session, step: str, migration: Path = MIGRATION) -> None:
     db.flush()
     namespace: dict = {}
-    exec(compile(MIGRATION.read_text(), str(MIGRATION), "exec"), namespace)
+    exec(compile(migration.read_text(), str(migration), "exec"), namespace)
     with Operations.context(MigrationContext.configure(db.connection())):
         namespace[step]()
 
@@ -732,5 +840,8 @@ def test_migration_down_and_up(db) -> None:
     assert not inspect(db.connection()).has_table("credit_accounts")
     _run(db, "upgrade")
     assert inspect(db.connection()).has_table("credit_ledger")
+    _run(db, "upgrade", OPEN_CHARGES)
+    _run(db, "downgrade", OPEN_CHARGES)
+    _run(db, "upgrade", OPEN_CHARGES)
     user = _client(db)
     assert _consume(db, Subject.user(user.id)).balance == 29

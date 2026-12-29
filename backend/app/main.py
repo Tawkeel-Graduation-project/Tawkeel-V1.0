@@ -27,7 +27,10 @@ from app.core.versioning import (
     api_path,
 )
 from app.core.warmup import start_warmup
+from app.db.session import dispose_probe_engine
 from app.guest.router import router as guest_router
+from app.health import keep_readiness_fresh
+from app.health import router as health_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
 from app.legal.router import consents_router, legal_router
@@ -49,7 +52,11 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)
-    yield
+    try:
+        async with keep_readiness_fresh():
+            yield
+    finally:
+        dispose_probe_engine()  # the check threads end by themselves
 
 
 app = FastAPI(title="Tawkeel Backend", lifespan=lifespan)
@@ -169,9 +176,11 @@ for router, prefix in (
     )
 
 # The same routes twice (SCRUM-568): under /v1, and at the original paths, which
-# are deprecated and left out of the API docs. /health stays unversioned.
+# are deprecated and left out of the API docs. /health and /health/ready stay
+# unversioned.
 app.include_router(api, prefix=V1_PREFIX)
 app.include_router(api, include_in_schema=False)
+app.include_router(health_router)
 
 
 @app.get("/health")

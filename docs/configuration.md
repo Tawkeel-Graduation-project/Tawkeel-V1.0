@@ -43,7 +43,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |
 | `LLM_TIMEOUT_SECONDS` | `120` | Per call to a local model |
 | `LLM_MAX_ATTEMPTS` / `LLM_RETRY_BACKOFF_SECONDS` | `3` / `0.5` | `openai` only: tries on 429, 5xx, network errors and timeouts (never on 400/401), waiting 0.5 s, 1 s, … or the server's `Retry-After` |
-| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` or `EMBEDDING_PROVIDER=openai` (the app refuses to start without it). Never logged or returned |
+| `OPENAI_API_KEY` | unset | **Secret.** Required when `LLM_PROVIDER=openai` or `EMBEDDING_PROVIDER=openai` (the app refuses to start without it). Never logged or returned. For a restricted key also allow **Models: Read**, so the readiness check can verify the model ([setup.md](setup.md#configure-and-run-locally)) |
 | `OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name; `LLM_PRICES` needs a price for it. Empty: the app refuses to start with `openai`. OpenAI retires models (`gpt-4o-mini` stops on 14 January 2027), so check its [deprecations page](https://developers.openai.com/api/docs/deprecations) before a release |
 | `OPENAI_REASONING_EFFORT` | `none` | Sent as `reasoning_effort`; `temperature` is then left out, because reasoning models can refuse it. Set it empty for a model without reasoning (temperature is sent again) |
 | `OPENAI_API_BASE` | `https://api.openai.com` | OpenAI URL |
@@ -74,6 +74,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `GUEST_CLAIM_USER_MAX_FAILURES` | `20` | Failed `POST /guest/claim` requests per signed-in user in `GUEST_RATE_LIMIT_WINDOW_SECONDS` (900) (1 to 1000; in memory, per process). Successful ones don't count |
 | `GUEST_CLEANUP_GRACE_MINUTES` | `5` | The cleanup job deletes a guest session only this many minutes (5 to 120; less is rejected at startup) after it expires or reaches the idle limit, by the database's clock, so a session in use is never deleted mid-request |
 | `GUEST_CLEANUP_BATCH_SIZE` | `100` | Due guest sessions the cleanup job looks up at a time (1 to 5000); each is deleted in its own transaction. Also the redaction mappings without a conversation deleted per transaction |
+| `READINESS_INTERVAL_SECONDS` | `60` | Seconds between two background readiness checks (60 to 3600). `/health/ready` says `not_ready` when the last result is older than three intervals, so a longer interval also notices an outage later. Raise it to save calls, for example on Render's free tier ([setup.md](setup.md#configure-and-run-locally)) |
 | `CORS_ORIGINS` | localhost:3000 | Frontend origins allowed to call the API (JSON list) |
 | `API_UNVERSIONED_SUNSET` | `2027-02-15` | Planned removal date (`YYYY-MM-DD`) of the API paths without `/v1`, announced in their `Sunset` header; not before 2026-12-25. Nothing is switched off automatically. See [api-versioning.md](api-versioning.md) |
 | `POSTGRES_DB` | Required by Compose | Database created by the PostgreSQL service |

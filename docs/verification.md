@@ -143,7 +143,7 @@ There is no scheduler in the app and none is needed: run the command from the ho
 cron (`crontab -e`, as the user that runs the backend):
 
 ```cron
-17 * * * * cd /srv/tawkeel/backend && set -a && . ../.env && set +a && /usr/local/bin/uv run python -m scripts.purge_verification_documents >> /var/log/tawkeel/verification-purge.log 2>&1
+17 * * * * cd /srv/tawkeel/backend && set -a && . ../.env && set +a && unset MIGRATION_DATABASE_URL && /usr/local/bin/uv run python -m scripts.purge_verification_documents >> /var/log/tawkeel/verification-purge.log 2>&1
 ```
 
 systemd (`tawkeel-verification-purge.service` + `.timer`):
@@ -153,6 +153,8 @@ systemd (`tawkeel-verification-purge.service` + `.timer`):
 Type=oneshot
 WorkingDirectory=/srv/tawkeel/backend
 EnvironmentFile=/srv/tawkeel/.env
+# The table owner's URL is only for migrations.
+UnsetEnvironment=MIGRATION_DATABASE_URL
 ExecStart=/usr/local/bin/uv run python -m scripts.purge_verification_documents
 
 [Timer]
@@ -163,16 +165,16 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-Docker Compose: the image holds this script, but no `uv` (its virtualenv is on `PATH`), and the service is called `app`. From the repository root, try it once with `--dry-run`:
+Docker Compose: the image holds this script, but no `uv` (its virtualenv is on `PATH`), and the service is called `app`. The job doesn't migrate, so `-e MIGRATION_DATABASE_URL=` keeps the table owner's URL out of it. From the repository root, try it once with `--dry-run`:
 
 ```bash
-docker compose run --rm --no-deps app python -m scripts.purge_verification_documents --dry-run
+docker compose run --rm --no-deps -e MIGRATION_DATABASE_URL= app python -m scripts.purge_verification_documents --dry-run
 ```
 
 Then schedule it from the host's cron. It mounts the same `verification_docs` volume as the running backend:
 
 ```cron
-17 * * * * cd /srv/tawkeel && docker compose run --rm --no-deps -T app python -m scripts.purge_verification_documents >> /var/log/tawkeel/verification-purge.log 2>&1
+17 * * * * cd /srv/tawkeel && docker compose run --rm --no-deps -T -e MIGRATION_DATABASE_URL= app python -m scripts.purge_verification_documents >> /var/log/tawkeel/verification-purge.log 2>&1
 ```
 
 The images live in that volume, so `docker compose down --volumes` deletes them with the database.

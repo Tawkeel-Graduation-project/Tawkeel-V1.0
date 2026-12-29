@@ -39,6 +39,9 @@ from services.llm.models import (
 )
 from services.llm.provider import BaseLLMProvider
 
+# A longer list is cut, so it no longer parses and the health check says no.
+MAX_MODELS_BYTES = 1_000_000
+
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
@@ -132,10 +135,13 @@ class LocalLLMProvider(BaseLLMProvider):
     def model_name(self) -> str:
         return self._model_name
 
+    def _api_url(self, path: str) -> str:
+        """``path`` under ``/v1``; the configured base may already end with it."""
+        base = self.api_base
+        return f"{base}/{path}" if base.endswith("/v1") else f"{base}/v1/{path}"
+
     def _chat_url(self) -> str:
-        if self.api_base.endswith("/v1"):
-            return f"{self.api_base}/chat/completions"
-        return f"{self.api_base}/v1/chat/completions"
+        return self._api_url("chat/completions")
 
     def _auth_headers(self) -> dict[str, str]:
         headers = {"User-Agent": "Tawkeel-LLM-Local/1.0"}
@@ -483,20 +489,20 @@ class LocalLLMProvider(BaseLLMProvider):
             await worker_task
 
     async def health_check(self) -> bool:
+        """The server lists the configured model. A server that is up without it
+        can't answer, so there is no fallback to the bare URL."""
+
         def _check() -> bool:
             try:
-                url = f"{self.api_base}/v1/models"
-                req = urllib.request.Request(url, headers=self._auth_headers())
-                with urllib.request.urlopen(req, timeout=3.0) as resp:
-                    return resp.status in (200, 204)
+                req = urllib.request.Request(
+                    self._api_url("models"), headers=self._auth_headers()
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    answer = json.loads(resp.read(MAX_MODELS_BYTES))
+                listed = {model["id"] for model in answer["data"]}
             except Exception:
-                try:
-                    req = urllib.request.Request(
-                        self.api_base, headers={"User-Agent": "Tawkeel-LLM/1.0"}
-                    )
-                    with urllib.request.urlopen(req, timeout=3.0) as resp:
-                        return resp.status in (200, 204)
-                except Exception:
-                    return False
+                return False
+            # Ollama lists "qwen2.5" as "qwen2.5:latest".
+            return bool(listed & {self._model_name, f"{self._model_name}:latest"})
 
         return await asyncio.to_thread(_check)

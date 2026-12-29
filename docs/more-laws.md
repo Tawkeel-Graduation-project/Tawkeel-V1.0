@@ -77,8 +77,14 @@ Full output: `backend/data/eval/results/retrieval_consumer_personal.json` and `r
 ### Where the text comes from
 
 - **Not from OCR.** The base is [WIPO Lex EG026AR](https://www.wipo.int/wipolex/en/legislation/details/8362), a compiled text amended up to Law 55/1970.
-- **That copy has errors:** lost lines, one missing article (1022), duplicated lines and wrong words. Each one found was fixed from a scan of the original Gazette (الوقائع المصرية 108 مكرر (أ), 29-7-1948). That makes 35 fixes in 32 articles, each read on its page image. Examples: 381 «إذا يبدأ» → «لا يبدأ», 761 «فى يجوز» → «فلا يجوز» and 227's 7% interest cap, which was missing.
-- **Three later changes are added:**
+- **That copy has errors:** lost lines, one missing article (1022), duplicated lines and wrong words. Each one found was fixed from a scan of the original Gazette (الوقائع المصرية 108 مكرر (أ), 29-7-1948). That makes 62 fixes in 58 articles, each read on its page image. Some of them flipped the meaning:
+  - 381 «إذا يبدأ» → «لا يبدأ»
+  - 721 «يجب على المودع عنده أن يحل غيره» → «ليس للمودع عنده…»
+  - 761 «فى يجوز» → «فلا يجوز»
+  - six articles had lost a «لم»
+
+  Article 227's 7% interest cap was missing.
+- **Three changes the copy lacks are added:**
   - 377(2): 3 years → 5 years, by Law 106/2011
   - 502(هـ): struck down by the Constitutional Court, 2021
   - 874(3): repealed by Law 100/1964
@@ -124,15 +130,21 @@ What this shows:
 - **Why:** the Civil Code has 1,095 articles, more than twice the other three laws together. It also covers employment contracts, sale and liability in general terms.
 - **Fix before loading it for users:** the chat needs to keep to the law the question is about, either by filtering on the law or by routing the question first. That is not built here.
 - **Civil Code misses:**
-  - Three misses come from client wording that the articles don't use: cv02 (a 19-year-old signing a sale: art. 44 has "سن الرشد"), cv05 (a neighbour's dog: art. 176 says "حارس الحيوان") and cv15 (the landlord won't fix the roof).
-  - Three more are near misses, with the right article at rank 4 or 5 or found only on the own-law view: cv12, cv16 and cv19.
+  - Four questions miss even in the top 5:
+    - cv02: a 19-year-old signing a sale (art. 44 says "سن الرشد")
+    - cv05: a neighbour's dog (art. 176 says "حارس الحيوان")
+    - cv12: a hidden defect in a car (art. 447)
+    - cv15: the landlord won't fix the roof (art. 567)
+
+    Their wording is the client's, and the articles don't use it.
+  - Two more have the right article at rank 4 (cv16, cv19), so it is not among the chat's 3 sources.
   - cv05 was refused (best score 0.35).
 
 Full output: `backend/data/eval/results/retrieval_*_4laws.json`.
 
 ### Limits
 
-- **Text:** only the places where WIPO and a second web copy (mohamyeg.com) disagree were checked on the Gazette, and only those that change the meaning. About 630 smaller word differences are listed but unchecked. Where both copies agree, they can both be wrong. A spot-check of 57 articles is waiting for Esraa.
-- **Amendments:** only three are added, from a lawyer's website that names the Gazette issues. Those issues were not read, and the list may be incomplete.
+- **Text:** only the places where WIPO and a second web copy (mohamyeg.com) disagree were checked on the Gazette, and only those that change the meaning. The other short word differences (several hundred) are listed in that repository but unchecked. Where both copies agree, they can both be wrong. A spot-check of 83 articles (58 fixed + 25 random) is waiting for Esraa.
+- **Amendments:** only three are added. Their list and wording come from a lawyer's website that names the Gazette issues, and those issues were not read. The list may be incomplete: the WIPO copy says "amended to 1970" but missed a 1964 change.
 - **Other laws:** the rent laws and Labour Law 14/2025 override parts of the Civil Code, and its text does not say so. The chat could quote a Civil Code lease or employment rule that doesn't apply.
 - Not checked by a lawyer.

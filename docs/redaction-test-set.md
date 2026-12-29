@@ -69,25 +69,25 @@ cd backend
 uv run python scripts/eval_redaction.py
 ```
 
-Results for `RuleBasedDetector` (SCRUM-481 + SCRUM-483), on 27 Dec 2026:
+Results for `RuleBasedDetector` (SCRUM-481 + SCRUM-483 + #563 sentence-final emails):
 
 | Type | Marked | Caught | Fully hidden | Previous (12 Dec 2026) |
 |---|---|---|---|---|
 | `national_id` | 5 | 5 | 5 | 5 |
 | `phone` | 11 | 11 | 11 | 10 |
-| `email` | 6 | 5 | 5 | 5 |
+| `email` | 6 | 6 | 6 | 5 |
 | `person` | 24 | 24 | 24 | 7 |
 | `address` | 8 | 8 | 8 | **0** |
 | `case_number` | 5 | 0 | 0 | 0 |
 | `iban` | 4 | 0 | 0 | 0 |
 | `car_plate` | 4 | 4 | 4 | 0 |
 
-- **Leak rate:** **10 of the 40 texts** with identifiers still show at least one identifier to the model (down from 31 of 40): 1 sentence-final email (`RT-002`, pending PR #563), 5 case numbers, and 4 IBANs (pending PR #598). Combined results should be re-run once PRs #563 and #598 merge.
+- **Leak rate:** **9 of the 40 texts** with identifiers still show at least one identifier to the model (`0.225`, down from 31 of 40; overall `recall_fully_hidden`: `0.866`, 58/67): 5 case numbers and 4 IBANs (pending PR #598). Combined results should be re-run once PR #598 merges.
 - **Over-redaction:** **0 of the 20 texts** without identifiers (down from 3 of 20), 0 false-positive spans, 0 type mix-ups, and 0 hits across all 736 corpus/question rows (`labor_law.jsonl`, `laws/labor-14-2025.jsonl`, `laws/consumer-181-2018.jsonl`, `laws/personal-data-151-2020.jsonl`, `questions.jsonl`). Note: these scores reflect the 60 short synthetic texts rather than unrestricted real-world chats.
 
 What remains outside this PR:
 
-- **Email:** an email followed by a full stop is missed (RT-002) — fixed in pending PR #563.
+- **Email (6 of 6):** all marked emails (including sentence-final addresses ending with «.», such as `RT-002`) are caught and fully hidden (merged from PR #563).
 - **Case numbers and IBANs:** fixed in pending PR #598 (`SCRUM-529`).
 - **Bare `العامل`/`الموظف` + name** without a case-narrative cue (`أصيب`/`حضر`/`اسم`, etc.) is intentionally skipped so statutory Labour Law text is not over-redacted; unintroduced names outside the rule triggers still warrant evaluation against longer real chats (and optional NER in SCRUM-530).
 

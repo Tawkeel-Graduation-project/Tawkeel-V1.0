@@ -22,7 +22,7 @@ _LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": 
 _MARKS = re.compile("[ً-ٰٟـ]")
 CAR_PLATE_SEP_CLASS = (
     r"[\u064b-\u065f\u0670\u0640 \t\u00a0\u200b-\u200f\u061c\ufeff"
-    r"\u202a-\u202e\u2060\u2066-\u2069\-\r\n/]"
+    r"\u202a-\u202e\u2060\u2066-\u2069\-\.\r\n/]"
 )
 CAR_PLATE_STRIP_RE = re.compile(rf"(?:{CAR_PLATE_SEP_CLASS}|\\[nrt])+")
 _CAR_PLATE_DIGITS_FIRST_RE = re.compile(r"^(\d{3,4})([^\d]+)$")

@@ -275,49 +275,6 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 _MARKS = "[ً-ٰٟـ]*"
 _CAR_PLATE_SEP = rf"(?:{CAR_PLATE_SEP_CLASS}|\\[nrt])*"
 _CAR_PLATE_SPLIT_RE = re.compile(r"^([^\d]+)(\d{3,4})$")
-_COMMON_JOINED_PLATE_WORDS = frozenset(
-    {
-        "من",
-        "في",
-        "عن",
-        "لا",
-        "ما",
-        "ان",
-        "هو",
-        "هي",
-        "هم",
-        "كم",
-        "كل",
-        "قد",
-        "لم",
-        "لن",
-        "لو",
-        "هل",
-        "مع",
-        "بي",
-        "لي",
-        "له",
-        "به",
-        "بس",
-        "مش",
-        "ده",
-        "دي",
-        "حق",
-        "اي",
-        "حد",
-        "او",
-        "ام",
-        "اب",
-        "اخ",
-        "بو",
-        "يا",
-        "رب",
-        "ال",
-        "علي",
-        "ومن",
-        "حتي",
-    }
-)
 _VEHICLE_CUE_BEFORE_RE = re.compile(
     r"(?<!\w)(?:رقم(?:ها|ه)?|لوحت(?:ها|ه)|نمرت(?:ها|ه)|(?:ال)?لوح[ةه]|(?:ال)?نمر[ةه]"
     r"|عربيت(?:ي|ه|ها|نا)|(?:ال)?عربي[ةه]|سيارت(?:ي|ه|ها|نا)|(?:ال)?سيار[ةه]"
@@ -359,7 +316,11 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
     if not norm:
         return None
     if entity_type in _DIGIT_ONLY and norm.isdigit():
-        body = r"[ \t\-]*".join(_digit_class(d) for d in norm)
+        sep = (
+            r"(?:[ \t\r\n\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
+            r"\u200b-\u200f\u061c\ufeff\-\u2010-\u2014/.)]|\\{1,2}[nrt]){0,8}"
+        )
+        body = sep.join(_digit_class(d) for d in norm)
         return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
     if entity_type is EntityType.CAR_PLATE:
         compact = CAR_PLATE_STRIP_RE.sub("", norm)
@@ -385,6 +346,12 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
             f"{d_start}{digits_pat}{_CAR_PLATE_SEP}{letters_joined_pat}(?![^\\W_]){_MARKS}",
         ]
         return re.compile("(?:" + "|".join(branches) + ")")
+    if entity_type is EntityType.PERSON and norm == "علي":
+        # Never match preposition "على" (alif maqsura) for stored 1-word "علي".
+        return re.compile(
+            r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
+            rf"ع{_MARKS}ل{_MARKS}ي{_MARKS}(?![^\W_])"
+        )
     body = _MARKS.join(_char_pattern(ch) for ch in norm) + _MARKS
     # A word start, also after one attached letter ("وأحمد", "بـأحمد").
     start = (
@@ -531,16 +498,13 @@ def _non_overlapping(hits: list[_Hit]) -> list[_Hit]:
 def _is_joined_common_plate_allowed(
     text: str, start: int, end: int, row_value: str
 ) -> bool:
-    """Prevent a stored short plate ('م ن 500') from masking ordinary joined
-    words ('دفعت من 500 جنيه', 'اتفصلت في 2025') without a vehicle cue, while
-    still catching ZWC-obfuscated plates and natural vehicle references."""
+    """Require a vehicle cue for EVERY stored plate match without non-mark
+    separators or obfuscation chars (prevents 'عام 2024', 'مصر 2025', 'من 500')."""
     norm = normalize(EntityType.CAR_PLATE, row_value)
     m_cp = _CAR_PLATE_SPLIT_RE.fullmatch(norm)
     if m_cp is None:
         return True
     letters = m_cp.group(1)
-    if letters not in _COMMON_JOINED_PLATE_WORDS:
-        return True
     raw_match = text[start:end]
     # Any invisible/bidi char inside the match signals obfuscation, not prose.
     if _PLATE_INV_ANY_RE.search(raw_match):
@@ -576,6 +540,12 @@ def _is_joined_common_plate_allowed(
     return False
 
 
+_ALI_PREP_AFTER_RE = re.compile(
+    r"^[ \t\u00a0]+(?:(?:سبيل|اساس|أساس|وشك|علم|خلاف|درايه|دراية|ذمه|ذمة|قيد"
+    r"|حق|الشركه|الشركة|العقد|العمل|الموقع|النقل|الاجر|الأجر)(?![^\W_]))"
+)
+
+
 def _redact(
     text: str,
     spans: list[_Hit],
@@ -585,12 +555,18 @@ def _redact(
     hits = list(spans)
     for row, pattern in patterns:
         is_plate = row.entity_type is EntityType.CAR_PLATE
+        is_ali = (
+            row.entity_type is EntityType.PERSON
+            and normalize(EntityType.PERSON, row.value) == "علي"
+        )
         for m in pattern.finditer(text):
             if m.end() <= m.start():
                 continue
             if is_plate and not _is_joined_common_plate_allowed(
                 text, m.start(), m.end(), row.value
             ):
+                continue
+            if is_ali and _ALI_PREP_AFTER_RE.match(text[m.end() : m.end() + 24]):
                 continue
             hits.append(
                 _Hit(m.start(), m.end(), row.entity_type, row.placeholder, m.group())

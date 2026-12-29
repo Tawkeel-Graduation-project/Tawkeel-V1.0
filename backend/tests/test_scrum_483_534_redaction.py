@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import time
 import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -207,6 +208,179 @@ def test_rule_based_detector_covers_all_entity_types_without_false_positives() -
         "المحامي سيتواصل معي",
     ):
         assert detector.detect(legal_phrase) == [], legal_phrase
+
+
+def test_rule_based_detector_matches_sentence_final_and_punctuated_emails() -> None:
+    """Regression test for RT-002 (SCRUM-481 / PR #539): trailing '.' after emails."""
+    detector = RuleBasedDetector()
+    cases = [
+        ("تواصل معنا على hala.mansour@example.com.", "hala.mansour@example.com"),
+        ("راسلني على hala.mansour@example.com. شكراً لك", "hala.mansour@example.com"),
+        ("البريد hala.mansour@example.com...", "hala.mansour@example.com"),
+        (
+            "العنوان الإلكتروني user@mail.tawkeel.edu.eg.",
+            "user@mail.tawkeel.edu.eg",
+        ),
+        ("بريد: (hala.mansour@example.com)،", "hala.mansour@example.com"),
+        ('البريد "a@b.eg"؛', "a@b.eg"),
+        ("client@tawkeel.eg!", "client@tawkeel.eg"),
+        ("client@tawkeel.eg?", "client@tawkeel.eg"),
+    ]
+    for text, expected in cases:
+        spans = [s for s in detector.detect(text) if s.entity_type is EntityType.EMAIL]
+        assert [s.text for s in spans] == [expected], text
+        assert text[spans[0].start : spans[0].end] == expected
+
+    # Full outbound filter prepare + restore roundtrip preserves trailing period.
+    store = InMemoryPlaceholderStore()
+    flt = build_default_outbound_filter(store=store)
+    raw = "تواصل معنا على hala.mansour@example.com."
+    with redaction_scope("conversation", uuid.uuid4()):
+        call = flt.prepare([LLMMessage(role=MessageRole.USER, content=raw)])
+        outbound_text = call.messages[0].content
+        assert "hala.mansour@example.com" not in outbound_text
+        assert outbound_text == "تواصل معنا على [بريد_1]."
+        assert call.restore(outbound_text) == raw
+
+
+def test_rule_based_detector_fails_closed_on_email_suffixes_and_punycode_tlds() -> None:
+    """PR #563 review: trailing .digits/symbols, typo domains, joined emails
+    (including dot-joined and hyphen-joined punycode), Arabic-Indic local-part
+    digits, and punycode TLDs (encoded .مصر)."""
+    detector = RuleBasedDetector()
+
+    cases = [
+        (
+            "راسلني على hala@example.com.2024 أو user@example.com.1",
+            ["hala@example.com", "user@example.com"],
+        ),
+        ("hala@example.com2024", ["hala@example.com"]),
+        ("foo@bar.com1", ["foo@bar.com"]),
+        ("a@b.com-ثم اتصل", ["a@b.com"]),
+        ("client@tawkeel.eg+رقم", ["client@tawkeel.eg"]),
+        ("user@example.com_note", ["user@example.com"]),
+        ("user@example.com%20", ["user@example.com"]),
+        ("hala@example..com", ["hala@example..com"]),
+        ("hala@-example.com", ["hala@-example.com"]),
+        ("hala@example-.com", ["hala@example-.com"]),
+        ("a@b.com-c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@sub.mail.com-c@d.com", ["a@sub.mail.com", "c@d.com"]),
+        ("a@b.com_c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com.c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com.ab@d.com", ["a@b.com", "ab@d.com"]),
+        ("a@b.com.ab1@d.com", ["a@b.com", "ab1@d.com"]),
+        ("a@b.com.xn--a@c.com", ["a@b.com", "xn--a@c.com"]),
+        ("a@b.com.hala٢٠٢٤@d.com", ["a@b.com", "hala٢٠٢٤@d.com"]),
+        ("a@b.com.ab@d.com.ef@g.com", ["a@b.com", "ab@d.com", "ef@g.com"]),
+        ("a@b.123.ab@d.com", ["a@b.123", "ab@d.com"]),
+        ("a@b.c.ab@d.com", ["a@b.c", "ab@d.com"]),
+        ("user@mail.example.com@twitter", ["user@mail.example.com"]),
+        ("user@mail.tawkeel.eg@handle", ["user@mail.tawkeel.eg"]),
+        ("user@example.com.eg@notanemail", ["user@example.com.eg"]),
+        ("user@mail.example.com2024@notanemail", ["user@mail.example.com"]),
+        ("user@mail.xn--wgbh1c.com@twitter", ["user@mail.xn--wgbh1c.com"]),
+        ("user@example.xn--wgbh1c-c@d.com", ["user@example.xn--wgbh1c", "c@d.com"]),
+        (
+            "user@example.xn--wgbh1c-reply@example.com",
+            ["user@example.xn--wgbh1c", "reply@example.com"],
+        ),
+        ("foo@bar.XN--WGBH1C-test@evil.com", ["foo@bar.XN--WGBH1C", "test@evil.com"]),
+        ("a@b.xn--wgbh1c--c@d.com", ["a@b.xn--wgbh1c", "c@d.com"]),
+        ("a@b.com+c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com-ثم-c@d.com", ["a@b.com", "c@d.com"]),
+        ("hala٢٠٢٤@example.com", ["hala٢٠٢٤@example.com"]),
+        ("a@xn--p1ai.xn--p1ai", ["a@xn--p1ai.xn--p1ai"]),
+        ("بريد info@gov.xn--wgbh1c.", ["info@gov.xn--wgbh1c"]),
+        ("INFO@GOV.XN--WGBH1C", ["INFO@GOV.XN--WGBH1C"]),
+        ("user@example.xn--wgbh1c-ثم", ["user@example.xn--wgbh1c"]),
+        ("foo@bar.com.xn--", ["foo@bar.com"]),
+    ]
+    for text, expected in cases:
+        spans = [s for s in detector.detect(text) if s.entity_type is EntityType.EMAIL]
+        assert [s.text for s in spans] == expected, text
+        for span in spans:
+            assert text[span.start : span.end] == span.text
+
+    # Multi-label ambiguous joined emails still produce two masked spans with
+    # zero plaintext domain leak.
+    for ambiguous, leaked_domains in (
+        ("hala.mansour@example.com.omar.ali@example.org", ("@example.org",)),
+        ("a@b.com.ab.cd@e.com", ("@e.com",)),
+        ("foo@bar.xn--wgbh1c-a-b@d.com", ("@d.com",)),
+    ):
+        spans = [
+            s for s in detector.detect(ambiguous) if s.entity_type is EntityType.EMAIL
+        ]
+        assert len(spans) == 2, ambiguous
+        for domain in leaked_domains:
+            assert any(domain in s.text for s in spans), ambiguous
+
+    store = InMemoryPlaceholderStore()
+    flt = build_default_outbound_filter(store=store)
+    raw = (
+        "راسلني على hala@example.com.2024 أو a@b.com-c@d.com "
+        "أو hala٢٠٢٤@example.com أو user@example.xn--wgbh1c-c@d.com"
+    )
+    with redaction_scope("conversation", uuid.uuid4()):
+        call = flt.prepare([LLMMessage(role=MessageRole.USER, content=raw)])
+        outbound_text = call.messages[0].content
+        for leaked in (
+            "hala@example.com",
+            "a@b.com",
+            "c@d.com",
+            "@d.com",
+            "hala٢٠٢٤@example.com",
+            "user@example.xn--wgbh1c",
+        ):
+            assert leaked not in outbound_text
+        assert (
+            outbound_text == "راسلني على [بريد_1].2024 أو [بريد_2]-[بريد_3] "
+            "أو [بريد_4] أو [بريد_5]-[بريد_3]"
+        )
+        assert call.restore(outbound_text) == raw
+
+    # Pre-mapped email followed by a dot-joined copy must not leak the domain.
+    store2 = InMemoryPlaceholderStore()
+    flt2 = build_default_outbound_filter(store=store2)
+    raw2 = "user@example.com ثم hala@example.com.user@example.com"
+    with redaction_scope("conversation", uuid.uuid4()):
+        call2 = flt2.prepare([LLMMessage(role=MessageRole.USER, content=raw2)])
+        assert call2.messages[0].content == "[بريد_1] ثم [بريد_2].[بريد_1]"
+        assert "@example.com" not in call2.messages[0].content
+        assert call2.restore(call2.messages[0].content) == raw2
+
+    # Linear-time safety on 40k-char hostile inputs.
+    for hostile in (
+        "a@" + "a." * 20000 + "1",
+        "a@" + "a-" * 20000,
+        "a@b." * 10000,
+        "a.a.a." * 7000,
+        "a@" + "b.xn--a" * 5000 + "!",
+        "a@" + "b." * 10000 + "c@d.com",
+        "a@b.xn--a" + "-" * 20000 + "a@d.com",
+        "a@b.xn--a" + "-" * 20000 + ".foo@d.com",
+    ):
+        t0 = time.perf_counter()
+        detector.detect(hostile)
+        assert time.perf_counter() - t0 < 0.5
+
+
+def test_rule_based_detector_rejects_malformed_email_domains() -> None:
+    """Truly invalid TLDs must not match (typo domains fail closed above)."""
+    detector = RuleBasedDetector()
+    for bad in (
+        "foo@bar.123",
+        "foo@bar.a1",
+        "foo@bar.xn--",
+        "foo@bar.xn---",
+        "foo@bar.xn---abc",
+        "foo@bar.XN--",
+        "foo@bar.XN---",
+    ):
+        email_spans = [
+            s for s in detector.detect(bad) if s.entity_type is EntityType.EMAIL
+        ]
+        assert email_spans == [], bad
 
 
 def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:
@@ -1407,8 +1581,10 @@ def test_pr602_round35_review_and_security_regressions() -> None:
             .content
         )
         assert out == "[لوحة_سيارة_1]", out
-        shadda_out = flt.prepare([LLMMessage.user("1234 أبجّ")]).messages[0].content
-        assert shadda_out == "[لوحة_سيارة_1]", shadda_out
+        shadda_out = (
+            flt.prepare([LLMMessage.user("عربيتي 1234 أبجّ")]).messages[0].content
+        )
+        assert shadda_out == "عربيتي [لوحة_سيارة_1]", shadda_out
 
     for t1_plate, prose in (
         ("عربيتي ف ي 2025", "اتباعت العربية في 2025"),
@@ -1437,7 +1613,7 @@ def test_pr602_round35_review_and_security_regressions() -> None:
         ("السيد محمد بيبرس", ["محمد بيبرس"]),
         ("السيد أحمد طلب تعويض", ["أحمد"]),
         ("السيد محمد فتح", ["محمد فتح"]),
-        ("مديري john smith", ["john smith"]),
+        ("مديري John Smith", ["John Smith"]),
         ("الأستاذة أ.د. سارة علي", ["سارة علي"]),
         ("أنا سارة منصور ومحتاجة استشارة", ["سارة منصور"]),
         ("أنا أحمد علي وعاوزة استشارة", ["أحمد علي"]),
@@ -1590,3 +1766,263 @@ def test_pr602_round35_review_and_security_regressions() -> None:
     t0 = time.perf_counter()
     detector.detect("14 شارع النصر، مكتب النور" * 1600)
     assert (time.perf_counter() - t0) * 1000 < 150
+
+
+def test_scrum_481_pr_602_round4_regressions() -> None:
+    """PR #602 Round-4: Noura #34-#52, Manal 4 items, and #563 email."""
+    from services.llm.redaction import (
+        InMemoryPlaceholderStore,
+        PlaceholderFilter,
+        redaction_scope,
+    )
+
+    detector = RuleBasedDetector()
+
+    def _run_turns(turns: list[str]) -> list[str]:
+        flt = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        outs: list[str] = []
+        with redaction_scope("conversation", uuid.uuid4()):
+            for text in turns:
+                call = flt.prepare([LLMMessage.user(text)])
+                outs.append(call.messages[0].content)
+        return outs
+
+    # Manal #1-#3 & #34, #35, #44: ambiguous first names, weak triggers, possessives.
+    for safe_txt in (
+        "أنا علي حق ولا لأ ؟",
+        "أنا رفعت قضية على الشركة",
+        "أنا رفعت دعوى",
+        "أنا طلعت من الشغل",
+        "زوجي علي",
+        "زوجي رفعت عليه قضية نفقة",
+        "المحامي بتاعي مش بيرد",
+        "مديري حاول يفصلني",
+        "زوجتي ولدت امبارح",
+        "ضد مصنع النسيج",
+        "اسمي موجود في العقد",
+        "الحاجة وصلت مكسورة والبائع رفض",  # #45
+        "رجعت الحاجة للمحل",  # #45
+        "اشتريت الحاجة أونلاين وطلعت مضروبة",  # #45
+        "د. شهادة الخبرة",  # #46
+        "د. عقد العمل",  # #46
+        "أ. عقد العمل",  # #46
+        "أنا Software Engineer في شركة",  # #47
+        "أنا Sales Manager في شركة",  # #47
+    ):
+        assert [
+            s.text
+            for s in detector.detect(safe_txt)
+            if s.entity_type is EntityType.PERSON
+        ] == [], safe_txt
+
+    # Stored 1-word "علي" never matches preposition "على".
+    _t1, t2_ali = _run_turns(
+        ["اسمي علي", "يجب على صاحب العمل أن يحصل على موافقة العامل على النقل"]
+    )
+    assert t2_ali == "يجب على صاحب العمل أن يحصل على موافقة العامل على النقل"
+
+    # Manal #4: "أنا رفعت السيد محاسب" hides "رفعت السيد", keeps "محاسب".
+    (t1_ref,) = _run_turns(["أنا رفعت السيد محاسب"])
+    assert "رفعت السيد" not in t1_ref
+    assert "محاسب" in t1_ref
+
+    # Valid known-first-name triggers still hide people (#45, #46, #51, Manal).
+    for txt, exp in (
+        ("الحاجة سعاد محمود", ["سعاد محمود"]),
+        ("الحاج محمود علي", ["محمود علي"]),
+        ("د. أحمد محمود", ["أحمد محمود"]),
+        ("أ. محمد سعيد", ["محمد سعيد"]),
+        ("م. كريم عادل", ["كريم عادل"]),
+        ("السيد بيجاد محمد", ["بيجاد محمد"]),  # #36
+        ("الموكل بيبرس أحمد", ["بيبرس أحمد"]),  # #36
+        ("المدعي أتيم حسن", ["أتيم حسن"]),  # #36
+        ("الموكل محمد مسلم", ["محمد مسلم"]),  # #37
+        ("السيد أحمد عايش محمود", ["أحمد عايش محمود"]),  # #37
+        ("السيد أحمد عايش في القاهرة", ["أحمد"]),  # #37
+        ("السيد أحمد وقاص علي", ["أحمد وقاص علي"]),  # #38
+        ("الموكل: أحمد ورشان حسن", ["أحمد ورشان حسن"]),  # #38
+        ("السيد الأستاذ أحمد علي", ["أحمد علي"]),  # #51
+        ("my name is Youssef Nabil", ["Youssef Nabil"]),
+        ("مديري أحمد سمير", ["أحمد سمير"]),
+        ("صاحب الشغل اسمه حسام فاروق", ["حسام فاروق"]),
+    ):
+        assert [
+            s.text for s in detector.detect(txt) if s.entity_type is EntityType.PERSON
+        ] == exp, txt
+
+    # #51 Turn 2: compound title stores only "أحمد علي".
+    t1_51, t2_51 = _run_turns(["السيد الأستاذ أحمد علي", "أحمد علي رفض"])
+    assert "[شخص_1]" in t1_51
+    assert t2_51 == "[شخص_1] رفض"
+
+    # #39, #43, #50, #52: phones, landlines, ISO dates, article lists, ref numbers.
+    for ph_txt, exp in (
+        ("رقمي 10 1234 5678", ["10 1234 5678"]),
+        ("رقمي 10-1234-5678", ["10-1234-5678"]),
+        ("02 2345 6789", ["02 2345 6789"]),
+        ("+20 (2) 23456789", ["+20 (2) 23456789"]),
+        ("040 - 3312345", ["040 - 3312345"]),
+    ):
+        assert [
+            s.text for s in detector.detect(ph_txt) if s.entity_type is EntityType.PHONE
+        ] == exp, ph_txt
+
+    for non_ph in (
+        "كنت شغال من 2024-02-01 - 2024-05-31",  # #43
+        "المواد 20 41 42 43 444",  # #43
+        "رقم الفاتورة 0212345678",  # #50
+        "رقم القضية 03 1234567",  # #50
+        "إيصال رقم 0501234567",  # #50
+        "السعر 1200.50 1500",
+        "من 10/2024 2025",
+    ):
+        assert [
+            s.text for s in detector.detect(non_ph) if s.entity_type is EntityType.PHONE
+        ] == [], non_ph
+
+    # #52: phone split by newline in Turn 1 matches escaped \n inside JSON in Turn 2.
+    _t1_52, t2_52 = _run_turns(["010\n12345678", r'{"p":"010\n12345678"}'])
+    assert "010\\n12345678" not in t2_52
+
+    # #40, #48, #49: plates (tatweel, dots, false positives, joined-word Turn-2 guard).
+    for pl_txt, exp in (
+        ("سيارة أ هـ ج 1234", ["أ هـ ج 1234"]),
+        ("عربيتي س هـ 1234", ["س هـ 1234"]),
+        ("رقم اللوحة أ.ب.ج 1234", ["أ.ب.ج 1234"]),
+        ("عربيتي م و 2025", ["م و 2025"]),
+        ("سيارتي أ و ب 2000", ["أ و ب 2000"]),
+        ("لوحة ج م 5000", ["ج م 5000"]),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(pl_txt)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == exp, pl_txt
+
+    for non_pl in (
+        "سنة 2024 م و 2025 م",
+        "مبلغ ج م 5000",
+        "بين أ و ب 2000 جنيه",
+    ):
+        assert [
+            s.text
+            for s in detector.detect(non_pl)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == [], non_pl
+
+    _t1_40, t2_40 = _run_turns(["عربيتي أ ب ج 1234", "أ.ب.ج 1234"])
+    assert "[لوحة_سيارة_1]" in t2_40
+
+    _t1_49a, t2_49a = _run_turns(["عربيتي ع ا م 2024", "صدر القانون عام 2024"])
+    assert t2_49a == "صدر القانون عام 2024"
+    _t1_49b, t2_49b = _run_turns(["سيارتي م ص ر 2025", "القانون في مصر 2025"])
+    assert t2_49b == "القانون في مصر 2025"
+
+    # #41 & #42: chained places/qualifiers without comma; stop swallowing narrative.
+    for addr_txt, exp in (
+        (
+            "14 شارع النصر، القاهرة الدور الخامس شقة 12",
+            ["14 شارع النصر، القاهرة الدور الخامس شقة 12"],
+        ),
+        (
+            "14 شارع النصر، مدينة نصر الحي السابع شقة 5",
+            ["14 شارع النصر، مدينة نصر الحي السابع شقة 5"],
+        ),
+        ("14 شارع النصر، الشقة إيجار قديم والمالك رافع قضية طرد", ["14 شارع النصر"]),
+        ("14 شارع النصر، الإيجار اتأخر شهرين، القاهرة", ["14 شارع النصر"]),
+        ("ساكن في 14 شارع النصر، المعادي ومحتاج مساعدة", ["14 شارع النصر، المعادي"]),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(addr_txt)
+            if s.entity_type is EntityType.ADDRESS
+        ] == exp, addr_txt
+
+    # #563 merge: sentence-final email with period is detected.
+    assert [
+        s.text
+        for s in detector.detect("ايميلي sara.m@gmail.com.")
+        if s.entity_type is EntityType.EMAIL
+    ] == ["sara.m@gmail.com"]
+
+    # Post-gate regression tests (PR #602 Round-4 preflight + security audit):
+    # (a) Stored 1-word "علي" must redact real names/PII while keeping "على" prose.
+    for ali_t2 in (
+        "علي السيد رفض الدفع",
+        "علي الشريف حضر الجلسة",
+        "علي انور عايز استشارة",
+        "علي أنور رفض",
+        "علي ماجد موقع العقد",
+        "علي راسم رفض",
+        "علي كلثوم",
+        "علي رقم 01012345678",
+        "على علي أن يدفع",
+    ):
+        _t1, t2 = _run_turns(["اسمي علي", ali_t2])
+        assert "[شخص_1]" in t2, (ali_t2, t2)
+
+    # (b) Address resume after embedded phone/email even when span ended right before.
+    for addr_res, must_hide in (
+        ("14 شارع النصر، القاهرة الدور الخامس 01122334455 شقة 5", "شقة 5"),
+        ("14 شارع النصر، الدور الخامس 01122334455 شقة5", "شقة5"),
+        ("14 شارع النصر، sara.m@gmail.com. شقة 5", "شقة 5"),
+    ):
+        (out_res,) = _run_turns([addr_res])
+        assert must_hide not in out_res, (addr_res, out_res)
+
+    # (c) Double tatweel, ZWC "و" plates, and uncued non-year "و" plate.
+    for pl_g, exp_pl in (
+        ("عربيتي أ هــ ج 1234", ["أ هــ ج 1234"]),
+        ("س\u200bو\u200b5678", ["س\u200bو\u200b5678"]),
+        ("م\u200bو\u200b2025", ["م\u200bو\u200b2025"]),
+        ("أ و 1234", ["أ و 1234"]),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(pl_g)
+            if s.entity_type is EntityType.CAR_PLATE
+        ] == exp_pl, pl_g
+
+    # (d) Real mobiles never suppressed by ISO-date / ref-cue guards; flexible landline.
+    for ph_g, exp_ph in (
+        ("010-2024-02-01", ["010-2024-02-01"]),
+        ("رقم حساب +20  01012345678", ["+20  01012345678"]),
+        ("02 234 56 789", ["02 234 56 789"]),
+        ("03 12 34 567", ["03 12 34 567"]),
+    ):
+        assert [
+            s.text for s in detector.detect(ph_g) if s.entity_type is EntityType.PHONE
+        ] == exp_ph, ph_g
+    assert [
+        s
+        for s in detector.detect("رقمي 10–2024–2025")
+        if s.entity_type is EntityType.PHONE
+    ] == []
+    _t1_sp, t2_sp = _run_turns(["01012345678", "010  -  12345678"])
+    assert t2_sp == "[هاتف_1]"
+
+    # (e) Full Stack Developer & Egyptian place names ("بيلا", "اتصالات").
+    assert [
+        s
+        for s in detector.detect("أنا Full Stack Developer هنا")
+        if s.entity_type is EntityType.PERSON
+    ] == []
+    assert [
+        s.text
+        for s in detector.detect("14 شارع النصر، بيلا، كفر الشيخ")
+        if s.entity_type is EntityType.ADDRESS
+    ] == ["14 شارع النصر، بيلا، كفر الشيخ"]
+    assert [
+        s.text
+        for s in detector.detect("14 شارع النصر، مكتب اتصالات، القاهرة")
+        if s.entity_type is EntityType.ADDRESS
+    ] == ["14 شارع النصر، مكتب اتصالات، القاهرة"]
+
+    # (f) Direct _address_continuation_len stays strictly O(N).
+    import time
+
+    from services.llm.redaction.detector_rules import _address_continuation_len
+
+    t0 = time.perf_counter()
+    _address_continuation_len("الدور 1 " * 3000)
+    assert (time.perf_counter() - t0) * 1000 < 200

@@ -4,6 +4,7 @@ No database: dependencies are mocked, as in test_legal_consent.py.
 """
 
 import re
+import time
 import uuid
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
@@ -23,6 +24,7 @@ from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
 from app.auth.rate_limit import InMemoryRateLimiter, get_login_rate_limiter
 from app.auth.security import create_access_token
 from app.core.config import Settings
+from app.core.readiness import ReadinessDetails
 from app.core.versioning import (
     UNVERSIONED_ONLY,
     UnversionedDeprecationMiddleware,
@@ -32,6 +34,7 @@ from app.db.models import User
 from app.db.session import get_db
 from app.guest.dependencies import get_guest_session
 from app.guest.router import get_captcha_verifier
+from app.health import readiness
 from app.main import app
 
 AREAS = {
@@ -48,7 +51,7 @@ AREAS = {
     "tools",
 }
 SECRET = "S3cretValue"
-OPERATIONS = [op for op in api_operations() if op[1] != "/health"]
+OPERATIONS = [op for op in api_operations() if op[1] not in UNVERSIONED_ONLY]
 
 
 def _user(role: str = "client") -> User:
@@ -94,8 +97,8 @@ def _concrete(path: str, value: str | None = None) -> str:
 def test_schema_lists_each_route_once_under_v1() -> None:
     app.openapi_schema = None
     paths = app.openapi()["paths"]
-    assert "/health" in paths
-    assert all(p.startswith("/v1/") for p in paths if p != "/health")
+    assert {"/health", "/health/ready"} <= paths.keys()
+    assert all(p.startswith("/v1/") for p in paths.keys() - UNVERSIONED_ONLY)
     ids = [op["operationId"] for methods in paths.values() for op in methods.values()]
     assert len(ids) == len(set(ids))
     assert len(OPERATIONS) >= 75
@@ -132,7 +135,9 @@ def test_both_paths_run_the_same_handler() -> None:
     assert different == []
 
 
-def test_health_and_docs_stay_unversioned(client) -> None:
+def test_health_and_docs_stay_unversioned(client, monkeypatch) -> None:
+    ready = ReadinessDetails(status="ready", checks={})
+    monkeypatch.setattr(readiness, "_last", (time.monotonic(), ready))
     for path in sorted(UNVERSIONED_ONLY):
         resp = client.get(path)
         assert resp.status_code == 200, path

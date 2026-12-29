@@ -17,6 +17,7 @@ from services.llm.redaction.outbound_filter import (
     build_default_outbound_filter,
 )
 from services.llm.usage import configure_meter, get_meter
+from services.rag.answer_cache import purge_legacy_answer_cache
 from services.rag.embedder import build_embedder, uses_openai_embeddings
 from services.security.verification_storage import require_verification_key
 
@@ -72,6 +73,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     provider = get_llm_provider(settings)
     configure_meter(build_meter(settings))
     get_meter().require_configured(provider.name, provider.model_name)
+    # SCRUM-691: clear pre-v2 answer cache files containing raw question text
+    # at startup, even when RAG_ANSWER_CACHE is disabled.
+    purge_legacy_answer_cache(settings.rag_answer_cache_path)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)

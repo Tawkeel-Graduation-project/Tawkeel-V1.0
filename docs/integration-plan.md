@@ -114,7 +114,7 @@ On a VPS, keep the backend's port on loopback (`127.0.0.1:8000:8000`, as in
 
 **Data, with no manual database edits.** Run these once on the deployed database, in order:
 
-1. `uv run alembic upgrade head`: creates the tables.
+1. Nothing to run for the tables: the backend container applies migrations when it starts ([setup.md](setup.md)).
 2. `uv run python -m scripts.seed --demo`, with `DEMO_PASSWORD` set: creates the demo client and three **verified** lawyers, but no admin (see [demo-scenario.md](demo-scenario.md)). Never plain `scripts.seed`: its password is published in this repository, so it refuses a database that isn't local.
 3. `uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl`: loads Labour Law 14/2025 with its embeddings. The default file is still the repealed Law 12/2003; if that is already loaded, remove it as [demo-scenario.md](demo-scenario.md) says.
 4. Optional: `uv run python -m scripts.warm_answer_cache` pre-answers the suggested questions, so the demo doesn't wait 25–30 s on a CPU.
@@ -156,6 +156,9 @@ context):
 | Docker Command (under Advanced) | `python -m scripts.cleanup_guests` |
 | Environment | link the backend's environment group |
 
+Keep `MIGRATION_DATABASE_URL` out of that shared group: every service linked to it
+would get the table owner's URL. Set it on the backend service alone.
+
 Render cron jobs are paid (at least $1 a month per cron job; no free
 instance type). Render waits for a run to finish before starting the next
 one, so no lock is needed there.
@@ -164,17 +167,19 @@ one, so no lock is needed there.
 next one skip instead of piling up. This uses the repository's `docker compose`
 setup. The container gets only the variables listed under the `app` service in
 `docker-compose.yml` (the four `GUEST_*` settings are there), with their values
-from `.env`; anything else in `.env` is not passed on:
+from `.env`; anything else in `.env` is not passed on. The job doesn't migrate, so
+`-e MIGRATION_DATABASE_URL=` keeps the table owner's URL out of it:
 
 ```cron
-*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
+*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps -e MIGRATION_DATABASE_URL= app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
 ```
 
-Without Docker, from a checkout, loading the backend's env file first (cron
+Without Docker, from a checkout, loading the backend's env file first, without the
+table owner's URL (cron
 has a minimal `PATH`, so give `uv`'s full path):
 
 ```cron
-*/15 * * * * flock -n /tmp/tawkeel-guest-cleanup.lock sh -c 'set -a; . /srv/tawkeel/.env; set +a; cd /srv/tawkeel/backend && exec /usr/local/bin/uv run python -m scripts.cleanup_guests' >> /var/log/tawkeel-guest-cleanup.log 2>&1
+*/15 * * * * flock -n /tmp/tawkeel-guest-cleanup.lock sh -c 'set -a; . /srv/tawkeel/.env; set +a; unset MIGRATION_DATABASE_URL; cd /srv/tawkeel/backend && exec /usr/local/bin/uv run python -m scripts.cleanup_guests' >> /var/log/tawkeel-guest-cleanup.log 2>&1
 ```
 
 Replace `/srv/tawkeel` with the checkout path. Check the log for the

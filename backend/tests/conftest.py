@@ -4,6 +4,10 @@ import os
 
 import pytest
 
+# Alembic prefers this one over DATABASE_URL, which is all the tests set: left in
+# the shell, a test's downgrade would run on the developer's real database.
+os.environ.pop("MIGRATION_DATABASE_URL", None)
+
 os.environ.setdefault(
     "DATABASE_URL",
     "postgresql://test_user:test_password@localhost/test_database",
@@ -97,7 +101,6 @@ def usage_meter(monkeypatch):
     from services.llm import usage
     from usage_fakes import InMemoryLedger
 
-    import app.main
     from app.llm import metering
 
     meter = usage.Meter(InMemoryLedger())
@@ -112,6 +115,6 @@ def usage_meter(monkeypatch):
         meter.webhook_url = None  # never post from tests
         return meter
 
-    monkeypatch.setattr(app.main, "build_meter", build)
+    monkeypatch.setattr("app.core.preflight.build_meter", build)
     yield meter
     usage.configure_meter(None)

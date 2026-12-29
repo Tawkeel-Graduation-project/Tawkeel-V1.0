@@ -23,10 +23,25 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    # Migrations run as the container starts, and each start already waits up to
+    # MIGRATION_DEADLINE_SECONDS for the database. Five more starts only: a wrong
+    # setting or a broken migration never gets better. After that, or after a long
+    # database outage, start it by hand: docker compose up -d app
+    restart: on-failure:5
     environment:
       APP_ENV: ${APP_ENV:?Set APP_ENV in .env}
       LOG_LEVEL: ${LOG_LEVEL:?Set LOG_LEVEL in .env}
-      DATABASE_URL: postgresql://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      # CONTAINER_DATABASE_URL (optional): connect as a user with fewer rights than
+      # POSTGRES_USER, who owns the tables. Not DATABASE_URL: that one says localhost.
+      DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}}
+      MIGRATE_ON_START: ${MIGRATE_ON_START:-true}
+      # Its own variable: MIGRATION_DATABASE_URL in .env is for commands on the
+      # host (localhost); in here the database is db:5432.
+      MIGRATION_DATABASE_URL: ${CONTAINER_MIGRATION_DATABASE_URL:-}
+      # Shorter than the healthcheck's start_period below.
+      MIGRATION_LOCK_TIMEOUT: ${MIGRATION_LOCK_TIMEOUT:-90s}
+      MIGRATION_DEADLINE_SECONDS: ${MIGRATION_DEADLINE_SECONDS:-150}
+      ALLOW_UNKNOWN_DB_REVISION: ${ALLOW_UNKNOWN_DB_REVISION:-false}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
       VERIFICATION_ENCRYPTION_KEY: ${VERIFICATION_ENCRYPTION_KEY:?Set VERIFICATION_ENCRYPTION_KEY in .env}
       VERIFICATION_REJECTED_RETENTION_DAYS: ${VERIFICATION_REJECTED_RETENTION_DAYS:-14}
@@ -64,7 +79,9 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
-      start_period: 5s
+      # The app starts only after its migrations. Longer than
+      # MIGRATION_DEADLINE_SECONDS: raise both together.
+      start_period: 180s
     depends_on:
       db:
         condition: service_healthy

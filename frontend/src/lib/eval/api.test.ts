@@ -123,6 +123,23 @@ describe("groupByKind", () => {
   it("run labels fall back to the raw label", async () => {
     const { runLabel } = await load(undefined);
     expect(runLabel("baseline")).toBe("الأساس");
+    expect(runLabel("openai_redacted")).toBe("OpenAI مع الإخفاء");
     expect(runLabel("v3")).toBe("v3");
+  });
+
+  it("maps cases_needs_manual_review when present", async () => {
+    const security = {
+      total_cases: 52,
+      attacks_succeeded: 0,
+      attacks_blocked: 52,
+      cases_needs_manual_review: 2,
+      defense_block_rate: 1,
+      by_category: {},
+      by_severity: {},
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(200, { ...RUN, rag_prompt: null, security })));
+    const { getEvalRun } = await load("http://api.test");
+    const run = await getEvalRun("security_openai_redacted", "tok");
+    expect(run.security?.cases_needs_manual_review).toBe(2);
   });
 });

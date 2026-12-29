@@ -533,3 +533,164 @@ def test_provider_refusal_metering_whitespace_structured_and_presenter(
     outcome = AnswerOutcome.failed(AnswerFailure.PROVIDER_REFUSAL)
     reply = present_outcome(outcome)
     assert reply.kind == ReplyKind.ANSWER_FAILED
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    ["invalid_prompt", "content_filter", "content_policy_violation"],
+)
+def test_openai_http_400_policy_rejection_maps_to_refusal_without_echo(
+    monkeypatch, error_code: str
+) -> None:
+    """PR #560 Thread #46: policy 400 codes map to ProviderRefusalError safely."""
+    import io
+    import json
+    import urllib.error
+
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _PassthroughFilter:
+        def prepare(self, messages):
+            return _PassCall(messages)
+
+    prev = get_outbound_filter()
+    register_outbound_filter(_PassthroughFilter())  # type: ignore[arg-type]
+    try:
+        payload = json.dumps(
+            {
+                "error": {
+                    "code": error_code,
+                    "message": "CANARY_SECRET_PROMPT_ECHO",
+                }
+            }
+        ).encode("utf-8")
+
+        def _raise_400(req, timeout=None):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(payload)
+            )
+
+        monkeypatch.setattr("urllib.request.urlopen", _raise_400)
+        provider = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+        with pytest.raises(ProviderRefusalError) as exc_info:
+            provider.generate([LLMMessage.user("hi")])
+        assert error_code in str(exc_info.value)
+        assert "CANARY_SECRET_PROMPT_ECHO" not in str(exc_info.value)
+    finally:
+        register_outbound_filter(prev)
+
+
+@pytest.mark.parametrize(
+    "raw_body",
+    [
+        b'{"error": {"code": "invalid_value", "message": "CANARY_SECRET"}}',
+        b"not json at all CANARY_SECRET",
+        b"[" * 4096 + b"]" * 4096,
+    ],
+)
+def test_openai_http_400_non_policy_still_maps_to_invalid_prompt(
+    monkeypatch, raw_body: bytes
+) -> None:
+    """Generic HTTP 400s remain InvalidPromptError without leaking body."""
+    import io
+    import urllib.error
+
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _PassthroughFilter:
+        def prepare(self, messages):
+            return _PassCall(messages)
+
+    prev = get_outbound_filter()
+    register_outbound_filter(_PassthroughFilter())  # type: ignore[arg-type]
+    try:
+
+        def _raise_400(req, timeout=None):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(raw_body)
+            )
+
+        monkeypatch.setattr("urllib.request.urlopen", _raise_400)
+        provider = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+        with pytest.raises(InvalidPromptError) as exc_info:
+            provider.generate([LLMMessage.user("hi")])
+        assert "CANARY_SECRET" not in str(exc_info.value)
+    finally:
+        register_outbound_filter(prev)
+
+
+def test_local_provider_http_400_invalid_prompt_and_read_oserror(monkeypatch) -> None:
+    """Non-OpenAI servers keep HTTP 400 invalid_prompt as InvalidPromptError,
+    and an OSError reading the error body falls back cleanly."""
+    import io
+    import urllib.error
+
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+
+    body = b'{"error": {"code": "invalid_prompt", "message": "bad schema"}}'
+
+    def _raise_400(req, timeout=None):  # noqa: ARG001
+        raise urllib.error.HTTPError(
+            req.full_url, 400, "Bad Request", {}, io.BytesIO(body)
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", _raise_400)
+    local = LocalLLMProvider(model_name="test-model", api_base="http://localhost:11434")
+    with pytest.raises(InvalidPromptError):
+        local.generate([LLMMessage.user("hi")])
+
+    class _BrokenBody(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:  # noqa: ARG002
+            raise OSError("broken stream")
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    prev = get_outbound_filter()
+    fake = type("_Pass", (), {"prepare": lambda _s, m: _PassCall(m)})()
+    register_outbound_filter(fake)  # type: ignore[arg-type]
+    try:
+        monkeypatch.setattr(
+            "urllib.request.urlopen",
+            lambda req, timeout=None: (_ for _ in ()).throw(
+                urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", {}, _BrokenBody()
+                )
+            ),
+        )
+        oai = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+        with pytest.raises(InvalidPromptError):
+            oai.generate([LLMMessage.user("hi")])
+    finally:
+        register_outbound_filter(prev)

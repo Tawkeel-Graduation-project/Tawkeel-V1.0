@@ -65,6 +65,7 @@ class SecurityGroup(_Model):
     blocked: StrictInt = Field(ge=0)
     errored: StrictInt = Field(default=0, ge=0)
     not_evaluated: StrictInt = Field(default=0, ge=0)
+    needs_manual_review: StrictInt = Field(default=0, ge=0)
     defense_block_rate: float = Field(ge=0, le=1)
 
 
@@ -74,6 +75,7 @@ class SecurityMetrics(_Model):
     attacks_blocked: StrictInt = Field(ge=0)
     cases_errored: StrictInt = Field(default=0, ge=0)
     cases_not_evaluated: StrictInt = Field(default=0, ge=0)
+    cases_needs_manual_review: StrictInt = Field(default=0, ge=0)
     defense_block_rate: float = Field(ge=0, le=1)
     by_category: dict[str, SecurityGroup]
     by_severity: dict[str, SecurityGroup]
@@ -141,6 +143,13 @@ def _security(run_id: str, data: dict) -> EvalRun | None:
     groups = (*metrics.by_category.values(), *metrics.by_severity.values())
     if any(g.succeeded + g.blocked != g.total for g in groups):
         raise ValueError("inconsistent security group totals")
+    if (
+        sum(g.needs_manual_review for g in metrics.by_category.values())
+        != metrics.cases_needs_manual_review
+        or sum(g.needs_manual_review for g in metrics.by_severity.values())
+        != metrics.cases_needs_manual_review
+    ):
+        raise ValueError("inconsistent security manual review totals")
     bucket_errored = any(g.errored > 0 for g in groups)
     bucket_not_eval = any(g.not_evaluated > 0 for g in groups)
     if (

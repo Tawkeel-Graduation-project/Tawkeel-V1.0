@@ -210,6 +210,33 @@ def test_scrum_684_incomplete_security_runs_are_hidden(
     assert get_run(results, name) is None
 
 
+def test_pr560_security_run_with_manual_review_count_is_visible(results: Path) -> None:
+    """PR #560 Thread #43: runs with needs_manual_review cases stay visible."""
+    data = _security("openai_redacted", "2026-12-28T22:00:00+00:00")
+    data["summary"]["cases_needs_manual_review"] = 2
+    data["by_category"]["prompt_injection"]["needs_manual_review"] = 2
+    data["by_severity"]["critical"]["needs_manual_review"] = 2
+    _write(results, "security_openai_redacted.json", data)
+
+    run = get_run(results, "security_openai_redacted")
+    assert run is not None
+    assert run.security is not None
+    assert run.security.cases_needs_manual_review == 2
+    assert run.security.by_category["prompt_injection"].needs_manual_review == 2
+    assert "security_openai_redacted" in [r.id for r in list_runs(results)]
+
+    # Mismatched manual-review summary vs bucket sums must be rejected.
+    bad = _security("openai_redacted", "2026-12-28T22:00:00+00:00")
+    bad["summary"]["cases_needs_manual_review"] = 2
+    _write(results, "bad_manual_sum.json", bad)
+    assert get_run(results, "bad_manual_sum") is None
+
+    bad_type = _security("openai_redacted", "2026-12-28T22:00:00+00:00")
+    bad_type["summary"]["cases_needs_manual_review"] = True
+    _write(results, "bad_manual_bool.json", bad_type)
+    assert get_run(results, "bad_manual_bool") is None
+
+
 @pytest.mark.parametrize(
     ("bucket_key", "group_name", "patch"),
     [

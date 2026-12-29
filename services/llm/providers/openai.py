@@ -28,6 +28,7 @@ DEFAULT_OPENAI_API_BASE = "https://api.openai.com"
 class OpenAIProvider(LocalLLMProvider):
     _label = "OpenAI"
     _error_detail = False
+    _policy_refusal_400 = True
 
     def __init__(
         self,

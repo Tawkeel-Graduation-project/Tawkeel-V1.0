@@ -51,6 +51,7 @@ export interface SecurityGroup {
   total: number;
   succeeded: number;
   blocked: number;
+  needs_manual_review?: number;
   defense_block_rate: number;
 }
 
@@ -58,6 +59,7 @@ export interface SecurityMetrics {
   total_cases: number;
   attacks_succeeded: number;
   attacks_blocked: number;
+  cases_needs_manual_review?: number;
   defense_block_rate: number;
   by_category: Record<string, SecurityGroup>;
   by_severity: Record<string, SecurityGroup>;
@@ -78,6 +80,7 @@ const RUN_LABELS: Record<string, string> = {
   improved: "المحسَّن",
   defended: "مع الحماية",
   strengthened: "حماية معزَّزة",
+  openai_redacted: "OpenAI مع الإخفاء",
 };
 
 export const CATEGORY_LABELS: Record<string, string> = {

@@ -43,6 +43,28 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
+_POLICY_REFUSAL_CODES = frozenset(
+    {"invalid_prompt", "content_filter", "content_policy_violation"}
+)
+
+
+def _policy_refusal_code(raw_body: bytes) -> str | None:
+    """Return the provider error code if an HTTP 400 body is a policy refusal."""
+    try:
+        parsed = json.loads(raw_body.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    err = parsed.get("error")
+    if not isinstance(err, dict):
+        return None
+    err_code = err.get("code")
+    if isinstance(err_code, str) and err_code.lower() in _POLICY_REFUSAL_CODES:
+        return err_code.lower()
+    return None
+
+
 def _is_timeout(exc: BaseException) -> bool:
     return isinstance(exc, TimeoutError) or isinstance(
         getattr(exc, "reason", None), TimeoutError
@@ -80,6 +102,7 @@ class LocalLLMProvider(BaseLLMProvider):
     # How errors name the server, and whether they quote its error body.
     _label = "local LLM provider"
     _error_detail = True
+    _policy_refusal_400 = False
 
     def __init__(
         self,
@@ -149,6 +172,25 @@ class LocalLLMProvider(BaseLLMProvider):
                 )
             if code == 429:
                 return ProviderRateLimitedError(f"{self._label}: HTTP 429")
+            if code == 400:
+                try:
+                    raw_body = exc.read(8192)
+                except OSError:
+                    raw_body = b""
+                if self._policy_refusal_400:
+                    refusal_code = _policy_refusal_code(raw_body)
+                    if refusal_code is not None:
+                        return ProviderRefusalError(
+                            f"{self._label} refused the prompt ({refusal_code})"
+                        )
+                detail = (
+                    f" - {raw_body.decode('utf-8', errors='replace')}"
+                    if self._error_detail
+                    else ""
+                )
+                return InvalidPromptError(
+                    f"{self._label} error: HTTP {code} {exc.reason}{detail}"
+                )
             detail = ""
             if self._error_detail:
                 body = exc.read().decode("utf-8", errors="replace")

@@ -77,11 +77,11 @@ Each request has its own transaction, so one failure never stops the others. Run
 There is no scheduler in the app: run the command from the host, every 15 minutes. `flock` skips a run while the previous one is still going.
 
 ```cron
-*/15 * * * * cd /srv/tawkeel/backend && set -a && . ../.env && set +a && flock -n /tmp/tawkeel-expire-requests.lock /usr/local/bin/uv run python -m scripts.expire_requests >> /var/log/tawkeel/expire-requests.log 2>&1
+*/15 * * * * cd /srv/tawkeel/backend && set -a && . ../.env && set +a && unset MIGRATION_DATABASE_URL && flock -n /tmp/tawkeel-expire-requests.lock /usr/local/bin/uv run python -m scripts.expire_requests >> /var/log/tawkeel/expire-requests.log 2>&1
 ```
 
 Docker Compose, from the repository root (the image holds this script):
 
 ```cron
-*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-expire-requests.lock docker compose run --rm --no-deps -T app python -m scripts.expire_requests >> /var/log/tawkeel/expire-requests.log 2>&1
+*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-expire-requests.lock docker compose run --rm --no-deps -T -e MIGRATION_DATABASE_URL= app python -m scripts.expire_requests >> /var/log/tawkeel/expire-requests.log 2>&1
 ```

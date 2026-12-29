@@ -59,16 +59,18 @@ sudo install -d -m 0700 -o 10001 -g 10001 /srv/tawkeel-backups
 **4. Make the first backup by hand:**
 
 ```bash
-docker compose run --rm --no-deps -v /srv/tawkeel-backups:/backups app python -m scripts.backup_database
+docker compose run --rm --no-deps -v /srv/tawkeel-backups:/backups -e MIGRATION_DATABASE_URL= app python -m scripts.backup_database
 ```
 
 It prints counts only, for example `{"backup": "tawkeel-20270101T003000Z", "bytes": 29294243, "deleted_old": 0, "images": 48, "rows": 2990}`.
 
+`-e MIGRATION_DATABASE_URL=` keeps the table owner's URL out of jobs that don't migrate ([setup.md](setup.md)).
+
 **5. Schedule it.** `sudo crontab -e` on the server (times are the server's):
 
 ```cron
-30 2 * * * cd /srv/tawkeel && docker compose run --rm --no-deps -T -v /srv/tawkeel-backups:/backups app python -m scripts.backup_database >> /var/log/tawkeel/backup.log 2>&1
-*/10 * * * * cd /srv/tawkeel && docker compose run --rm --no-deps -T -v /srv/tawkeel-backups:/backups app python -m scripts.deletion_list save >> /var/log/tawkeel/deletion-list.log 2>&1
+30 2 * * * cd /srv/tawkeel && docker compose run --rm --no-deps -T -v /srv/tawkeel-backups:/backups -e MIGRATION_DATABASE_URL= app python -m scripts.backup_database >> /var/log/tawkeel/backup.log 2>&1
+*/10 * * * * cd /srv/tawkeel && docker compose run --rm --no-deps -T -v /srv/tawkeel-backups:/backups -e MIGRATION_DATABASE_URL= app python -m scripts.deletion_list save >> /var/log/tawkeel/deletion-list.log 2>&1
 ```
 
 **6. Restore this first backup** as in [Monthly restore check](#monthly-restore-check). Until then you don't know that you hold the right private key.
@@ -145,7 +147,7 @@ sudo install -m 0400 -o 10001 /dev/stdin /dev/shm/backup.key
 **7. Restore** (use your backup's name):
 
 ```bash
-docker compose -p tawkeel-restored run --rm --no-deps -v /srv/tawkeel-backups:/backups:ro -v /dev/shm/backup.key:/backup.key:ro app python -m scripts.restore_database /backups/tawkeel-20270101T003000Z --identity /backup.key --deletions /backups/deletions.json
+docker compose -p tawkeel-restored run --rm --no-deps -v /srv/tawkeel-backups:/backups:ro -v /dev/shm/backup.key:/backup.key:ro -e MIGRATION_DATABASE_URL= app python -m scripts.restore_database /backups/tawkeel-20270101T003000Z --identity /backup.key --deletions /backups/deletions.json
 ```
 
 **8. Remove the key,** whatever step 7 said:
@@ -174,11 +176,11 @@ Nothing is written until the checksums, the versions, the deletion list and the 
 The app and every cron job stay off until someone has checked the data. **`expire_requests` is the dangerous one:** every request that got old during the outage would be closed at once, and both sides notified.
 
 1. **Read the counts** the restore printed. `rows` and `images` are what the backup had. `users_deleted`, `images_deleted`: deletions applied again. `users_not_in_backup`: they registered after the backup, nothing to do.
-2. **Newer code than the backup?** Only now, move to it and run `uv run alembic upgrade head` from `backend/`.
+2. **Newer code than the backup?** Only now, move to it and run `uv run alembic upgrade head` from `backend/`. The container migrates when it starts (step 4), but step 3 already needs the new tables.
 3. **Delete the old guest sessions again,** before the app starts. The deletion list does not name guests, so the guest chats that the cleanup deleted after the backup are back until this runs:
 
 ```bash
-docker compose -p tawkeel-restored run --rm --no-deps app python -m scripts.cleanup_guests
+docker compose -p tawkeel-restored run --rm --no-deps -e MIGRATION_DATABASE_URL= app python -m scripts.cleanup_guests
 ```
 
 4. **Start the app** and check it. `/health` must answer 200. That only proves the app runs, not that it reaches the database or that the data is there, so do step 5 too:
@@ -192,7 +194,7 @@ docker compose -p tawkeel-restored up -d --wait && curl -i http://localhost:8000
 7. **Requests that would expire.** This changes nothing and prints how many:
 
 ```bash
-docker compose -p tawkeel-restored run --rm --no-deps app python -m scripts.expire_requests --dry-run
+docker compose -p tawkeel-restored run --rm --no-deps -e MIGRATION_DATABASE_URL= app python -m scripts.expire_requests --dry-run
 ```
 
    Many? The lawyers had no chance to answer during the outage. Set `REQUEST_EXPIRE_AFTER_HOURS` higher for a few days (at most 720), and run the dry run again.
@@ -219,7 +221,7 @@ A new kind of deletion that must survive a restore has to be added to `services/
 - *It lists user ids:* the rules refuse them, because the lawyer has an open case in the restored data. They were deleted with no open case, so the case ended after the backup. No screen closes a case yet, so ask a backend developer to check it and close it. Then run the command below; it is safe to run again.
 
 ```bash
-docker compose -p tawkeel-restored run --rm --no-deps -v /srv/tawkeel-backups:/backups app python -m scripts.deletion_list reapply
+docker compose -p tawkeel-restored run --rm --no-deps -v /srv/tawkeel-backups:/backups -e MIGRATION_DATABASE_URL= app python -m scripts.deletion_list reapply
 ```
 
 **How long deleted data stays in backups:** until the last backup that holds it is deleted, at most `BACKUP_RETENTION_DAYS` (14) days, encrypted, on both machines. The privacy notice must say so.

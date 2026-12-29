@@ -30,9 +30,9 @@ import {
 } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import {
-  REQUEST_STATUS_LABELS,
-  REQUEST_STATUS_MESSAGES,
   canChooseAnotherLawyer,
+  requestStatusLabel,
+  requestStatusMessage,
   type RequestStatus,
 } from "@/lib/requests/status";
 import { RequestStatusBadge, formatRequestDate } from "@/components/requests/request-status-badge";
@@ -170,7 +170,7 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
             ? "اختر محامياً آخر. سيُرسل إليه الملخص نفسه الذي وافقت عليه."
             : "اختر محامياً واحداً لإرسال ملخصك الموافق عليه إليه."
       }
-      action={intake.request && !choosingAgain ? <RequestStatusBadge status={intake.request.status} /> : null}
+      action={intake.request && !choosingAgain ? <RequestStatusBadge status={intake.request.status} label={requestStatusLabel(intake.request)} /> : null}
     />
   );
 
@@ -195,8 +195,8 @@ export function LawyerSelection({ intake, token, onChange }: LawyerSelectionProp
       <Card id="lawyer-selection" className="mt-4">
         {header}
         <CardBody className="space-y-3">
-          <Alert tone={STATUS_ALERT_TONES[request.status]} title={`طلبك إلى ${lawyerName}: ${REQUEST_STATUS_LABELS[request.status]}`}>
-            {REQUEST_STATUS_MESSAGES[request.status]}
+          <Alert tone={STATUS_ALERT_TONES[request.status]} title={`طلبك إلى ${lawyerName}: ${requestStatusLabel(request)}`}>
+            {requestStatusMessage(request)}
             {request.status === "declined" && request.declineReason ? (
               <span className="mt-1 block">
                 <span className="font-semibold">سبب الاعتذار: </span>

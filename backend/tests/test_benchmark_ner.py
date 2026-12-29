@@ -47,14 +47,19 @@ def test_scrum_530_token_level_labels_are_read() -> None:
 
 
 def test_scrum_530_rules_and_model_together_on_a_text() -> None:
+    bare_text = "هالة منصور اتصلت بالمكتب أمس"
+
+    def bare_pipeline(text: str) -> list[dict]:
+        return [{"entity_group": "PERS", "start": 0, "end": 10, "score": 0.98}]
+
     case = {
         "id": "A",
-        "text": TEXT,
-        "spans": [{"type": "person", "start": 4, "end": 14, "text": "هالة منصور"}],
+        "text": bare_text,
+        "spans": [{"type": "person", "start": 0, "end": 10, "text": "هالة منصور"}],
     }
     rules_only = evaluate([case], RuleBasedDetector())
     combined = evaluate(
-        [case], CombinedDetector([RuleBasedDetector(), NerDetector(fake_pipeline)])
+        [case], CombinedDetector([RuleBasedDetector(), NerDetector(bare_pipeline)])
     )
     assert rules_only["per_type"]["person"]["fully_hidden"] == 0
     assert combined["per_type"]["person"]["fully_hidden"] == 1

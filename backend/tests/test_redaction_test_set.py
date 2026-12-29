@@ -24,9 +24,9 @@ SET_PATH = (
     / "redaction_test_set.jsonl"
 )
 
-# The detector's types, plus three the story SCRUM-481 asks for but the
-# detector does not support yet. SCRUM-536 reports those as gaps.
-NOT_YET_DETECTED = {"case_number", "iban", "car_plate"}
+# The detector's types, plus two the story SCRUM-481 asks for but the
+# detector does not support yet (covered in PR #598). SCRUM-536 reports those as gaps.
+NOT_YET_DETECTED = {"case_number", "iban"}
 ALLOWED_TYPES = {entity.value for entity in EntityType} | NOT_YET_DETECTED
 KINDS = {"chat_question", "intake_message", "case_note"}
 REGISTERS = {"formal", "colloquial", "mixed"}

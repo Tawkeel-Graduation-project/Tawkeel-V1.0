@@ -36,10 +36,18 @@ from services.llm.redaction.labels import (
     LABELS,
     EntityType,
     entity_for_label,
+    fold_label,
     neutral_word,
     placeholder_for,
 )
-from services.llm.redaction.normalize import lookup_key, normalize, to_ascii_digits
+from services.llm.redaction.normalize import (
+    CAR_PLATE_SEP_CLASS,
+    CAR_PLATE_STRIP_RE,
+    VEHICLE_NOUN_RE_FRAG,
+    lookup_key,
+    normalize,
+    to_ascii_digits,
+)
 from services.llm.redaction.scope import RedactionScope, current_scope
 from services.llm.redaction.store import (
     InMemoryPlaceholderStore,
@@ -56,8 +64,16 @@ _OPENS = "[［【"
 _CLOSES = "]］】"
 _DIGIT = "[0-9٠-٩۰-۹]"
 _HSPACE = " \t "
+_LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
+_LETTER_VARIANTS = {"ا": "اأإآٱ", "ه": "هة", "ي": "يى"}
+
+
+def _label_part_pattern(part: str) -> str:
+    return "".join(_LETTER_CLASSES.get(ch, re.escape(ch)) for ch in fold_label(part))
+
+
 _LABEL_RE = "|".join(
-    r"[ \t _]*".join(map(re.escape, entry.label.split("_")))
+    r"[ \t _]*".join(_label_part_pattern(p) for p in entry.label.split("_"))
     for entry in sorted(LABELS.values(), key=lambda e: -len(e.label))
 )
 _PLACEHOLDER = re.compile(
@@ -67,8 +83,14 @@ _PLACEHOLDER = re.compile(
     rf"(?P<num>{_DIGIT}{{1,6}})(?!{_DIGIT})"
     rf"(?:[{_HSPACE}]*(?P<close>[{re.escape(_CLOSES)}]))?"
 )
-_LABEL_PARTS = [entry.label.split("_") for entry in LABELS.values()]
-_LABEL_STARTS = frozenset(parts[0][0] for parts in _LABEL_PARTS)
+_LABEL_PARTS = [
+    [fold_label(p) for p in entry.label.split("_")] for entry in LABELS.values()
+]
+_LABEL_STARTS = frozenset(
+    ch
+    for parts in _LABEL_PARTS
+    for ch in _LETTER_VARIANTS.get(parts[0][0], parts[0][0])
+)
 _TAIL = re.compile(rf"[{_HSPACE}_ـ\-]*(?:{_DIGIT}{{1,6}}[{_HSPACE}]*)?")
 _MAX_HELD = 64  # never hold back more than this while a placeholder may be split
 
@@ -112,7 +134,7 @@ def _consume_label(text: str, parts: list[str]) -> int | None:
         for ch in part:
             if i == len(text):
                 return -1
-            if text[i] != ch:
+            if fold_label(text[i]) != ch:
                 return None
             i += 1
     return i
@@ -252,7 +274,19 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 # --- finding values already mapped ---------------------------------------------
 
 _MARKS = "[ً-ٰٟـ]*"
-_LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
+_CAR_PLATE_SEP = rf"(?:{CAR_PLATE_SEP_CLASS}|\\[nrt])*"
+_CAR_PLATE_SPLIT_RE = re.compile(r"^([^\d]+)(\d{3,4})$")
+_VEHICLE_CUE_BEFORE_RE = re.compile(
+    rf"(?<!\w)(?:رقم(?:ها|ه)?|{VEHICLE_NOUN_RE_FRAG})[^.!؟\n؛]{{0,24}}$"
+)
+_VEHICLE_CUE_AFTER_RE = re.compile(
+    r"^[ \t\u00a0]*(?:هي[ \t\u00a0]+)?(?:نمر[ةه]|لوح[ةه]|رقم)[ \t\u00a0]+"
+    r"(?:عربيت|سيارت|(?:ال)?عربي[ةه]|(?:ال)?سيار[ةه])"
+)
+_CURRENCY_AFTER_RE = re.compile(r"^[ \t\u00a0]*(?:جنيه|جنيها|الف|ألف|مليون)(?!\w)")
+_PLATE_INV_ANY_RE = re.compile(
+    r"[\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
+)
 _DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
 
 
@@ -280,8 +314,42 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
     if not norm:
         return None
     if entity_type in _DIGIT_ONLY and norm.isdigit():
-        body = r"[ \t\-]*".join(_digit_class(d) for d in norm)
+        sep = (
+            r"(?:[ \t\r\n\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
+            r"\u200b-\u200f\u061c\ufeff\-\u2010-\u2014/.)]|\\{1,2}[nrt]){0,8}"
+        )
+        body = sep.join(_digit_class(d) for d in norm)
         return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
+    if entity_type is EntityType.CAR_PLATE:
+        compact = CAR_PLATE_STRIP_RE.sub("", norm)
+        if not compact:
+            return None
+        m_cp = _CAR_PLATE_SPLIT_RE.fullmatch(compact)
+        if m_cp is None:
+            body = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in compact) + _MARKS
+            start = (
+                r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
+                if _is_word(compact[0])
+                else ""
+            )
+            end = r"(?![^\W_])" if _is_word(compact[-1]) else ""
+            return re.compile(start + body + end)
+        letters, digits = m_cp.groups()
+        digits_pat = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in digits)
+        letters_joined_pat = _CAR_PLATE_SEP.join(_char_pattern(ch) for ch in letters)
+        l_start = r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
+        d_start = rf"(?<!{_DIGIT})"
+        branches = [
+            f"{l_start}{letters_joined_pat}{_CAR_PLATE_SEP}{digits_pat}(?!{_DIGIT}){_MARKS}",
+            f"{d_start}{digits_pat}{_CAR_PLATE_SEP}{letters_joined_pat}(?![^\\W_]){_MARKS}",
+        ]
+        return re.compile("(?:" + "|".join(branches) + ")")
+    if entity_type is EntityType.PERSON and norm == "علي":
+        # Never match preposition "على" (alif maqsura) for stored 1-word "علي".
+        return re.compile(
+            r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
+            rf"ع{_MARKS}ل{_MARKS}ي{_MARKS}(?![^\W_])"
+        )
     body = _MARKS.join(_char_pattern(ch) for ch in norm) + _MARKS
     # A word start, also after one attached letter ("وأحمد", "بـأحمد").
     start = (
@@ -425,6 +493,326 @@ def _non_overlapping(hits: list[_Hit]) -> list[_Hit]:
     return sorted(chosen, key=lambda h: h.start)
 
 
+_EG_PLATE_LETTERS: frozenset[str] = frozenset("ابجدرسصطعفقكلمنهوي")
+_ENGINE_SI_TAIL_RE = re.compile(
+    r"^[\s\u200b-\u200f\u0640\.\-]*س[\u0640\u200b-\u200f]*[يى]"
+)
+_COMMON_AR_PLATE_WORDS: frozenset[str] = frozenset(
+    {
+        "سلف",
+        "سكن",
+        "سفر",
+        "نفع",
+        "منع",
+        "قطع",
+        "كسر",
+        "ملك",
+        "هدم",
+        "هرب",
+        "وصل",
+        "امر",
+        "صك",
+        "قيد",
+        "ملف",
+        "ورق",
+        "كتب",
+        "سجن",
+        "قتل",
+        "سرق",
+        "رهن",
+        "وقف",
+        "هبه",
+        "وصي",
+        "مهر",
+        "بدل",
+        "سدس",
+        "عشر",
+        "مئه",
+        "دول",
+        "صرف",
+        "جمع",
+        "فرق",
+        "ربح",
+        "نقد",
+        "نصر",
+        "اجل",
+        "سلب",
+        "منح",
+        "رفع",
+        "عام",
+        "مصر",
+        "من",
+        "في",
+        "عن",
+        "مع",
+        "علي",
+        "الي",
+        "قبل",
+        "بعد",
+        "حول",
+        "بين",
+        "عند",
+        "لدي",
+        "فوق",
+        "تحت",
+        "نحو",
+        "دون",
+        "بلا",
+        "غير",
+        "سوي",
+        "كل",
+        "بعض",
+        "نفس",
+        "ذات",
+        "عقد",
+        "رقم",
+        "بند",
+        "نص",
+        "فصل",
+        "باب",
+        "قسم",
+        "سنه",
+        "شهر",
+        "يوم",
+        "اجر",
+        "سعر",
+        "ثمن",
+        "قسط",
+        "الف",
+        "متر",
+        "دور",
+        "شقه",
+        "برج",
+        "نوع",
+        "لون",
+        "خط",
+        "ربع",
+        "نصف",
+        "فقط",
+        "بس",
+        "مش",
+        "حد",
+        "ده",
+        "دي",
+        "هو",
+        "هي",
+        "هم",
+        "كان",
+        "لم",
+        "لن",
+        "لو",
+        "هل",
+        "قد",
+        "او",
+        "لا",
+        "ما",
+        "تم",
+        "بها",
+        "له",
+        "لها",
+        "ومن",
+        "وفي",
+        "وعن",
+        "بن",
+        "سن",
+        "حق",
+        "رد",
+        "مد",
+        "عد",
+        "صف",
+        "جد",
+        "يد",
+        "اب",
+        "ام",
+        "اخ",
+        "عم",
+        "خال",
+        "عمل",
+        "شغل",
+        "اسم",
+        "بيع",
+        "دفع",
+        "نقل",
+        "جيب",
+        "فان",
+        "كيا",
+        "فضي",
+        "بني",
+        "بيج",
+        "لتر",
+        "فئه",
+        "غاز",
+        "كاش",
+        "اول",
+        "طن",
+        "عده",
+        "كم",
+        "كيل",
+        "حكم",
+        "شرط",
+        "خاص",
+        "اخر",
+        "انا",
+        "عدد",
+        "مده",
+        "طلب",
+        "طعن",
+        "سند",
+        "رسم",
+        "رفض",
+        "صلح",
+        "فسخ",
+        "كشف",
+        "عجز",
+        "دين",
+        "بيض",
+        "سود",
+        "حمر",
+        "زرق",
+        "خضر",
+        "صفر",
+        "وقت",
+        "حين",
+        "مدي",
+        "اصل",
+        "فرع",
+        "جزء",
+        "عمر",
+        "بيت",
+        "دار",
+        "سوق",
+        "محل",
+        "بنك",
+        "نور",
+        "امن",
+        "سلم",
+        "حرب",
+        "عدل",
+        "علم",
+        "فهم",
+        "عقل",
+        "روح",
+        "جسم",
+        "طب",
+        "الم",
+        "نوم",
+        "حلم",
+        "صوت",
+        "قول",
+        "حرف",
+        "لفظ",
+        "خبر",
+        "سر",
+        "صدق",
+        "وعد",
+        "عهد",
+        "شرف",
+        "عرض",
+        "نسب",
+        "ولد",
+        "بنت",
+        "ابن",
+        "زوج",
+        "اهل",
+        "قوم",
+        "شعب",
+        "وطن",
+        "بلد",
+        "مدن",
+        "قري",
+        "عرب",
+        "شرق",
+        "غرب",
+        "جنب",
+        "وسط",
+        "حجم",
+        "قدر",
+        "كيف",
+        "اين",
+        "متي",
+        "لما",
+        "اذا",
+        "اذ",
+        "ان",
+        "كي",
+        "بل",
+        "ثم",
+        "اما",
+        "الا",
+        "خلا",
+        "عدا",
+        "رب",
+    }
+)
+
+
+def _is_joined_common_plate_allowed(
+    text: str, start: int, end: int, row_value: str
+) -> bool:
+    """Require a vehicle cue only for stored plates without non-mark
+    separators or obfuscation chars whose letters form a real/common Arabic word
+    (prevents 'عام 2024', 'مصر 2025', 'من 500' while catching repeated 'أبج 1234')."""
+    norm = normalize(EntityType.CAR_PLATE, row_value)
+    m_cp = _CAR_PLATE_SPLIT_RE.fullmatch(norm)
+    if m_cp is None:
+        return True
+    letters = m_cp.group(1)
+    raw_match = text[start:end]
+    # Any invisible/bidi char inside the match signals obfuscation, not prose.
+    if _PLATE_INV_ANY_RE.search(raw_match):
+        return True
+    letter_indices = [
+        i
+        for i, ch in enumerate(raw_match)
+        if ("\u0621" <= ch <= "\u063f")
+        or ("\u0641" <= ch <= "\u064a")
+        or (ch.isascii() and ch.isalpha())
+    ]
+    if len(letter_indices) != len(letters):
+        return True
+    for i in range(len(letter_indices) - 1):
+        between = raw_match[letter_indices[i] + 1 : letter_indices[i + 1]]
+        if any(
+            not ("\u064b" <= c <= "\u065f" or c in ("\u0670", "\u0640"))
+            for c in between
+        ):
+            return True
+    if letters == "سي":
+        after_tail = text[end : end + 16]
+        digits_str = m_cp.group(2)
+        is_round_eng = (
+            digits_str.isdigit()
+            and 1000 <= int(digits_str) <= 6000
+            and int(digits_str) % 100 == 0
+        )
+        if is_round_eng and _ENGINE_SI_TAIL_RE.match(after_tail):
+            return False
+        return True
+    if letters not in _COMMON_AR_PLATE_WORDS and all(
+        ch in _EG_PLATE_LETTERS for ch in letters
+    ):
+        return True
+    before = text[max(0, start - 48) : start]
+    after = text[end : end + 40]
+    if _VEHICLE_CUE_AFTER_RE.search(after):
+        return True
+    if _VEHICLE_CUE_BEFORE_RE.search(before):
+        if _CURRENCY_AFTER_RE.search(after) and re.search(
+            r"(?:بعت|اتباعت|دفعت|سعر|ثمن)", before
+        ):
+            return False
+        if letters == "في" and re.search(r"اتباعت|اتفصلت|اشتغلت|اشتريت|بعت", before):
+            return False
+        return True
+    return False
+
+
+_ALI_PREP_AFTER_RE = re.compile(
+    r"^[ \t\u00a0]+(?:(?:سبيل|اساس|أساس|وشك|علم|خلاف|درايه|دراية|ذمه|ذمة|قيد"
+    r"|حق|الشركه|الشركة|العقد|العمل|الموقع|النقل|الاجر|الأجر)(?![^\W_]))"
+)
+
+
 def _redact(
     text: str,
     spans: list[_Hit],
@@ -433,11 +821,23 @@ def _redact(
 ) -> str:
     hits = list(spans)
     for row, pattern in patterns:
-        hits += [
-            _Hit(m.start(), m.end(), row.entity_type, row.placeholder, m.group())
-            for m in pattern.finditer(text)
-            if m.end() > m.start()
-        ]
+        is_plate = row.entity_type is EntityType.CAR_PLATE
+        is_ali = (
+            row.entity_type is EntityType.PERSON
+            and normalize(EntityType.PERSON, row.value) == "علي"
+        )
+        for m in pattern.finditer(text):
+            if m.end() <= m.start():
+                continue
+            if is_plate and not _is_joined_common_plate_allowed(
+                text, m.start(), m.end(), row.value
+            ):
+                continue
+            if is_ali and _ALI_PREP_AFTER_RE.match(text[m.end() : m.end() + 24]):
+                continue
+            hits.append(
+                _Hit(m.start(), m.end(), row.entity_type, row.placeholder, m.group())
+            )
     chosen = _non_overlapping(hits)
 
     out: list[str] = []

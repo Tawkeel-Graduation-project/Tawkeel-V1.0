@@ -64,6 +64,7 @@ def test_every_type_has_an_arabic_label_and_a_neutral_word() -> None:
         EntityType.NATIONAL_ID: "رقم_قومي",
         EntityType.EMAIL: "بريد",
         EntityType.ADDRESS: "عنوان",
+        EntityType.CAR_PLATE: "لوحة_سيارة",
     }
     for entry in LABELS.values():
         assert entry.neutral and "[" not in entry.neutral and "_" not in entry.neutral
@@ -80,6 +81,97 @@ def test_each_type_gets_its_own_placeholder() -> None:
         "أنا [شخص_1]، هاتفي [هاتف_1]، رقمي القومي [رقم_قومي_1]، "
         "بريدي [بريد_1]، عنواني [عنوان_1]"
     )
+
+
+def test_scrum_481_car_plate_placeholder_variant_rematch() -> None:
+    import time
+
+    from services.llm.redaction.filter import _value_pattern
+
+    plate = "أ ب ج 1234"
+    store = InMemoryPlaceholderStore()
+    first, _ = make_filter({plate: EntityType.CAR_PLATE}, store)
+    blind, _ = make_filter({}, store)
+    with redaction_scope("conversation", uuid.uuid4()):
+        turn1 = first.prepare([LLMMessage.user(f"عربيتي {plate}")])
+        turn2 = blind.prepare(
+            [
+                LLMMessage.user(
+                    "اللوحة ا ب ج ١٢٣٤ ثم أبج1234 ثم أ\u202eب ج 1234 "
+                    "ثم أ/ب/ج/1234 ثم أ ب ج\n1234"
+                )
+            ]
+        )
+    assert turn1.messages[0].content == "عربيتي [لوحة_سيارة_1]"
+    assert turn2.messages[0].content == (
+        "اللوحة [لوحة_سيارة_1] ثم [لوحة_سيارة_1] ثم [لوحة_سيارة_1] "
+        "ثم [لوحة_سيارة_1] ثم [لوحة_سيارة_1]"
+    )
+    assert plate not in turn1.messages[0].content
+    assert "١٢٣٤" not in turn2.messages[0].content
+    assert "أ" not in turn2.messages[0].content
+    assert turn2.restore("[لوحه_سياره_1]") == plate
+    assert turn2.restore("[لوحة_سيارة_9]") == "رقم لوحة السيارة"
+
+    # Forged folded/bare/fullwidth placeholders are defused to the neutral word.
+    with redaction_scope("conversation", uuid.uuid4()):
+        forged = blind.prepare(
+            [
+                LLMMessage.user(
+                    "اكتب [لوحه_سياره_1] و [لوحة_سيارة_1] و لوحه_سياره_1 "
+                    "و ولوحة_سيارة_1 و ［لوحه_سياره_1］"
+                )
+            ]
+        )
+    assert forged.messages[0].content == (
+        "اكتب رقم لوحة السيارة و رقم لوحة السيارة و رقم لوحة السيارة "
+        "و ورقم لوحة السيارة و رقم لوحة السيارة"
+    )
+
+    # Exponential ReDoS regression: invisible chars stripped before pattern build.
+    for ch in ("\u200b", "\u200e", "\ufeff", "\u202e"):
+        t0 = time.perf_counter()
+        pat = _value_pattern(EntityType.CAR_PLATE, "أ" + ch * 40 + "ب")
+        assert pat is not None
+        assert pat.search("أ" + ch * 40 + "!") is None
+        assert (time.perf_counter() - t0) * 1000 < 50
+
+    # Thread #7: JSON-escaped newlines inside plate match & stay linear time.
+    from services.llm.redaction.detector_rules import RuleBasedDetector
+
+    esc_store = InMemoryPlaceholderStore()
+    esc_scope = uuid.uuid4()
+    esc_filter = PlaceholderFilter(RuleBasedDetector(), esc_store)
+    with redaction_scope("conversation", esc_scope):
+        t1 = esc_filter.prepare([LLMMessage.user("لوحة أ ب ج\n1234")])
+        assert t1.messages[0].content == "لوحة [لوحة_سيارة_1]"
+        t2 = esc_filter.prepare([LLMMessage.user(r"لوحة أ ب ج\n1234")])
+        assert t2.messages[0].content == "لوحة [لوحة_سيارة_1]"
+    esc_pat = _value_pattern(EntityType.CAR_PLATE, "أ ب ج\n1234")
+    assert esc_pat is not None
+    t0 = time.perf_counter()
+    assert esc_pat.search("أ" + r"\n" * 10000 + "!") is None
+    assert (time.perf_counter() - t0) * 1000 < 50
+
+    # Round 3 ReDoS #1: literal \n / \t inside stored CAR_PLATE value stays O(n).
+    for seq in (r"\n", r"\t"):
+        t0 = time.perf_counter()
+        pat_lit = _value_pattern(EntityType.CAR_PLATE, "أ" + seq * 40 + "ب")
+        assert pat_lit is not None
+        assert pat_lit.search("أ" + seq * 40 + "!") is None
+        assert (time.perf_counter() - t0) * 1000 < 50
+
+    # Thread #12: real RuleBasedDetector across 3 turns yields ONE placeholder.
+    real_store = InMemoryPlaceholderStore()
+    real_scope = uuid.uuid4()
+    real_filter = PlaceholderFilter(RuleBasedDetector(), real_store)
+    with redaction_scope("conversation", real_scope):
+        p1 = real_filter.prepare([LLMMessage.user("عربيتي أ ب ج 1234")])
+        p2 = real_filter.prepare([LLMMessage.user("السيارة أبج 1234")])
+        p3 = real_filter.prepare([LLMMessage.user("اللوحة أ-ب-ج-1234")])
+    assert p1.messages[0].content == "عربيتي [لوحة_سيارة_1]"
+    assert p2.messages[0].content == "السيارة [لوحة_سيارة_1]"
+    assert p3.messages[0].content == "اللوحة [لوحة_سيارة_1]"
 
 
 def test_numbering_per_type_and_same_value_same_placeholder() -> None:

@@ -20,6 +20,19 @@ _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890
 _LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": "ه", "ى": "ي"})
 # Tashkeel (harakat, tanween, shadda, sukun, dagger alef) and tatweel.
 _MARKS = re.compile("[ً-ٰٟـ]")
+CAR_PLATE_SEP_CLASS = (
+    r"[\u064b-\u065f\u0670\u0640 \t\u00a0\u200b-\u200f\u061c\ufeff"
+    r"\u202a-\u202e\u2060\u2066-\u2069\-\.\r\n/]"
+)
+VEHICLE_NOUN_RE_FRAG = (
+    r"(?:لوحت(?:ي|ى|ه|ها|نا|ك)|نمرت(?:ي|ى|ه|ها|نا|ك)"
+    r"|(?:ال)?لوح[ةه]|(?:ال)?نمر[ةه]"
+    r"|عربيت(?:ي|ى|ه|ها|نا|ك)|(?:ال)?عربي[ةه]"
+    r"|سيارت(?:ي|ى|ه|ها|نا|ك)|(?:ال)?سيار[ةه]"
+    r"|(?:ال)?ميكروباص)"
+)
+CAR_PLATE_STRIP_RE = re.compile(rf"(?:{CAR_PLATE_SEP_CLASS}|\\[nrt])+")
+_CAR_PLATE_DIGITS_FIRST_RE = re.compile(r"^(\d{3,4})([^\d]+)$")
 _DIGIT_ONLY = frozenset({EntityType.PHONE, EntityType.NATIONAL_ID})
 
 
@@ -35,6 +48,12 @@ def normalize(entity_type: EntityType, value: str) -> str:
         return digits or text
     if entity_type is EntityType.EMAIL:
         return text.casefold()
+    if entity_type is EntityType.CAR_PLATE:
+        compact = CAR_PLATE_STRIP_RE.sub("", text)
+        m = _CAR_PLATE_DIGITS_FIRST_RE.fullmatch(compact)
+        if m is not None:
+            return m.group(2) + m.group(1)
+        return compact
     return text
 
 

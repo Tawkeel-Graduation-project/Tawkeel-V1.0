@@ -36,7 +36,8 @@ VALUES = {
 
 # Anything that would still show a placeholder (or a piece of one).
 LEFTOVER = re.compile(
-    r"[\[［【]\s*(شخص|هاتف|رقم[ _]*قومي|بريد|عنوان)|(شخص|هاتف|بريد|عنوان)_\d"
+    r"[\[［【]\s*(شخص|هاتف|رقم[ _]*قومي|بريد|عنوان|لوح[ةه][ _]*سيار[ةه])"
+    r"|(شخص|هاتف|بريد|عنوان|لوح[ةه]_سيار[ةه])_\d"
 )
 
 
@@ -129,6 +130,8 @@ def test_two_word_label_variants(call, written) -> None:
         ("[رقم_قومي_5]", "الرقم القومي"),
         ("[بريد_1]", "البريد الإلكتروني"),
         ("[عنوان_7]", "العنوان"),
+        ("[لوحة_سيارة_3]", "رقم لوحة السيارة"),
+        ("[لوحه_سياره_3]", "رقم لوحة السيارة"),
         ("شخص_12", "الشخص"),
     ],
 )
@@ -224,6 +227,24 @@ def test_stream_gives_everything_at_the_end(call) -> None:
 
 def test_stream_with_no_pieces(call) -> None:
     assert list(call.restore_stream(iter([]))) == []
+
+
+def test_scrum_481_streamed_car_plate_folded_restore() -> None:
+    plate = "أ ب ج 1234"
+    f = PlaceholderFilter(
+        FakeDetector({plate: EntityType.CAR_PLATE}), InMemoryPlaceholderStore()
+    )
+    with redaction_scope("conversation", uuid.uuid4()):
+        c = f.prepare([LLMMessage.user(f"لوحتي {plate}")])
+    for raw, expected in (
+        ("رقم [لوحه_سياره_1] مسجل", f"رقم {plate} مسجل"),
+        ("رقم [لوحه_سياره_9] مسجل", "رقم رقم لوحة السيارة مسجل"),
+    ):
+        for pieces in every_split(raw):
+            out = list(c.restore_stream(iter(pieces)))
+            assert "".join(out) == expected, pieces
+            for piece in out:
+                assert not LEFTOVER.search(piece), (pieces, piece)
 
 
 # --- JSON replies (structured output) ----------------------------------------

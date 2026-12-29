@@ -7,7 +7,7 @@ What each core AI feature does, what drives it, how it is tested and where it fa
 | [Legal assistant](#1-legal-assistant) | Yes, plus an embedding model | Right article in the top 5 for 34 of 35 questions, in the top 3 for 32 of 35 |
 | [Intake agent](#2-intake-agent) | Yes, to read answers and write the summary | None yet (SCRUM-430 is in progress) |
 | [Lawyer matching](#3-lawyer-matching) | No, fixed rules | Not a scored feature; checked by scenario tests |
-| [Redaction](#4-redaction) | No, fixed rules | 31 of 40 texts with identifiers still show at least one |
+| [Redaction](#4-redaction) | No, fixed rules | 10 of 40 texts still leak (only pending email PR #563 + case/IBAN PR #598); 0/20 over-redaction |
 | [Workflow](#5-workflow-from-question-to-case) | No, fixed rules | Not a scored feature; checked by transition tests |
 
 Details live elsewhere and are linked, not repeated: running and tuning the models in [ai.md](ai.md), every setting in [configuration.md](configuration.md), screens and API calls step by step in [integration-plan.md](integration-plan.md), attack tests in [security-findings-report.md](security-findings-report.md).
@@ -185,7 +185,7 @@ flowchart LR
     P -. encrypted .-> S[(Database)]
 ```
 
-- It looks for five types: names, phone numbers, emails, national IDs and addresses.
+- It looks for six types: names, phone numbers (mobiles and landlines), emails, national IDs, addresses, and car plates. Case numbers and IBANs are **pending merge** (#598).
 - It applies only to `LLM_PROVIDER=openai`. Local models get the original text, because it stays on our servers.
 - If the filter isn't set up or fails, the call is blocked, not sent.
 
@@ -201,25 +201,28 @@ flowchart LR
 ### How it is tested
 
 - **Automated tests:** `test_redaction_*.py`, `test_scrum_483_534_redaction.py`, and the "nothing is sent" cases in `test_openai_provider.py`.
-- **Evaluation:** `backend/scripts/eval_redaction.py` on 60 invented texts, 12 Dec 2026:
+- **Evaluation:** `backend/scripts/eval_redaction.py` on 60 invented texts:
 
-| Type | Fully hidden |
-|---|---|
-| National ID | 5 of 5 |
-| Phone | 10 of 11 |
-| Email | 5 of 6 |
-| Name | **7 of 24** |
-| Address | **0 of 8** (7 partly) |
-| Case number, IBAN, car plate | 0 of 13 (not supported) |
+| Type | Fully hidden (27 Dec 2026, SCRUM-481) | Previous (12 Dec 2026) |
+|---|---|---|
+| National ID | 5 of 5 | 5 of 5 |
+| Phone (mobile + landline) | **11 of 11** | 10 of 11 |
+| Email | 5 of 6 (sentence-final fix pending in #563) | 5 of 6 |
+| Name | **24 of 24** | 7 of 24 |
+| Address | **8 of 8** | 0 of 8 (7 partly) |
+| Car plate | **4 of 4** | 0 of 4 |
+| Case number, IBAN | 0 of 9 (pending in #598) | 0 of 9 |
 
 Method and examples: [redaction-test-set.md](redaction-test-set.md).
 
 ### Known limits
 
-- **It is not enough yet for real client text.** 31 of the 40 texts with identifiers still showed at least one.
-- **Most names get through.** A name is found only after a title or role word («الأستاذ», «المدعي»), so «أنا محمود سعيد» is sent as it is.
-- **Adding a name-recognition model** hid all 24 names in the same test (SCRUM-530), but it isn't in the app.
+- **10 of 40 texts still leak standalone** until sentence-final email (#563) and case number/IBAN (#598) merge; those 10 remaining misses are exclusively the 1 sentence-final email (`RT-002`), 5 case numbers, and 4 IBANs covered by the unmerged PRs #563 and #598 (combined result must be re-measured once all three merge).
+- **100% recall on the supported types applies to the 60-text synthetic eval set,** not unrestricted real-world multi-turn phrasing (e.g., bare unintroduced names, rare diacritics/typos, or non-Egyptian address formats still need evaluation on real chats).
+- **Standalone bare `العامل`/`الموظف` + name** (with no preceding case-narrative cue such as `أصيب`/`حضر`/`اسم`) is intentionally skipped so statutory Labour Law text is not over-redacted; unintroduced names outside the rule triggers still need evaluation on real multi-turn chats.
+- **Adding a name-recognition model** also hid all 24 names in the same test (SCRUM-530), but isn't in the app (adds `torch`/`transformers`, ~436 MB model, ~1 GB RAM).
 - **Emails at the end of a sentence** are missed. The fix is **pending merge** (#563).
+- **Case numbers and IBANs** are **pending merge** (#598).
 - **Effect on answers:** a small local run on 15 questions found no loss in citing the right article. The report is **pending merge** (#581).
 - **The question sent for OpenAI embeddings** goes through the same filter, with the same gaps, once #588 is in (**pending merge**).
 - **A legal review** under Egypt's Personal Data Protection Law is still needed before real client text goes to an outside model.

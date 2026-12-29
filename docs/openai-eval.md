@@ -50,7 +50,7 @@ Run on 2026-12-26 on a free Google Colab T4 GPU (Ollama, same model and settings
 | Tokens in / out | 0 / 0 | 44,445 / 3,209 |
 
 - **Same quality as in November:** every case gets the same status, and the same articles are cited. Today's code didn't change what qwen answers.
-- **Still weak in the same places:** it never asks a question back (0/3 `needs_clarification`) and says "no source" in only 2 of the 5 cases where the right article was removed. On neg-02 it answers from a nearby article (58 instead of 60). These are what OpenAI should be checked on.
+- **Still weak in the same places:** it asks no question on the 3 cases that need one (0/3 `needs_clarification`), and says "no source" in only 2 of the 5 cases where the right article was removed. Of the other 3, neg-02 answers from a nearby article (58 instead of 60), and neg-01 and neg-05 ask an unneeded question and cite nothing. So 7b does ask questions back, just on the wrong cases. These are what OpenAI should be checked on.
 - **Tokens:** qwen used 44,445 input tokens (31 calls, with 3 repairs). The script's estimate (characters ÷ 2.5) is about 47,600 for one call per case. An earlier version counted only the prompt, the sources and the question, and gave about 30,000. OpenAI's tokenizer differs from qwen's, so its real count is only known after the run, which records it.
 - The GPU latency (3 s) is not what the app gets on a laptop CPU.
 
@@ -68,15 +68,15 @@ There is no OpenAI key yet, so the stronger model checked is qwen2.5:14b, run ex
 |   expected no_source | 2/5 (40%) | 5/5 (100%) |
 | Gold article cited (positives) | 20/20 (100%) | 20/20 (100%) |
 | Citation precision (gold / all cited) | 20/29 (69%) | 20/24 (83%) |
-| Unsupported claims | 0 | 1 |
+| Unsupported claims | 0 | 1 (+1 dropped, see clar-01) |
 | Repairs (>1 attempt) | 3 | 0 |
 | Latency p50 / p95 (T4 GPU) | 3.0 s / 7.3 s | 7.4 s / 22.6 s |
 | Tokens in / out | 44,445 / 3,209 | 40,323 / 3,146 |
 
-- **It refuses correctly.** 14b says "no source" in all 5 cases where the right article was removed (7b: 2 of 5; on neg-02 it answered from a nearby article). That was the 7b's most serious weakness, because a wrong answer with a real citation looks trustworthy.
+- **It refuses correctly.** 14b says "no source" in all 5 cases where the right article was removed (7b: 2 of 5). Of 7b's 3 misses, only one was a wrong answer with a real citation (neg-02, answered from Article 58); the other two asked an unneeded question and cited nothing. So for misleading cited answers the gap is 0/5 vs 1/5. That one is the most serious kind of error, because a wrong answer with a real citation looks trustworthy.
 - **Cleaner output:** every first answer is valid, so no repairs are needed.
-- **Still never asks a question back (0/3, same as 7b).** clar-02 and clar-03 get an answer, and clar-01 gets "no source". Since the bigger model doesn't fix it, it is more likely the prompt or the test cases than the model size; worth a separate look.
-- **The one unsupported claim was caught.** On pos-03 the answer mentions Article 122 while citing only Article 71; the citation check marked it (`article_mismatch`), so the chat would not present it as supported.
+- **Clarification cases: 0/3 for both models, but they fail differently.** 14b answers all three and never returns `needs_clarification` in any of the 28 cases. On clar-01 it answered too: the citation check rejected its only claim (it names Article 69 but cites S3, Article 110), so `ground_answer` turned the answer into `no_source`. 7b asks questions back, but on the wrong cases (neg-01, neg-05). Since the two models behave differently on the same prompt, the cause may be the prompt, the test cases or the model; worth a separate look.
+- **The checker rejected two 14b claims.** On clar-01 (above) the rejection was right. On pos-03 it was a false alarm: the claim mentions Article 122, and Article 71 itself says «طبقاً لنص المادة (122)». `_ground_claim` flags any article number other than the cited source's own, even when the cited text contains it. That rule (`services/rag/citations.py`) is outside this PR; it needs its own ticket.
 - **Cost of size:** about 2.5x slower on the same GPU, and it needs about 9 GB of GPU memory. On the laptop CPU, where 7b already takes minutes per answer, 14b is not practical; it needs a GPU server.
 
 ## Not done

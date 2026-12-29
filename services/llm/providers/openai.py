@@ -9,10 +9,18 @@ through the outbound filter (``services.llm.outbound``) so client text is
 redacted before it leaves.
 """
 
+import asyncio
+import json
+import logging
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Iterator
 from typing import Any
 
-from services.llm.exceptions import LLMConfigurationError
+from services.llm.exceptions import LLMConfigurationError, ModelUnverifiedError
 from services.llm.models import (
     LLMMessage,
     LLMParameters,
@@ -23,6 +31,29 @@ from services.llm.outbound import check_outbound_ready, prepare_outbound
 from services.llm.providers.local import LocalLLMProvider
 
 DEFAULT_OPENAI_API_BASE = "https://api.openai.com"
+
+MAX_ERROR_BYTES = 8192
+HEALTH_RETRY_SECONDS = 1.0
+
+logger = logging.getLogger(__name__)
+
+
+def _only_model_read_is_missing(exc: urllib.error.HTTPError) -> bool:
+    """A 403 that says the key lacks the Models: Read permission and nothing else.
+    Anything unclear is False. The body can echo part of the key: never log it."""
+    try:
+        error = json.loads(exc.read(MAX_ERROR_BYTES))["error"]
+        code, message = error.get("code"), error["message"]
+        if code not in (None, "missing_scope"):
+            return False
+        # "... Missing scopes: api.model.read. Check that you have ..."
+        listed = re.search(r"Missing scopes?: *([\w.]+(?: *, *[\w.]+)*)", message)
+    except Exception:
+        return False
+    if listed is None:
+        return False
+    scopes = {scope.strip().rstrip(".") for scope in listed[1].split(",")}
+    return scopes == {"api.model.read"}
 
 
 class OpenAIProvider(LocalLLMProvider):
@@ -96,6 +127,39 @@ class OpenAIProvider(LocalLLMProvider):
         if stream:
             payload["stream_options"] = {"include_usage": True}
         return super()._build_request(payload, stream=stream)
+
+    async def health_check(self) -> bool:
+        """The key works and this model exists: a retired one fails here. So does
+        a 403 (an unsupported country, a blocked project), except when the key only
+        lacks the permission to read models: it may still be allowed to chat, so
+        that raises ``ModelUnverifiedError``. One 429 or 5xx is tried again, as the
+        chat would."""
+
+        def _check(may_retry: bool = True) -> bool:
+            model = urllib.parse.quote(self._model_name, safe="")
+            try:
+                req = urllib.request.Request(
+                    self._api_url(f"models/{model}"), headers=self._auth_headers()
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    return resp.status == 200
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    unverified = exc.code == 403 and _only_model_read_is_missing(exc)
+                if unverified:
+                    raise ModelUnverifiedError(
+                        "the key may not read models, so the model was not verified; "
+                        "give it the Models: Read permission"
+                    ) from None
+                logger.warning("OpenAI health check: HTTP %d", exc.code)
+                if not may_retry or not (exc.code == 429 or exc.code >= 500):
+                    return False
+            except Exception:  # like the local check: any error is a "no"
+                return False
+            time.sleep(HEALTH_RETRY_SECONDS)
+            return _check(may_retry=False)
+
+        return await asyncio.to_thread(_check)
 
     def generate(
         self,

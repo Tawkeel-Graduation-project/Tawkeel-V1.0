@@ -4,6 +4,10 @@ import os
 
 import pytest
 
+# Alembic prefers this one over DATABASE_URL, which is all the tests set: left in
+# the shell, a test's downgrade would run on the developer's real database.
+os.environ.pop("MIGRATION_DATABASE_URL", None)
+
 os.environ.setdefault(
     "DATABASE_URL",
     "postgresql://test_user:test_password@localhost/test_database",
@@ -63,6 +67,19 @@ def _reset_ai_rate_limiter():
     clear_revoked_tokens()
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_readiness_timer():
+    """SCRUM-444: the app checks its database and models every minute. No test
+    app does; the readiness tests start the timer themselves, with stand-ins."""
+    from contextlib import nullcontext
+
+    import app.main
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(app.main, "keep_readiness_fresh", nullcontext)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def email_outbox():
     """SCRUM-562: no test sends or logs real email. Every app request uses a
@@ -103,7 +120,6 @@ def usage_meter(monkeypatch):
     from services.llm import usage
     from usage_fakes import InMemoryLedger
 
-    import app.main
     from app.llm import metering
 
     meter = usage.Meter(InMemoryLedger())
@@ -118,6 +134,6 @@ def usage_meter(monkeypatch):
         meter.webhook_url = None  # never post from tests
         return meter
 
-    monkeypatch.setattr(app.main, "build_meter", build)
+    monkeypatch.setattr("app.core.preflight.build_meter", build)
     yield meter
     usage.configure_meter(None)

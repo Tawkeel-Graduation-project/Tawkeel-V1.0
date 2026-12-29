@@ -11,15 +11,7 @@ from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
 from services.llm.fallback import FallbackProvider, warn_if_unreachable
-from services.llm.outbound import get_outbound_filter, register_outbound_filter
-from services.llm.redaction.crypto import require_redaction_keys
-from services.llm.redaction.outbound_filter import (
-    AuditingOutboundFilter,
-    build_default_outbound_filter,
-)
-from services.llm.usage import configure_meter, get_meter
-from services.rag.embedder import build_embedder, uses_openai_embeddings
-from services.security.verification_storage import require_verification_key
+from services.rag.answer_cache import purge_legacy_answer_cache
 
 from app.account.router import router as account_router
 from app.account.settings import router as account_settings_router
@@ -30,6 +22,7 @@ from app.client.router import router as client_router
 from app.core.client_ip import TrustedProxyMiddleware
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.core.preflight import check_config, register_redaction
 from app.core.versioning import (
     V1_PREFIX,
     UnversionedDeprecationMiddleware,
@@ -37,11 +30,13 @@ from app.core.versioning import (
 )
 from app.core.warmup import start_warmup
 from app.credits.router import router as credits_router
+from app.db.session import dispose_probe_engine
 from app.guest.router import router as guest_router
+from app.health import keep_readiness_fresh
+from app.health import router as health_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
 from app.legal.router import consents_router, legal_router
-from app.llm.metering import build_meter
 from app.llm.router import router as llm_router
 from app.notifications.router import router as notifications_router
 from app.retrieval.router import router as retrieval_router
@@ -49,38 +44,26 @@ from app.tools.router import router as tools_router
 
 settings = get_settings()
 configure_logging(settings.log_level)
-# Register the outbound PII redaction filter at startup before lifespan checks
-# LLM config so provider=openai starts cleanly and never sends raw text (SCRUM-483).
-if not settings.llm_allow_unredacted:
-    register_outbound_filter(build_default_outbound_filter())
+register_redaction(settings)  # before the lifespan checks the LLM config
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    # Fail now, not at the first upload or AI call: verification storage and
-    # online-provider redaction / pricing secrets must be present at boot.
-    require_verification_key(settings)
-    if settings.llm_allow_unredacted and isinstance(
-        get_outbound_filter(), AuditingOutboundFilter
-    ):
-        register_outbound_filter(None)
-    if (
-        (settings.llm_provider == "openai" or uses_openai_embeddings(settings))
-        and not settings.llm_allow_unredacted
-        and isinstance(get_outbound_filter(), AuditingOutboundFilter)
-    ):
-        require_redaction_keys(settings)
-    if uses_openai_embeddings(settings):
-        build_embedder(settings)  # no key: fail now, not at the first question
+    check_config(settings)
     provider = get_llm_provider(settings)
-    configure_meter(build_meter(settings))
-    get_meter().require_configured(provider.name, provider.model_name)
     if isinstance(provider, FallbackProvider):  # SCRUM-487: warn, never fail
         warn_if_unreachable(provider.fallback)
+    # SCRUM-691: clear pre-v2 answer cache files containing raw question text
+    # at startup, even when RAG_ANSWER_CACHE is disabled.
+    purge_legacy_answer_cache(settings.rag_answer_cache_path)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)
-    yield
+    try:
+        async with keep_readiness_fresh():
+            yield
+    finally:
+        dispose_probe_engine()  # the check threads end by themselves
 
 
 app = FastAPI(title="Tawkeel Backend", lifespan=lifespan)
@@ -210,9 +193,11 @@ for router, prefix in (
     )
 
 # The same routes twice (SCRUM-568): under /v1, and at the original paths, which
-# are deprecated and left out of the API docs. /health stays unversioned.
+# are deprecated and left out of the API docs. /health and /health/ready stay
+# unversioned.
 app.include_router(api, prefix=V1_PREFIX)
 app.include_router(api, include_in_schema=False)
+app.include_router(health_router)
 
 
 @app.get("/health")

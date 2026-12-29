@@ -17,6 +17,10 @@
 !backend/uv.lock
 !backend/.python-version
 !backend/app/
+# Migrations run when the container starts (SCRUM-599).
+!backend/docker-entrypoint.sh
+!backend/alembic.ini
+!backend/alembic/
 !services/
 # Saved evaluation runs for the admin screens; the Dockerfile strips prompts
 # and per-case texts before they reach the image.

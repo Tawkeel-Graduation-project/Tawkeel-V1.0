@@ -6,6 +6,7 @@ Story SCRUM-490. Counter and log-in prompt: SCRUM-543. Tamper tests: SCRUM-682.
 
 - **What costs a credit:** one legal-chat question (`POST /client/chat`, `/guest/chat` or their `/stream`) that gets an answer. A saved (cached) answer and "no reliable source" are answers and cost 1. Intake turns are free.
 - **Given back** (a `refund` row, +1) when the question gets no answer: a model, retrieval or budget failure, a timeout, an invalid question, an error while streaming, or the client disconnecting before any part of the answer was sent (before the first `claim` event, or before the response started). If the client leaves after a `claim`, the server still finishes the answer and saves it in the conversation with its citations, so reloading shows it, and the question stays charged; it is given back only if that answer failed. A **clarification** question from the assistant is also given back: the client's follow-up is the charged question, so one answered question costs 1.
+- **Not settled** (the server stopped during the answer, or the refund failed): the charge stays in `credit_accounts.open_charges` and is given back at the account's first use after 15 minutes: a resend with the same `Idempotency-Key`, any other question, or an admin grant. `GET /credits` counts it from then on. It is given back once; an answer that still arrives after that is charged again. Until then a resend gets 409, because the answer may still be on its way.
 - **Accounts (clients):** at the first question of each Cairo calendar month the balance is brought **up to** `CREDITS_ACCOUNT_MONTHLY` (default 30). It resets and does not accumulate. It never lowers a higher balance, such as one after an admin grant.
 - **Guest sessions:** `CREDITS_GUEST_GRANT` (default 3), granted once per guest session. Out of credits → log in.
 - **Admins and lawyers** are unlimited; nothing is written for them. Today neither can reach the chat: `/client/*` is clients only, and lawyers have no AI route (the admin `/llm/*` routes are not charged).
@@ -38,7 +39,7 @@ Errors (`detail`). The check order is: sign-in, consent, AI rate limit (429), bu
 |---|---|
 | 402 | `{"code": "credits_exhausted", "message_ar": "…", "retryable": false, "login_required": false, "resets_at": "2026-12-31T22:00:00Z"}` for an account (show `resets_at` as the renewal date) |
 | 402 | the same with `"login_required": true, "resets_at": null` for a guest (show the log-in prompt) |
-| 409 | `{"code": "duplicate_request", "message_ar": "…", "retryable": false}`: this `Idempotency-Key` was already charged and not given back (answered, or still being answered). Reload the conversation instead of asking again |
+| 409 | `{"code": "duplicate_request", "message_ar": "…", "retryable": false}`: this `Idempotency-Key` was already charged and not given back (answered, or still being answered). Reload the conversation; if there is no reply, the server stopped during the answer: 15 minutes after the question the credit is back and the same key works again |
 | 422 | `{"code": "invalid_idempotency_key", "message_ar": "…", "retryable": false}`: the header isn't a UUID |
 
 ### `GET /credits` (any role, consent required)

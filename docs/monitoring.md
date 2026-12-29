@@ -49,21 +49,21 @@ A cron job that never starts reports nothing, and for the daily backup that matt
 | Endpoint | Checks | Used by |
 |---|---|---|
 | `GET /health` | The process answers | The Docker healthcheck |
-| `GET /health/ready`, from SCRUM-444 (PR #586) | The last background check of the database, the migrations, the law articles, the embeddings and the model: 200 or 503 | The uptime monitor |
+| `GET` or `HEAD /health/ready` | The last background check of the database, the migrations, the law articles, the embeddings and the model: 200 or 503 ([setup.md](setup.md)) | The uptime monitor |
 
-**`/health/ready` is not in this change.** It comes with #586, and the uptime monitor waits for that merge. Until then only `/health` exists, and it says nothing about the database. Don't use `/health/ready` as the Docker healthcheck: restarting the app does not repair the database or the model.
+A request to `/health/ready` never runs a check, so it can be called often. Don't use it as the Docker healthcheck: restarting the app does not repair the database or the model.
 
 ## Uptime monitor and email alerts
 
-**This part has to wait for `/health/ready` (#586) and for the public address of the API (SCRUM-598).**
+**This part has to wait for the public address of the API (SCRUM-598).**
 
-1. **Uptime.** Create a monitor for `https://<api address>/health/ready`, expected status 200, every 1 to 5 minutes. In GlitchTip: *Create a New Uptime Monitor*, type GET (HEAD only once #586 answers it), and choose an *Associated project*, or no email is sent. Run it on a different server from the app: a monitor on the same machine goes down with it.
+1. **Uptime.** Create a monitor for `https://<api address>/health/ready`, expected status 200, every 1 to 5 minutes. In GlitchTip: *Create a New Uptime Monitor*, type GET, and choose an *Associated project*, or no email is sent. Run it on a different server from the app: a monitor on the same machine goes down with it.
 2. **Emails about errors.** In GlitchTip: the project's settings, *Project Alerts*, *Create New Alert*; it emails the project's team members. In Sentry: create an alert for new issues, and one for the uptime monitor.
-3. **Test both.** Stop the database for a few minutes on a staging server: `/health/ready` must turn 503 within about 3 minutes, and the email must arrive.
+3. **Test both.** Stop the database for a few minutes on a staging server: `/health/ready` must turn 503 within about 3 minutes (with the default `READINESS_INTERVAL_SECONDS`), and the email must arrive.
 
-What can be done now, and what cannot until the endpoint and the address exist:
+What can be done now, and what cannot until the address exists:
 
-| Now | After #586 and SCRUM-598 |
+| Now | After SCRUM-598 |
 |---|---|
 | Create the project, add the team, set the error alert | Create the uptime monitor and its alert |
 | Try it from a laptop with a DSN of a test project | Set the production DSN, environment and release on the server |

@@ -381,6 +381,19 @@ def test_scrum_601_the_app_turns_tracking_on_from_the_environment() -> None:
     assert done.stdout.split() == [FAKE_DSN, "staging", "abc1234"], done.stderr
 
 
+def test_scrum_601_a_malformed_dsn_stops_the_container_before_the_migrations() -> None:
+    backend = Path(__file__).resolve().parents[1]
+    done = subprocess.run(
+        [sys.executable, "-m", "app.core.preflight"],
+        cwd=backend,
+        env={**os.environ, "PYTHONPATH": str(backend.parent), "SENTRY_DSN": "nonsense"},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1
+    assert "Wrong configuration" in done.stderr
+
+
 def test_scrum_601_the_app_sends_pending_reports_when_it_stops(tracking) -> None:
     with TestClient(app):
         assert FakeTransport.flushes == 0

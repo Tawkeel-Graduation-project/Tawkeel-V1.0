@@ -20,7 +20,8 @@ a private network: the factory builds no fallback, and the settings refuse to
 start, unless ``LLM_API_BASE`` passes ``is_private_base``.
 
 A stream falls back only if the primary fails before its first chunk; after
-that the error is raised as before, so one answer never mixes two models.
+that the error is raised as before, so one answer never mixes two models. The
+breaker still counts that failure, and a stream is a success only once it ends.
 
 Circuit breaker (in memory, one per process, shared by every request): after
 ``threshold`` consecutive primary failures within ``window`` seconds, the
@@ -293,6 +294,22 @@ class FallbackProvider(BaseLLMProvider):
         )
         return True
 
+    def _stream_ended(self, exc: BaseException | None) -> None:
+        """The primary's stream ended after its first chunk; the answer stays on
+        the primary either way. A failure there counts against it like one
+        before the first chunk, so a primary that keeps dropping answers still
+        opens the breaker."""
+        if exc is None or isinstance(exc, GeneratorExit):  # done, or the caller stopped
+            self.breaker.success()
+        elif (
+            isinstance(exc, Exception)
+            and should_fall_back(exc)
+            and _counts_against_primary(exc)
+        ):
+            self.breaker.failure(exc)
+        else:  # cancelled, or an error that says nothing about the primary
+            self.breaker.released()
+
     def _fallback_failed(self, primary: Exception | None, exc: Exception) -> NoReturn:
         logger.error(
             "LLM fallback %s failed too (%s)", self.fallback.name, type(exc).__name__
@@ -370,14 +387,17 @@ class FallbackProvider(BaseLLMProvider):
                 chunks.close()
                 self.breaker.released()
                 raise
-            else:
-                self.breaker.success()  # from here on, never switch models
+            else:  # from here on, never switch models
                 try:
                     if first is not None:
                         yield first
                     yield from chunks
+                except BaseException as exc:
+                    self._stream_ended(exc)
+                    raise
                 finally:
                     chunks.close()
+                self._stream_ended(None)
                 return
         chunks = self.fallback.stream(messages, parameters)
         try:
@@ -407,12 +427,16 @@ class FallbackProvider(BaseLLMProvider):
                 except BaseException:  # cancelled before the first chunk
                     self.breaker.released()
                     raise
-                else:
-                    self.breaker.success()  # from here on, never switch models
-                    if first is not None:
-                        yield first
-                    async for chunk in chunks:
-                        yield chunk
+                else:  # from here on, never switch models
+                    try:
+                        if first is not None:
+                            yield first
+                        async for chunk in chunks:
+                            yield chunk
+                    except BaseException as exc:
+                        self._stream_ended(exc)
+                        raise
+                    self._stream_ended(None)
                     return
         async with aclosing(self.fallback.astream(messages, parameters)) as chunks:
             try:

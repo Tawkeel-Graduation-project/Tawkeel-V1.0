@@ -19,6 +19,7 @@ from scripts.eval_followup import (
     fallback_reason,
     gold_keys,
     law_articles,
+    law_search,
     load_cases,
     model_errors,
     provider_key,
@@ -275,3 +276,24 @@ def test_model_errors_count_as_failed_but_timeouts_do_not() -> None:
         {"id": "FU-05", "fallback_reason": "error:ProviderUnavailableError"},
     ]
     assert model_errors(records) == ["FU-02", "FU-05"]
+
+
+class _RecordingSession:
+    def __init__(self) -> None:
+        self.statements = []
+
+    def execute(self, statement):
+        self.statements.append(statement)
+        return []
+
+
+def test_law_14_is_filtered_in_sql_and_searched_exactly() -> None:
+    from sqlalchemy.dialects import postgresql
+
+    session = _RecordingSession()
+    assert law_search(session, [0.0] * 1024) == []
+    first, query = session.statements
+    assert str(first) == "SET LOCAL enable_indexscan = off"
+    sql = str(query.compile(dialect=postgresql.dialect()))
+    assert "legal_chunks.source_name IN" in sql
+    assert "LIMIT" in sql

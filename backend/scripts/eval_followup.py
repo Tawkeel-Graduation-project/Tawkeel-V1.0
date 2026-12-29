@@ -10,12 +10,14 @@ searched, as ``docs/followup-test-set.md`` describes:
 
 Two views are scored for each query, overall and by category:
 
-- Law 14/2025 only: 50 chunks are fetched and the first 5 of that law kept,
-  so another law in the database does not change it. Reported as gold in the
-  top 3 and top 5. This measures the query, not the chat.
-- ``chat``: what the chat reads: its top ``RAG_CHAT_TOP_K`` from every
-  loaded law, refused below ``RETRIEVAL_MIN_SCORE`` and cut at
-  ``RAG_MAX_DISTANCE``, as ``answer_from_sources`` does.
+- Law 14/2025 only: the nearest 5 chunks of that law, filtered in SQL and
+  searched exactly (no approximate index), so another law in the database does
+  not change it. Reported as gold in the top 3 and top 5. This measures the
+  query, not the chat.
+- ``chat``: what the chat reads: a separate search for its top
+  ``RAG_CHAT_TOP_K`` from every loaded law, made the way the chat makes it,
+  refused below ``RETRIEVAL_MIN_SCORE`` and cut at ``RAG_MAX_DISTANCE``, as
+  ``answer_from_sources`` does.
 
 Also whether ``looks_like_followup`` agrees with ``expected_followup``, and
 how each rewrite was made (model, or the joined fallback). The rewrite
@@ -53,7 +55,6 @@ LAW = "قانون العمل رقم 14 لسنة 2025"
 ISSUING_SUFFIX = " (مواد الإصدار)"
 QUERIES = ("alone", "rewrite", "joined")
 TOP_K = 5
-FETCH = 50
 CHAT_TOP_K = 3
 
 
@@ -72,6 +73,31 @@ def gold_keys(case: dict[str, Any]) -> set[tuple[str, str]]:
         source = LAW + ISSUING_SUFFIX if gold["part"] == "promulgation" else LAW
         keys.add((source, str(gold["article"])))
     return keys
+
+
+def law_search(session: Any, vector: Sequence[float], *, limit: int = TOP_K) -> list:
+    """The nearest Law 14/2025 chunks, as ``(chunk, cosine_distance)``.
+
+    Filtered in SQL, so other laws can't crowd it out, and with the index scan
+    off for this transaction, so the HNSW index (about 40 rows by default)
+    doesn't cut it short. The caller rolls back afterwards.
+    """
+    from sqlalchemy import select, text
+
+    from app.db.models import LegalChunk
+
+    distance = LegalChunk.embedding.cosine_distance(list(vector))
+    session.execute(text("SET LOCAL enable_indexscan = off"))
+    statement = (
+        select(LegalChunk, distance.label("cosine_distance"))
+        .where(
+            LegalChunk.embedding.is_not(None),
+            LegalChunk.source_name.in_((LAW, LAW + ISSUING_SUFFIX)),
+        )
+        .order_by(distance)
+        .limit(limit)
+    )
+    return [(chunk, float(score)) for chunk, score in session.execute(statement)]
 
 
 def law_articles(chunks: Iterable[Any], top_k: int = TOP_K) -> list[tuple[str, str]]:
@@ -352,14 +378,26 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     for name, text in texts.items():
                         session.rollback()
                         vector = await embedder.embed_query(text)
-                        results = await retriever.retrieve(vector, limit=FETCH)
-                        found = law_articles(results)
+                        # The chat's own search: its top k, nothing more.
+                        chat_results = await retriever.retrieve(
+                            vector, limit=settings.rag_chat_top_k
+                        )
+                        found = law_articles(
+                            await asyncio.to_thread(law_search, session, vector)
+                        )
+                        session.rollback()  # ends SET LOCAL
+                        if len(found) < TOP_K:
+                            print(
+                                f"[!] {case['id']} {name}: only {len(found)} "
+                                f"Law 14/2025 chunks came back",
+                                flush=True,
+                            )
                         queries[name] = {
                             "query": text,
                             "found": [a for _, a in found],
                             "rank": rank_of_gold(found, gold),
                             "chat": chat_view(
-                                results,
+                                chat_results,
                                 gold,
                                 top_k=settings.rag_chat_top_k,
                                 min_score=settings.retrieval_min_score,

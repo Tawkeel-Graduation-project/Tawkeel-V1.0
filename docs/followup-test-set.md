@@ -36,16 +36,16 @@ Report how often a gold article is found for each, overall and by category. The 
 
 Run it with `backend/scripts/eval_followup.py` (local database with Law 14/2025 loaded, Ollama running). **It needs SCRUM-573** (`services/rag/followup.py` and `RAG_FOLLOWUP_TIMEOUT_SECONDS`), which is not on `main` yet: on `main` alone it stops with an import error. Until 573 is merged, run it on a local branch with both (main and the 573 commit). It uses the chat's embedder (`EMBEDDING_PROVIDER`), warms the model up once before the first rewrite, and waits for a timed-out rewrite to end before the next case. `--timeout` above `LLM_TIMEOUT_SECONDS` raises the HTTP timeout too. A run with failed cases exits with an error and never replaces the results file: it is written to `followup_retrieval.partial.json`. A case whose rewrite fell back because the model call failed (`fallback_reason` `error:...`, e.g. a 429 from a hosted model) counts as failed too; a timeout or a rejected rewrite is a real result.
 
-## Results (2026-12-26)
+## Results (runs of 2026-12-26 to 2026-12-29)
 
 Measured on Noura's SCRUM-573 branch (`feat/scrum-573-followup-rewrite`, commit `9ffbefc`), because that code is not in `main` yet. Rewrite model: `qwen2.5:7b` on Ollama (CPU). Embeddings: `snowflake-arctic-embed2`. Local database with Law 14/2025 only (body and issuing articles).
 
 Two views of each query:
 
-- **Law 14/2025 top 5:** 50 chunks fetched, the first 5 of Law 14/2025 kept. This measures the query itself.
-- **Chat:** what the chat reads: its top 3 (`RAG_CHAT_TOP_K`) from every loaded law, refused when the best score is below `RETRIEVAL_MIN_SCORE` (0.40), as `answer_from_sources` does.
+- **Law 14/2025 top 5:** the nearest 5 chunks of Law 14/2025, filtered in SQL and searched exactly (no approximate index), so other laws in the database can't change it. This measures the query itself.
+- **Chat:** what the chat reads: a separate search for its top 3 (`RAG_CHAT_TOP_K`) from every loaded law, made the way the chat makes it, refused when the best score is below `RETRIEVAL_MIN_SCORE` (0.40), as `answer_from_sources` does.
 
-### With the chat's timeout (20 s), the real chat today
+### SCRUM-573 branch, Law 14/2025 only, 20 s timeout
 
 Full output: `backend/data/eval/results/followup_retrieval.json`.
 
@@ -56,7 +56,7 @@ Full output: `backend/data/eval/results/followup_retrieval.json`.
 | Joined fallback | 21/22 | 19/22 | 2/22 |
 
 - **Every model rewrite timed out** on this CPU (20 of 20 follow-ups), so the chat used the joined fallback each time. The run records why each rewrite fell back (`fallback_reason`: timeout, error or rejected output): all 20 are `timeout`. The 2 standalone questions were left unchanged, as they should be. Rewrite and joined are the same numbers for that reason.
-- **It's the CPU, not the test setup.** This run (2026-12-27, one clean run, 0 failed cases) warms the model up first (52 s) and uses the chat's HTTP timeout (120 s), so no rewrite pays for loading the model. A rewrite that times out keeps running in its thread (a timeout can't stop it), so the script now waits for it to end before the next case: no case competes with the previous one's leftover request. It also records how long each abandoned rewrite took in all (`abandoned_rewrite_seconds`): **every one of the 20 took longer than 20 s on its own**, from 22 s to 104 s (median 39 s). The ranks are the same as in the earlier 20 s runs for every case.
+- **It's the CPU, not the test setup.** This run (2026-12-29, one clean run, 0 failed cases) warms the model up first (95 s) and uses the chat's HTTP timeout (120 s), so no rewrite pays for loading the model. A rewrite that times out keeps running in its thread (a timeout can't stop it), so the script now waits for it to end before the next case: no case competes with the previous one's leftover request. It also records how long each abandoned rewrite took in all (`abandoned_rewrite_seconds`): **every one of the 20 took longer than 20 s on its own**, from 33 s to 122 s (median 77 s; the laptop's speed varies: the 2026-12-27 run took 22 s to 104 s, median 39 s). This run uses the separate chat search and the SQL filter above; every rank, list of found articles and chat result is the same as in the 2026-12-27 run, for all 66 queries.
 - Even so, the 573 change helps a lot: the chat finds the gold article for 17 of the 20 follow-ups instead of 3/20 (19/22 and 5/22 with the 2 standalone questions, which the rewrite leaves unchanged). Alone, most follow-ups («ينفع يعيدوها تاني؟») score under 0.40 and the chat refuses them (16/22).
 - Misses in the chat: FU-11 (gold not found), FU-15 and FU-19 (refused, best score 0.36 and 0.35).
 - The follow-up detector agreed with the label in 22/22 cases.

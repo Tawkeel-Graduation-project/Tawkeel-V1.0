@@ -350,6 +350,53 @@ def test_a_stream_never_switches_after_its_first_chunk(meter, breaker) -> None:
     assert got == ["أول "] and local.calls == 0 and not degraded.used
 
 
+def test_answers_dropped_after_the_first_chunk_open_the_breaker(meter, breaker) -> None:
+    """Review fix: OpenAI that starts every answer and then drops it opens the
+    breaker, so the local model takes over the next answers (never this one)."""
+    for _ in range(3):
+        provider, _, local = _pair(
+            breaker,
+            primary_chunks=[
+                LLMStreamChunk(delta="أول "),
+                ProviderUnavailableError("503"),
+            ],
+            local_chunks=_chunks(1),
+        )
+        with pytest.raises(ProviderUnavailableError):
+            list(provider.stream(MSGS))
+        assert local.calls == 0
+    assert breaker.state == OPEN
+    provider, _, local = _pair(breaker, local_chunks=_chunks(1))
+    assert [c.delta for c in provider.stream(MSGS)] == ["كلمة0 ", ""]
+
+
+def test_a_stream_closes_the_breaker_only_once_it_ends(meter, breaker) -> None:
+    breaker.failure(ProviderUnavailableError("503"))
+    provider, _, _ = _pair(breaker, primary_chunks=_chunks(2))
+    chunks = provider.stream(MSGS)
+    next(chunks)
+    assert breaker._failures  # the first chunk alone proves nothing
+    list(chunks)
+    assert breaker.state == CLOSED and breaker._failures == []
+
+
+@pytest.mark.anyio
+async def test_async_answers_dropped_after_the_first_chunk_open_the_breaker(
+    meter, breaker
+) -> None:
+    for _ in range(3):
+        provider, _, local = _pair(
+            breaker,
+            primary_chunks=[LLMStreamChunk(delta="أول "), ProviderTimeoutError("t")],
+            local_chunks=_chunks(1),
+        )
+        with pytest.raises(ProviderTimeoutError):
+            async for _chunk in provider.astream(MSGS):
+                pass
+        assert local.calls == 0
+    assert breaker.state == OPEN
+
+
 @pytest.mark.anyio
 async def test_an_async_stream_falls_back_only_before_the_first_chunk(
     meter, breaker

@@ -20,7 +20,7 @@ from services.llm.exceptions import (
 )
 from services.llm.factory import _build_openai_provider
 from services.llm.models import LLMResponse, TokenUsage
-from services.llm.outbound import register_outbound_filter
+from services.llm.outbound import get_outbound_filter, register_outbound_filter
 
 from scripts import rag_prompt_eval as eval_script
 
@@ -78,8 +78,9 @@ def _args(**overrides) -> argparse.Namespace:
 
 @pytest.fixture
 def no_filter_after():
+    before = get_outbound_filter()
     yield
-    register_outbound_filter(None)  # openai_provider registers one
+    register_outbound_filter(before)  # openai_provider registers one
 
 
 def test_openai_run_needs_a_key(no_filter_after) -> None:

@@ -61,13 +61,36 @@ _LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
 _LETTER_VARIANTS = {"ا": "اأإآٱ", "ه": "هة", "ي": "يى"}
 
 
+_LABEL_MARK_OPT = r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff]*"
+_LABEL_AL_OPT = rf"(?:[اأإآٱ]{_LABEL_MARK_OPT}ل{_LABEL_MARK_OPT})?"
+_LABEL_MARKS_SET = frozenset(
+    [chr(c) for c in list(range(0x064B, 0x0660)) + [0x0670, 0x0640]]
+    + [chr(c) for c in range(0x200B, 0x2010)]
+    + ["\u061c", "\ufeff"]
+)
+_LABEL_SEP_OPT = r"[ \t\u00a0_\u200b-\u200f\u061c\ufeff]*"
+
+
 def _label_part_pattern(part: str) -> str:
-    return "".join(_LETTER_CLASSES.get(ch, re.escape(ch)) for ch in fold_label(part))
+    body = "".join(
+        _LETTER_CLASSES.get(ch, re.escape(ch)) + _LABEL_MARK_OPT
+        for ch in fold_label(part)
+    )
+    return _LABEL_AL_OPT + body
 
 
+_ALL_LABEL_STRINGS = sorted(
+    {
+        *(entry.label for entry in LABELS.values()),
+        "رقم_هاتف",
+        "رقم_آيبان",
+    },
+    key=len,
+    reverse=True,
+)
 _LABEL_RE = "|".join(
-    r"[ \t\u00a0_]*".join(_label_part_pattern(p) for p in entry.label.split("_"))
-    for entry in sorted(LABELS.values(), key=lambda e: -len(e.label))
+    _LABEL_SEP_OPT.join(_label_part_pattern(p) for p in label.split("_"))
+    for label in _ALL_LABEL_STRINGS
 )
 _PLACEHOLDER = re.compile(
     rf"(?:(?P<open>[{re.escape(_OPENS)}])[{_HSPACE}]*)?"
@@ -77,12 +100,12 @@ _PLACEHOLDER = re.compile(
     rf"(?:[{_HSPACE}]*(?P<close>[{re.escape(_CLOSES)}]))?"
 )
 _LABEL_PARTS = [
-    [fold_label(p) for p in entry.label.split("_")] for entry in LABELS.values()
+    [fold_label(p) for p in label.split("_")] for label in _ALL_LABEL_STRINGS
 ]
 _LABEL_STARTS = frozenset(
     ch
     for parts in _LABEL_PARTS
-    for ch in _LETTER_VARIANTS.get(parts[0][0], parts[0][0])
+    for ch in (_LETTER_VARIANTS.get(parts[0][0], parts[0][0]) + _LETTER_VARIANTS["ا"])
 )
 _TAIL = re.compile(rf"[{_HSPACE}_ـ\-]*(?:{_DIGIT}{{1,6}}[{_HSPACE}]*)?")
 _MAX_HELD = 64  # never hold back more than this while a placeholder may be split
@@ -103,8 +126,10 @@ def _starts_word(before: str) -> bool:
 
 def _accepted(match: re.Match[str], before: str, after: str | None) -> bool:
     """A match counts unless it has no bracket and isn't a clear ``label_N``."""
-    if match.group("open") or match.group("close"):
+    if match.group("open"):
         return True
+    if match.group("close"):
+        return _starts_word(before)
     sep = match.group("sep")
     return (
         bool(sep)
@@ -116,20 +141,52 @@ def _accepted(match: re.Match[str], before: str, after: str | None) -> bool:
 
 def _consume_label(text: str, parts: list[str]) -> int | None:
     """Length of ``text`` taken by the label, -1 if ``text`` ends inside it,
-    None if it is not this label."""
+    None if it is not this label. Accepts diacritics between letters and an
+    optional leading ``ال`` on each part."""
     i = 0
+    n = len(text)
     for k, part in enumerate(parts):
         if k:
-            while i < len(text) and text[i] in _HSPACE + "_":
+            while i < n and (text[i] in _HSPACE + "_" or text[i] in _LABEL_MARKS_SET):
                 i += 1
-            if i == len(text):
+            if i == n:
                 return -1
+        # Optional leading ال (skip only when it does not collide with the part itself)
+        if i < n and fold_label(text[i]) == "ا" and not part.startswith("ا"):
+            j = i + 1
+            while j < n and text[j] in _LABEL_MARKS_SET:
+                j += 1
+            if j == n:
+                return -1
+            if text[j] == "ل":
+                j += 1
+                while j < n and text[j] in _LABEL_MARKS_SET:
+                    j += 1
+                if j == n:
+                    return -1
+                i = j
+        elif i < n and fold_label(text[i]) == "ا" and part.startswith("ا"):
+            # Could be either the part's own leading "ا" (e.g. "ايبان") or "ال" + "ا"
+            # (e.g. "الايبان"). Probe "ال" prefix first if present.
+            j = i + 1
+            while j < n and text[j] in _LABEL_MARKS_SET:
+                j += 1
+            if j < n and text[j] == "ل":
+                j += 1
+                while j < n and text[j] in _LABEL_MARKS_SET:
+                    j += 1
+                if j == n:
+                    return -1
+                if fold_label(text[j]) == "ا":
+                    i = j
         for ch in part:
-            if i == len(text):
+            if i == n:
                 return -1
             if fold_label(text[i]) != ch:
                 return None
             i += 1
+            while i < n and text[i] in _LABEL_MARKS_SET:
+                i += 1
     return i
 
 
@@ -269,7 +326,8 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 _MARKS = "[ً-ٰٟـ]*"
 _MARKS_INV = r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff]*"
 _INVISIBLE_OPT = r"[\u200b-\u200f\u061c\ufeff]*"
-_IBAN_VALUE_SEP = r"[ \t\u00a0\u2010-\u2014\u200b-\u200f\u061c\ufeff\-]*"
+_IBAN_VALUE_HSEP = r"[ \t\u00a0\u2010-\u2014\u200b-\u200f\u061c\ufeff.\-]"
+_IBAN_VALUE_SEP = rf"{_IBAN_VALUE_HSEP}*(?:(?:\r?\n|\\r?\\n){_IBAN_VALUE_HSEP}*)?"
 _DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
 
 
@@ -295,6 +353,34 @@ def _char_pattern(ch: str) -> str:
 _NORM_CASE_YEAR_RE = re.compile(r"^(\d{1,7}(?:/\d{1,7})?) لسنه (\d{2,4})(?: (ق))?$")
 _CASE_HSEP_OPT = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{0,16}"
 _CASE_HSEP_REQ = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{1,16}"
+_CASE_SEP_OPT = rf"{_CASE_HSEP_OPT}(?:(?:\r?\n|\\r?\\n|\\t){_CASE_HSEP_OPT})?"
+_CASE_SEP_REQ = (
+    rf"(?:{_CASE_HSEP_REQ}(?:(?:\r?\n|\\r?\\n|\\t){_CASE_HSEP_OPT})?"
+    rf"|(?:\r?\n|\\r?\\n|\\t){_CASE_HSEP_OPT})"
+)
+_CASE_DIGIT_CORE = (
+    rf"(?:\({_CASE_HSEP_OPT}(?:{_DIGIT}){{1,7}}{_CASE_HSEP_OPT}\)"
+    rf"|\[{_CASE_HSEP_OPT}(?:{_DIGIT}){{1,7}}{_CASE_HSEP_OPT}\]"
+    rf"|(?:{_DIGIT}){{1,7}})"
+)
+_CASE_MID_COURT_KW = (
+    rf"(?:[اأإآٱ]{_MARKS_INV}ل{_MARKS_INV})?"
+    rf"(?:ج{_MARKS_INV}ن{_MARKS_INV}ح(?:{_MARKS_INV}ا{_MARKS_INV}ت)?"
+    rf"|ع{_MARKS_INV}م{_MARKS_INV}ا{_MARKS_INV}ل(?:{_MARKS_INV}ي{_MARKS_INV}[ةه]?)?"
+    rf"|م{_MARKS_INV}د{_MARKS_INV}ن{_MARKS_INV}ي"
+    rf"|[اأإآٱ]{_MARKS_INV}د{_MARKS_INV}ا{_MARKS_INV}ر{_MARKS_INV}ي"
+    rf"|[اأإآٱ]{_MARKS_INV}س{_MARKS_INV}ر{_MARKS_INV}[ةه]"
+    rf"|ت{_MARKS_INV}ج{_MARKS_INV}ا{_MARKS_INV}ر{_MARKS_INV}ي"
+    rf"|م{_MARKS_INV}س{_MARKS_INV}ت{_MARKS_INV}[اأإآٱ]{_MARKS_INV}ن{_MARKS_INV}ف"
+    rf"|جزئي[ةه]?|كلي[ةه]?|اقتصادي[ةه]?|نقض"
+    rf"|احوال|أحوال|شرعي|اموال|أموال|تنفيذ|قسم|مركز|نقط[ةه]|بندر"
+    rf"|شرط[ةه]|محكم[ةه]|نياب[ةه]|دائر[ةه]|شخصي[ةه])"
+)
+_CASE_MID_COURT_OPT = (
+    rf"(?:{_CASE_SEP_REQ}{_CASE_MID_COURT_KW}"
+    rf"(?:{_CASE_SEP_REQ}(?!(?:ل?سن[ةه]|عام|قانون|ماد[ةه])(?!\w))"
+    rf"[\u0621-\u064a0-9٠-٩۰-۹\u064b-\u065f\u0670\u0640]+){{0,4}})?"
+)
 _CASE_YEAR_WORD_PAT = (
     rf"(?:ل{_MARKS_INV})?"
     rf"(?:س{_MARKS_INV}ن{_MARKS_INV}[ةه]|ع{_MARKS_INV}ا{_MARKS_INV}م){_MARKS_INV}"
@@ -302,6 +388,29 @@ _CASE_YEAR_WORD_PAT = (
 _YEAR_WORD_IN_MATCH_RE = re.compile(_CASE_YEAR_WORD_PAT)
 _CASE_JUDICIAL_PAT = (
     rf"(?:ق|(?:ال)?ق{_MARKS}ض{_MARKS}ا{_MARKS}ئ{_MARKS}ي{_MARKS}[ةه])(?!\w)"
+)
+# Single-pass O(N) scanner for stored CASE_NUMBER values (no repeating coord prefix;
+# coordinated leading members are walked backward in Python in O(K)).
+_CASE_SLASH_SEP = rf"{_CASE_SEP_OPT}(?:/|\-|\u2013|\\{{1,2}}){_CASE_SEP_OPT}"
+_CASE_NUM_PART = (
+    rf"{_CASE_DIGIT_CORE}(?:{_CASE_HSEP_OPT}/{_CASE_HSEP_OPT}(?:{_DIGIT}){{1,7}})?"
+)
+_CASE_YEAR_TAIL_RE = re.compile(
+    rf"({_CASE_MID_COURT_OPT}{_CASE_SEP_OPT}{_CASE_YEAR_WORD_PAT}{_CASE_SEP_OPT}"
+    rf"(?:(?:{_DIGIT}){{1,3}}{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}|(?:{_DIGIT}){{2,4}}))$"
+)
+_CASE_SLASH_TAIL_RE = re.compile(rf"({_CASE_SLASH_SEP}(?:{_DIGIT}){{2,4}})$")
+_CASE_PREV_COORD_NUM_RE = re.compile(
+    rf"(?<!{_DIGIT})({_CASE_NUM_PART}){_CASE_MID_COURT_OPT}"
+    rf"{_CASE_HSEP_OPT}(?:و|،){_CASE_HSEP_OPT}$"
+)
+_STORED_CASE_SCAN_RE = re.compile(
+    rf"(?<!{_DIGIT})"
+    rf"(?:{_CASE_NUM_PART}{_CASE_MID_COURT_OPT}"
+    rf"{_CASE_SEP_OPT}{_CASE_YEAR_WORD_PAT}{_CASE_SEP_OPT}"
+    rf"(?:(?:{_DIGIT}){{1,3}}{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}|(?:{_DIGIT}){{2,4}}(?!{_DIGIT}))"
+    rf"|{_CASE_NUM_PART}{_CASE_SLASH_SEP}(?:{_DIGIT}){{2,4}}(?!{_DIGIT})"
+    rf"|(?:{_DIGIT}){{4}}{_CASE_SLASH_SEP}{_CASE_DIGIT_CORE}(?!{_DIGIT}))"
 )
 _COORD_CASE_SPLIT_RE = re.compile(
     rf"^(\d{{1,7}}(?:\s*/\s*\d{{1,7}})?(?:\s*(?:و|،)\s*\d{{1,7}}(?:\s*/\s*\d{{1,7}})?)+)"
@@ -354,6 +463,8 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
         return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
     if entity_type is EntityType.IBAN:
         body = _IBAN_VALUE_SEP.join(_char_pattern(ch) for ch in norm)
+        if norm.startswith("EG"):
+            return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})", re.IGNORECASE)
         return re.compile(
             rf"(?<![A-Za-z0-9٠-٩۰-۹]){body}(?![A-Za-z0-9٠-٩۰-۹])",
             re.IGNORECASE,
@@ -653,14 +764,37 @@ class PlaceholderFilter:
                 )
             resolved_detected.append(resolved_hits)
 
-        patterns = [
-            (row, pattern)
-            for row in (*known.values(), *ephemeral_rows.values())
-            if (pattern := _value_pattern(row.entity_type, row.value)) is not None
-        ]
+        all_rows = (*known.values(), *ephemeral_rows.values())
+        case_lookup: dict[str, StoredPlaceholder] = {}
+        patterns: list[tuple[StoredPlaceholder, re.Pattern[str]]] = []
+        for row in all_rows:
+            if row.entity_type is EntityType.CASE_NUMBER:
+                for key_norm in _canonical_case_keys(row.value):
+                    if key_norm not in case_lookup:
+                        case_lookup[key_norm] = row
+                # Fallback regex only if the stored value itself would not match
+                # the single-pass scanner (e.g. non-standard spacing/format).
+                cleaned_val = (
+                    row.value.replace("\\r\\n", " ")
+                    .replace("\\n", " ")
+                    .replace("\\r", " ")
+                    .replace("\\t", " ")
+                )
+                if _STORED_CASE_SCAN_RE.search(cleaned_val) is None:
+                    pat = _value_pattern(row.entity_type, row.value)
+                    if pat is not None:
+                        patterns.append((row, pat))
+            else:
+                pattern = _value_pattern(row.entity_type, row.value)
+                if pattern is not None:
+                    patterns.append((row, pattern))
         redacted = [
             m.model_copy(
-                update={"content": _redact(m.content, spans, patterns, by_key)}
+                update={
+                    "content": _redact(
+                        m.content, spans, patterns, by_key, case_lookup=case_lookup
+                    )
+                }
             )
             for m, spans in zip(messages, resolved_detected, strict=True)
         ]
@@ -686,17 +820,137 @@ def _non_overlapping(hits: list[_Hit]) -> list[_Hit]:
     return sorted(chosen, key=lambda h: h.start)
 
 
+_CASE_KEY_LZ_RE = re.compile(r"^0*(\d+(?:/\d+)?) لسنه (\d{2,4})( ق)?$")
+_CASE_KEY_RTL_RE = re.compile(r"^((?:19|20)\d{2})[/\-\u2013\\]0*([1-9]\d{0,6})$")
+
+
+def _canonical_case_keys(raw_value: str) -> list[str]:
+    """Symmetric lookup keys for stored & scanned CASE_NUMBER values."""
+    cleaned = (
+        raw_value.replace("\\r\\n", " ")
+        .replace("\\n", " ")
+        .replace("\\r", " ")
+        .replace("\\t", " ")
+    )
+    key = normalize(EntityType.CASE_NUMBER, cleaned)
+    if not key:
+        return []
+    keys = [key]
+    m_lz = _CASE_KEY_LZ_RE.match(key)
+    if m_lz is not None:
+        num_no_lz, yr_str, jud = m_lz.groups()
+        if "/" in num_no_lz:
+            a, b = num_no_lz.split("/", 1)
+            num_no_lz = f"{int(a)}/{int(b)}"
+        alt = f"{num_no_lz} لسنه {yr_str}{jud or ''}"
+        if alt != key:
+            keys.append(alt)
+    m_rtl = _CASE_KEY_RTL_RE.match(key)
+    if m_rtl is not None:
+        yr_str, n_str = m_rtl.groups()
+        alt = f"{int(n_str)} لسنه {yr_str}"
+        if alt != key:
+            keys.append(alt)
+    return keys
+
+
+def _lookup_stored_case(
+    raw_match: str, case_lookup: dict[str, StoredPlaceholder]
+) -> StoredPlaceholder | None:
+    for key in _canonical_case_keys(raw_match):
+        row = case_lookup.get(key)
+        if row is not None:
+            return row
+    return None
+
+
 def _redact(
     text: str,
     spans: list[_Hit],
     patterns: list[tuple[StoredPlaceholder, re.Pattern[str]]],
     by_key: dict[tuple[EntityType, str], str],
+    *,
+    case_lookup: dict[str, StoredPlaceholder] | None = None,
 ) -> str:
     from services.llm.redaction.detector_rules import is_stored_case_number_allowed
     from services.llm.redaction.normalize import to_ascii_digits
 
     hits = list(spans)
     norm_text: str | None = None
+    if case_lookup:
+        prev_match_end = 0
+        for m in _STORED_CASE_SCAN_RE.finditer(text):
+            if m.end() <= m.start():
+                continue
+            m_start, m_end = m.start(), m.end()
+            m_text = m.group()
+            is_slash = (
+                any(sep in m_text for sep in ("/", "-", "\u2013", "\\"))
+                and _YEAR_WORD_IN_MATCH_RE.search(m_text) is None
+            )
+            # Walk backward in Python (strictly O(N) total) over coordinated
+            # leading numbers sharing this item's trailing year/slash suffix.
+            tail_m = (
+                _CASE_SLASH_TAIL_RE.search(m_text)
+                if is_slash
+                else (_CASE_YEAR_TAIL_RE.search(m_text))
+            )
+            coord_members: list[tuple[int, int, str]] = []
+            head_start = m_start
+            if tail_m is not None:
+                yr_tail = tail_m.group(1)
+                walk_pos = m_start
+                while walk_pos > prev_match_end:
+                    slice_lo = max(prev_match_end, walk_pos - 64)
+                    pm = _CASE_PREV_COORD_NUM_RE.search(text[slice_lo:walk_pos])
+                    if pm is None:
+                        break
+                    tok_start = slice_lo + pm.start(1)
+                    tok_end = slice_lo + pm.end(1)
+                    coord_members.append((tok_start, tok_end, pm.group(1)))
+                    head_start = tok_start
+                    walk_pos = tok_start
+            prev_match_end = m_end
+
+            def _allowed(s: int, e: int, slash_flag: bool) -> bool:
+                nonlocal norm_text
+                if norm_text is None:
+                    norm_text = to_ascii_digits(text)
+                return is_stored_case_number_allowed(
+                    text, s, e, is_slash=slash_flag, norm=norm_text
+                )
+
+            row = _lookup_stored_case(m_text, case_lookup)
+            if row is not None and _allowed(m_start, m_end, is_slash):
+                hits.append(
+                    _Hit(m_start, m_end, row.entity_type, row.placeholder, m_text)
+                )
+            elif coord_members and _allowed(head_start, m_end, is_slash):
+                # Check if the full compound span itself is stored.
+                full_row = _lookup_stored_case(text[head_start:m_end], case_lookup)
+                if full_row is not None:
+                    hits.append(
+                        _Hit(
+                            head_start,
+                            m_end,
+                            full_row.entity_type,
+                            full_row.placeholder,
+                            text[head_start:m_end],
+                        )
+                    )
+            if coord_members and _allowed(head_start, m_end, is_slash):
+                for tok_s, tok_e, tok_txt in coord_members:
+                    mem_row = _lookup_stored_case(f"{tok_txt}{yr_tail}", case_lookup)
+                    if mem_row is not None:
+                        hits.append(
+                            _Hit(
+                                tok_s,
+                                tok_e,
+                                mem_row.entity_type,
+                                mem_row.placeholder,
+                                tok_txt,
+                            )
+                        )
     for row, pattern in patterns:
         is_case = row.entity_type is EntityType.CASE_NUMBER
         for m in pattern.finditer(text):

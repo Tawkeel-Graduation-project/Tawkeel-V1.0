@@ -22,10 +22,20 @@ _LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": 
 _MARKS = re.compile("[ً-ٰٟـ]")
 _INVISIBLE = re.compile(r"[\u200b-\u200f\u061c\ufeff]")
 _DIGIT_ONLY = frozenset({EntityType.PHONE, EntityType.NATIONAL_ID})
-_CASE_YEAR_NORM_RE = re.compile(
-    r"^(\d{1,7}(?:/\d{1,7})?)\s*(?:ل?(?:سنه|عام))\s*(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
+_MID_COURT_KW = (
+    r"(?:ال)?(?:جنح|جنايات|عمال|عماليه|عمالي|مدني|اداري|اسره|تجاري|مستانف"
+    r"|جزئيه|جزئي|كليه|كلي|اقتصاديه|اقتصادي|نقض|احوال|شرعي|اموال"
+    r"|تنفيذ|قسم|مركز|نقطه|بندر|شرطه|محكمه|نيابه|دائره|شخصيه)"
 )
-_CASE_SLASH_NORM_RE = re.compile(r"^(\d{1,7})[/\-\u2013\\](\d{1,4})$")
+_MID_COURT_OPT = (
+    rf"(?:\s+{_MID_COURT_KW}"
+    rf"(?:\s+(?!(?:ل?سنه|عام|قانون|ماده)\b)[\u0621-\u064a0-9]+){{0,4}})?"
+)
+_CASE_YEAR_NORM_RE = re.compile(
+    rf"^(\d{{1,7}}(?:/\d{{1,7}})?){_MID_COURT_OPT}"
+    r"\s*(?:ل?(?:سنه|عام))\s*(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
+)
+_CASE_SLASH_NORM_RE = re.compile(r"^(\d{1,7}(?:/\d{1,7})?)[/\-\u2013\\](\d{1,4})$")
 _CASE_COORD_YEAR_NORM_RE = re.compile(
     r"^(\d{1,7}(?:/\d{1,7})?(?:\s*(?:و|،)\s*\d{1,7}(?:/\d{1,7})?)+)"
     r"\s*(?:ل?(?:سنه|عام))\s*(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
@@ -53,6 +63,8 @@ def normalize(entity_type: EntityType, value: str) -> str:
     if entity_type is EntityType.IBAN:
         return re.sub(r"[^A-Za-z0-9]+", "", text).upper()
     if entity_type is EntityType.CASE_NUMBER:
+        text = re.sub(r"[\(\)\[\]]", " ", text)
+        text = " ".join(text.split())
         collapsed = re.sub(r"\\+", r"\\", re.sub(r"\s*([/\-\u2013\\])\s*", r"\1", text))
         m = _CASE_YEAR_NORM_RE.match(collapsed)
         if m is not None:
@@ -61,9 +73,12 @@ def normalize(entity_type: EntityType, value: str) -> str:
         m_slash = _CASE_SLASH_NORM_RE.match(collapsed)
         if m_slash is not None:
             a_str, b_str = m_slash.groups()
-            a_val, b_val = int(a_str), int(b_str)
-            is_a_year = len(a_str) == 4 and 1900 <= a_val <= 2099
-            is_b_year = len(b_str) == 4 and 1900 <= b_val <= 2099
+            is_a_year = (
+                len(a_str) == 4 and a_str.isdigit() and 1900 <= int(a_str) <= 2099
+            )
+            is_b_year = (
+                len(b_str) == 4 and b_str.isdigit() and 1900 <= int(b_str) <= 2099
+            )
             if is_b_year and not is_a_year:
                 return f"{a_str} لسنه {b_str}"
             if len(b_str) == 2 and not is_a_year:

@@ -6,7 +6,9 @@ model is called (the account row is locked only for that moment) and
 refuses with 402 ``credits_exhausted`` or 409 ``duplicate_request``.
 ``settle()`` keeps the credit only if the question got an answer; anything
 else (a failure, an exception, a disconnect, a clarification question)
-gives it back. Guest chat uses the same class with
+gives it back. If the server stops before ``settle()``, or settling fails,
+the charge stays open and is given back later (``STALE_AFTER`` in
+services.credits.service). Guest chat uses the same class with
 ``Subject.guest(...)`` (app.guest.quota); see docs/credits.md.
 """
 
@@ -20,6 +22,7 @@ from services.credits.service import (
     Subject,
     consume_credit,
     is_unlimited,
+    keep_charge,
     refund_credit,
 )
 from services.rag.presenter import ReplyKind
@@ -91,6 +94,7 @@ class QuestionCharge:
     def __init__(self, db: Session | None, subject: Subject | None, key: str) -> None:
         self.db, self.subject, self.key = db, subject, key
         self.balance: int | None = None
+        self._attempt = ""  # this charge's own ledger key
         self._charged = self._settled = False
 
     def charge(self, ref_id: uuid.UUID | None = None) -> int | None:
@@ -120,7 +124,7 @@ class QuestionCharge:
                     "retryable": False,
                 },
             )
-        self._charged = True
+        self._charged, self._attempt = True, result.key
         self.balance = result.balance
         return self.balance
 
@@ -133,6 +137,17 @@ class QuestionCharge:
             return self.balance
         self._settled = True
         if kind in CHARGED_KINDS:
+            try:
+                again = keep_charge(
+                    self.db, self.subject, self.key, attempt=self._attempt
+                )
+                self.db.commit()
+            except Exception:  # left open: given back later, never charged twice
+                self.db.rollback()
+                logger.exception("Settling a credit failed")
+                return self.balance
+            if again is not None:
+                self.balance = again
             return self.balance
         try:
             self.db.rollback()  # the question may have failed mid-transaction
@@ -142,6 +157,7 @@ class QuestionCharge:
                 self.key,
                 ref_type="conversation" if conversation_id else None,
                 ref_id=conversation_id,
+                attempt=self._attempt,
             )
             self.db.commit()
         except Exception:

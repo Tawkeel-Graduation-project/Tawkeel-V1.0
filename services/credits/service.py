@@ -10,6 +10,9 @@ requests are serialized per subject and the balance can never go below 0.
 - A guest session gets the guest allowance once (``guest_grant``).
 - One legal-chat question costs 1 (``question``); a question that got no
   answer is given back (``refund``).
+- A charge stays in ``open_charges`` until its question is settled. If that
+  never happens (the server stopped, the refund failed), it is given back at
+  the account's next use after ``STALE_AFTER``.
 - Admins can grant more (``admin_grant``).
 - Admins and lawyers are unlimited: nothing is written for them.
 
@@ -23,7 +26,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -35,6 +38,9 @@ from services.llm.usage import cairo_month
 
 UNLIMITED_ROLES = frozenset({"admin", "lawyer"})
 LEDGER_DEFAULT_LIMIT, LEDGER_MAX_LIMIT = 20, 100
+# Longer than a question takes, even when OpenAI times out and the local model
+# answers. One that is slower still is charged again by ``keep_charge``.
+STALE_AFTER = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
@@ -83,6 +89,7 @@ class Policy:
 class Charge:
     balance: int  # left after this question
     replayed: bool  # the key was already charged: nothing was charged now
+    key: str = ""  # the ledger key of this attempt, to settle exactly it
 
 
 class CreditsExhaustedError(Exception):
@@ -152,11 +159,51 @@ def _find(db: Session, account: CreditAccount, key: str) -> CreditLedger | None:
     )
 
 
+def _refund_key(question: str) -> str:
+    return question.replace("question:", "refund:", 1)
+
+
+def _stale(account: CreditAccount, now: datetime) -> list[str]:
+    """The ledger keys of charges nobody settled in time."""
+    return [
+        key
+        for key, at in account.open_charges.items()
+        if now - datetime.fromisoformat(at) >= STALE_AFTER
+    ]
+
+
+def _close(account: CreditAccount, *keys: str) -> None:
+    # A new dict: the ORM doesn't see changes inside a JSONB value.
+    account.open_charges = {
+        k: at for k, at in account.open_charges.items() if k not in keys
+    }
+
+
+def _give_back_stale(db: Session, account: CreditAccount, now: datetime) -> None:
+    for key in _stale(account, now):
+        question = _find(db, account, key)
+        refund = _refund_key(key)
+        if question is not None and _find(db, account, refund) is None:
+            _add(
+                db,
+                account,
+                1,
+                CreditReason.REFUND,
+                refund,
+                now,
+                ref_type=question.ref_type,
+                ref_id=question.ref_id,
+            )
+        _close(account, key)
+    db.flush()
+
+
 def _locked_account(
     db: Session, subject: Subject, policy: Policy, now: datetime
 ) -> CreditAccount:
-    """The subject's account, created if missing and locked, with this
-    month's grant applied (an account) or the one-time grant (a guest)."""
+    """The subject's account, created if missing and locked, with stale charges
+    given back and this month's grant applied (an account) or the one-time
+    grant (a guest)."""
     column, value = _column(subject)
     # Safe under concurrency: one insert wins, the others wait and do nothing.
     created = db.execute(
@@ -171,6 +218,8 @@ def _locked_account(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    # Before the grant, which then tops up to the allowance and not above it.
+    _give_back_stale(db, account, now)
     if subject.is_guest:
         if created is not None and policy.guest > 0:
             _add(
@@ -236,7 +285,8 @@ def consume_credit(
     account = _locked_account(db, subject, policy or Policy.from_settings(), now)
     key, _, charged = _attempt(db, account, idempotency_key)
     if charged:
-        return Charge(balance=_find(db, account, key).balance_after, replayed=True)
+        balance = _find(db, account, key).balance_after
+        return Charge(balance=balance, replayed=True, key=key)
     if account.balance < 1:
         raise CreditsExhaustedError(subject, resets_at(subject, now))
     row = _add(
@@ -249,7 +299,55 @@ def consume_credit(
         ref_type=ref_type,
         ref_id=ref_id,
     )
-    return Charge(balance=row.balance_after, replayed=False)
+    account.open_charges = {**account.open_charges, key: now.isoformat()}
+    db.flush()
+    return Charge(balance=row.balance_after, replayed=False, key=key)
+
+
+def keep_charge(
+    db: Session,
+    subject: Subject,
+    idempotency_key: str,
+    *,
+    attempt: str,
+    now: datetime | None = None,
+) -> int | None:
+    """The question got its answer: settle its charge (``attempt``, the
+    ``Charge.key``). The caller commits right away.
+
+    If it took so long that the credit was given back meanwhile, charge it
+    again and return the new balance; not if the client resent the question
+    and pays for that one, nor if no credit is left. Else None."""
+    column, value = _column(subject)
+    account = db.scalar(
+        select(CreditAccount)
+        .where(column == value)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if account is None:  # the user deleted their data meanwhile
+        return None
+    if attempt in account.open_charges:
+        _close(account, attempt)
+        db.flush()
+        return None
+    given_back = _find(db, account, _refund_key(attempt))
+    if given_back is None:
+        return None
+    key, _, charged = _attempt(db, account, idempotency_key)
+    if charged or account.balance < 1:
+        return None
+    row = _add(
+        db,
+        account,
+        -1,
+        CreditReason.QUESTION,
+        key,
+        now or datetime.now(UTC),
+        ref_type=given_back.ref_type,
+        ref_id=given_back.ref_id,
+    )
+    return row.balance_after
 
 
 def refund_credit(
@@ -259,11 +357,13 @@ def refund_credit(
     *,
     ref_type: str | None = None,
     ref_id: uuid.UUID | None = None,
+    attempt: str | None = None,
     now: datetime | None = None,
 ) -> int | None:
-    """Give back the question charged with this key (its latest attempt): the
-    new balance, or None when there is nothing to give back (never charged,
-    or already refunded). The caller commits right away."""
+    """Give back the question charged with this key (its latest attempt, and
+    only if that is ``attempt`` when given): the new balance, or None when
+    there is nothing to give back (never charged, or already refunded). The
+    caller commits right away."""
     now = now or datetime.now(UTC)
     column, value = _column(subject)
     account = db.scalar(
@@ -274,9 +374,10 @@ def refund_credit(
     )
     if account is None:
         return None
-    _, refund, charged = _attempt(db, account, idempotency_key)
-    if not charged:
+    question, refund, charged = _attempt(db, account, idempotency_key)
+    if not charged or attempt not in (None, question):
         return None
+    _close(account, question)
     row = _add(
         db,
         account,
@@ -331,6 +432,8 @@ def restore_allowance(
     )
     if account is None:
         return 0
+    account.open_charges = {}  # restored below, so never given back as well
+    db.flush()
     allowance = db.scalar(
         select(CreditLedger.balance_after)
         .where(
@@ -361,17 +464,20 @@ def balance_of(
     now: datetime | None = None,
     policy: Policy | None = None,
 ) -> int:
-    """What the next question would see, without writing anything (the
-    monthly grant is applied lazily, at the next charge)."""
+    """What the next question would see, without writing anything (stale
+    charges and the monthly grant are applied lazily, at the next charge)."""
     now = now or datetime.now(UTC)
     policy = policy or Policy.from_settings()
     column, value = _column(subject)
     account = db.scalar(select(CreditAccount).where(column == value))
+    if account is None:
+        return policy.guest if subject.is_guest else policy.monthly
+    balance = account.balance + len(_stale(account, now))
     if subject.is_guest:
-        return policy.guest if account is None else account.balance
-    if account is None or account.period != cairo_month(now).key:
-        return max(account.balance if account else 0, policy.monthly)
-    return account.balance
+        return balance
+    if account.period is None or account.period < cairo_month(now).key:
+        return max(balance, policy.monthly)
+    return balance
 
 
 def list_ledger(

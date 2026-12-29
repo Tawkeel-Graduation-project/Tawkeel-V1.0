@@ -1,6 +1,6 @@
 /** SCRUM-615: the intake's reading of backend error bodies stays fixed. */
 import { describe, expect, it } from "vitest";
-import { fromMatches, serviceDetail } from "./api";
+import { declinedLawyerIds, fromMatches, serviceDetail, type Intake } from "./api";
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -77,5 +77,21 @@ describe("fromMatches verified flag", () => {
   it("SCRUM-551: false or a missing flag shows no badge", () => {
     expect(fromMatches(matches({ ...lawyer, verified: false })).lawyers[0].verified).toBe(false);
     expect(fromMatches(matches(lawyer)).lawyers[0].verified).toBe(false);
+  });
+});
+
+describe("declinedLawyerIds", () => {
+  it("leaves out platform declines, so a re-verified lawyer can be chosen (SCRUM-550)", () => {
+    const declined = (lawyerId: string, declinedBySystem: boolean) => ({
+      id: lawyerId,
+      lawyerId,
+      status: "declined" as const,
+      createdAt: "2026-12-01T00:00:00Z",
+      respondedAt: null,
+      declineReason: null,
+      declinedBySystem,
+    });
+    const intake = { previousRequests: [declined("a", false)], request: declined("b", true) } as unknown as Intake;
+    expect(declinedLawyerIds(intake)).toEqual(["a"]);
   });
 });

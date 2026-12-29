@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from services.llm.exceptions import ModelUnverifiedError
 from services.llm.factory import get_llm_provider
 from services.llm.fallback import FallbackProvider, primary_of
 from services.llm.models import LLMParameters
@@ -16,6 +17,7 @@ from services.llm.usage import TRIAL, bind_usage, check_budget
 from app.auth.ai_rate_limit import enforce_ai_rate_limit
 from app.auth.dependencies import require_admin
 from app.core.config import Settings, get_settings
+from app.core.readiness import quick_settings
 from app.db.models import User
 
 # Admin only (SCRUM-526): these call the model directly, and with an online
@@ -28,6 +30,14 @@ def get_provider(
 ) -> BaseLLMProvider:
     """Dependency that returns the configured LLM provider instance."""
     return get_llm_provider(settings)
+
+
+def get_health_provider(
+    settings: Settings = Depends(get_settings),
+) -> BaseLLMProvider:
+    """The same provider for ``GET /llm/health``, with the readiness check's
+    short timeout; the trials keep the normal one."""
+    return get_llm_provider(quick_settings(settings))
 
 
 class FallbackHealthResponse(BaseModel):
@@ -121,14 +131,18 @@ def _to_trial_response(res: TrialResult) -> TrialResponse:
 
 @router.get("/health", response_model=LLMHealthResponse)
 async def check_llm_health(
-    provider: BaseLLMProvider = Depends(get_provider),
+    provider: BaseLLMProvider = Depends(get_health_provider),
 ) -> LLMHealthResponse:
     """Check connectivity and reachability of the configured LLM provider.
 
     With a fallback (SCRUM-487), ``healthy`` is the configured provider's own
     health; the fallback's is in ``fallback``.
     """
-    is_healthy = await provider.health_check()
+    try:
+        is_healthy = await provider.health_check()
+        health = "healthy" if is_healthy else "unreachable"
+    except ModelUnverifiedError:
+        is_healthy, health = False, "unverified"
     fallback = None
     if isinstance(provider, FallbackProvider):
         fallback = FallbackHealthResponse(
@@ -139,7 +153,7 @@ async def check_llm_health(
     return LLMHealthResponse(
         provider=provider.name,
         model=provider.model_name,
-        status="healthy" if is_healthy else "unreachable",
+        status=health,
         healthy=is_healthy,
         fallback=fallback,
     )

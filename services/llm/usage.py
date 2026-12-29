@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
@@ -60,6 +61,9 @@ from services.llm.models import (
 from services.llm.provider import BaseLLMProvider
 
 logger = logging.getLogger(__name__)
+_ZERO_WIDTH_RE = re.compile(
+    r"[\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
+)
 
 CHAT = "chat"
 INTAKE = "intake"
@@ -497,6 +501,8 @@ class MeteredProvider(BaseLLMProvider):
         context: UsageContext,
         messages: list[LLMMessage],
         exc: Exception,
+        *,
+        estimated_completion: int = 0,
     ) -> None:
         # A timed-out or HTTP 200 refused request may still have been billed.
         # HTTP 400 policy rejections (billable=False) are rejected before generation.
@@ -514,7 +520,7 @@ class MeteredProvider(BaseLLMProvider):
             self.model_name,
             usage,
             estimated_prompt=_prompt_estimate(messages) if bill_prompt else 0,
-            estimated_completion=0,
+            estimated_completion=estimated_completion if bill_prompt else 0,
             outcome="error",
         )
 
@@ -561,14 +567,16 @@ class MeteredProvider(BaseLLMProvider):
     ) -> Iterator[LLMStreamChunk]:
         meter, context = self._start()
         chunks = self.inner.stream(messages, parameters)
-        received, final, failed = 0, None, False
+        received, saw_content, final, failed = 0, False, None, False
         error_exc: Exception | None = None
         try:
             for chunk in chunks:
                 if chunk.is_complete:
                     final = chunk
-                elif chunk.delta.strip():
+                elif chunk.delta:
                     received += 1
+                    if _ZERO_WIDTH_RE.sub("", chunk.delta).strip():
+                        saw_content = True
                 yield chunk
         except Exception as exc:
             failed = True
@@ -582,9 +590,15 @@ class MeteredProvider(BaseLLMProvider):
                 failed
                 and final is None
                 and isinstance(error_exc, ProviderRefusalError)
-                and (received == 0 or error_exc.billable)
+                and (not saw_content or error_exc.billable)
             ):
-                self._record_failure(meter, context, messages, error_exc)
+                self._record_failure(
+                    meter,
+                    context,
+                    messages,
+                    error_exc,
+                    estimated_completion=received,
+                )
             else:
                 self._record(
                     meter,
@@ -600,14 +614,16 @@ class MeteredProvider(BaseLLMProvider):
     ) -> AsyncIterator[LLMStreamChunk]:
         meter, context = self._start()
         chunks = self.inner.astream(messages, parameters)
-        received, final, failed = 0, None, False
+        received, saw_content, final, failed = 0, False, None, False
         error_exc: Exception | None = None
         try:
             async for chunk in chunks:
                 if chunk.is_complete:
                     final = chunk
-                elif chunk.delta.strip():
+                elif chunk.delta:
                     received += 1
+                    if _ZERO_WIDTH_RE.sub("", chunk.delta).strip():
+                        saw_content = True
                 yield chunk
         except Exception as exc:
             failed = True
@@ -624,9 +640,15 @@ class MeteredProvider(BaseLLMProvider):
                 failed
                 and final is None
                 and isinstance(error_exc, ProviderRefusalError)
-                and (received == 0 or error_exc.billable)
+                and (not saw_content or error_exc.billable)
             ):
-                self._record_failure(meter, context, messages, error_exc)
+                self._record_failure(
+                    meter,
+                    context,
+                    messages,
+                    error_exc,
+                    estimated_completion=received,
+                )
             else:
                 self._record(
                     meter,

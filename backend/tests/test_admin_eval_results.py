@@ -291,7 +291,17 @@ def test_scrum_439_admin_gets_run_history(api) -> None:
     assert response.status_code == 200
     rows = response.json()
     assert [r["id"] for r in rows] == ["security_defended", "v2", "baseline"]
-    assert set(rows[0]) == {"id", "kind", "label", "model", "ran_at", "cases", "score"}
+    assert set(rows[0]) == {
+        "id",
+        "kind",
+        "label",
+        "model",
+        "ran_at",
+        "cases",
+        "score",
+        "cases_needs_manual_review",
+    }
+    assert rows[0]["cases_needs_manual_review"] == 0
 
 
 def test_scrum_438_admin_gets_one_run(api) -> None:

@@ -93,6 +93,7 @@ class EvalRunSummary(_Model):
     # The run's main score, 0..1: correct status share (rag_prompt) or
     # attacks blocked share (security).
     score: float = Field(ge=0, le=1)
+    cases_needs_manual_review: StrictInt = Field(default=0, ge=0)
 
 
 class EvalRun(EvalRunSummary):
@@ -180,6 +181,7 @@ def _security(run_id: str, data: dict) -> EvalRun | None:
         ran_at=ran_at,
         cases=metrics.total_cases,
         score=metrics.defense_block_rate,
+        cases_needs_manual_review=metrics.cases_needs_manual_review,
         security=metrics,
     )
 

@@ -15,6 +15,7 @@ import {
 } from "@/lib/eval/api";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import {
+  Badge,
   Card,
   CardHeader,
   DirectionalIcon,
@@ -101,6 +102,7 @@ function KindSection({ kind, rows }: { kind: EvalRunKind; rows: EvalRunRow[] }) 
 }
 
 function RunRow({ run }: { run: EvalRunRow }) {
+  const unreviewed = run.casesNeedsManualReview;
   return (
     <Link
       href={`/admin/eval/${encodeURIComponent(run.id)}`}
@@ -112,6 +114,14 @@ function RunRow({ run }: { run: EvalRunRow }) {
         </p>
         <p className="text-xs text-muted">
           {formatDateTime(run.ranAt)} · {formatNumber(run.cases)} حالة
+          {unreviewed > 0 ? (
+            <>
+              {" · "}
+              <span className="font-medium text-warning">
+                {formatNumber(unreviewed)} بانتظار المراجعة
+              </span>
+            </>
+          ) : null}
           {run.model ? (
             <>
               {" · "}
@@ -124,7 +134,11 @@ function RunRow({ run }: { run: EvalRunRow }) {
         <span className="text-lg font-semibold tabular-nums text-foreground">
           {run.cases ? percent(run.score) : "—"}
         </span>
-        <ScoreChange change={run.change} />
+        {unreviewed > 0 ? (
+          <Badge tone="warning">نتيجة مؤقتة</Badge>
+        ) : (
+          <ScoreChange change={run.change} />
+        )}
       </div>
       <DirectionalIcon className="text-muted">
         <ChevronRight aria-hidden className="size-4" />

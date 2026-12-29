@@ -642,3 +642,46 @@ def test_delete_guest_session_data_removes_chats_and_mappings(client, db) -> Non
         )
     ).all()
     _expect_401(client, token)
+
+
+def test_an_answer_finished_after_the_next_question_stays_after_its_own(db) -> None:
+    """Review fix (SCRUM-542): the client stopped the stream after a sentence
+    and asked again; the first answer is saved later but reads in order."""
+    user = User(
+        email=f"u-{uuid.uuid4().hex[:8]}@example.com",
+        role="client",
+        password_hash=hash_password("Password123!"),
+    )
+    db.add(user)
+    db.flush()
+    conversation = Conversation(id=uuid.uuid4(), user_id=user.id, type="qa")
+    db.add(conversation)
+    db.flush()
+    asked_at = db.scalar(select(func.now()))
+    first, second = (
+        Message(
+            id=uuid.uuid4(),
+            conversation_id=conversation.id,
+            sender="user",
+            content=text,
+            created_at=asked_at + timedelta(seconds=n),
+        )
+        for n, text in ((0, "س1"), (1, "س2"))
+    )
+    db.add_all([first, second])
+    db.commit()
+
+    chat_svc._finish(db, conversation.id, second.id, answered())  # A2 first
+    chat_svc._finish(db, conversation.id, first.id, answered())
+
+    rows = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(Message.created_at)
+    ).all()
+    assert [(m.sender, m.content) for m in rows] == [
+        ("user", "س1"),
+        ("assistant", chat_svc.reply_text(answered())),
+        ("user", "س2"),
+        ("assistant", chat_svc.reply_text(answered())),
+    ]

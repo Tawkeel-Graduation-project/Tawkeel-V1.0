@@ -10,6 +10,7 @@ exponential backoff (or the server's ``Retry-After``) up to ``max_attempts``
 import asyncio
 import contextvars
 import email.utils
+import http.client
 import json
 import logging
 import threading
@@ -49,6 +50,15 @@ def _is_timeout(exc: BaseException) -> bool:
     return isinstance(exc, TimeoutError) or isinstance(
         getattr(exc, "reason", None), TimeoutError
     )
+
+
+def _http_errors_as_resets(call: Callable[[], T]) -> T:
+    """``http.client`` errors (IncompleteRead, BadStatusLine) aren't OSErrors:
+    a body cut short is retried and reported like a reset connection."""
+    try:
+        return call()
+    except http.client.HTTPException as exc:
+        raise ConnectionResetError(type(exc).__name__) from exc
 
 
 def _is_retryable(exc: OSError) -> bool:
@@ -185,7 +195,7 @@ class LocalLLMProvider(BaseLLMProvider):
         attempt = 1
         while True:
             try:
-                return call()
+                return _http_errors_as_resets(call)
             except OSError as exc:  # HTTPError, URLError, timeouts, resets
                 error = self._map_error(exc)
                 if attempt >= self.max_attempts or not _is_retryable(exc):
@@ -363,6 +373,10 @@ class LocalLLMProvider(BaseLLMProvider):
             yield from resp
         except OSError as exc:
             raise self._map_error(exc) from exc
+        except http.client.HTTPException as exc:  # e.g. IncompleteRead
+            raise ProviderUnavailableError(
+                f"{self._label} stream was cut short ({type(exc).__name__})"
+            ) from exc
 
     async def astream(
         self,

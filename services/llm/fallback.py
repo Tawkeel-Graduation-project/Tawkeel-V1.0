@@ -6,6 +6,7 @@ stream, intake, case summary) gets it from ``get_llm_provider``; each attempt
 records its own usage row (the local one costs 0).
 
 Falls back on (``should_fall_back``): the provider unavailable / 5xx, a
+malformed or empty response, or one cut short, a
 timeout or the total deadline, OpenAI rate limiting (429), the team's monthly
 budget (``budget_exceeded``), the outbound filter blocking the call
 (redaction failed), and auth/configuration errors at call time (logged as
@@ -53,9 +54,9 @@ from services.llm.exceptions import (
     BudgetExceededError,
     InvalidPromptError,
     LLMConfigurationError,
+    LLMProviderError,
     ModelNotFoundError,
     OutboundBlockedError,
-    ProviderUnavailableError,
 )
 from services.llm.models import (
     LLMMessage,
@@ -79,10 +80,11 @@ def should_fall_back(exc: BaseException) -> bool:
     return isinstance(
         exc,
         (
-            ProviderUnavailableError,  # 5xx, network, timeout, deadline, 429
+            # 5xx, network, timeout, deadline, 429, 404, and a malformed or
+            # empty response body
+            LLMProviderError,
             OutboundBlockedError,
             LLMConfigurationError,  # auth (401/403), no price, ...
-            ModelNotFoundError,
         ),
     )
 

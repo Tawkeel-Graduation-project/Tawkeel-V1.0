@@ -49,6 +49,7 @@ With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`
 | OpenAI failure | Falls back? |
 |---|---|
 | Unavailable, HTTP 5xx, network error | yes |
+| A response that isn't JSON, has no answer, or was cut short | yes |
 | Timeout, or the total deadline (`OPENAI_TOTAL_DEADLINE_SECONDS`) | yes |
 | Rate limited (HTTP 429) | yes |
 | The team's monthly budget is used up (`budget_exceeded`) | yes |

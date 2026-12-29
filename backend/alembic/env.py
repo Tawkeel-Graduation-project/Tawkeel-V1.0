@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import signal
 import threading
@@ -7,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from logging.config import fileConfig
 
-from sqlalchemy import Connection, Engine, engine_from_config, pool, text
+from sqlalchemy import Connection, engine_from_config, pool, text
 from sqlalchemy.exc import OperationalError
 
 from alembic import context
@@ -36,10 +37,11 @@ target_metadata = Base.metadata
 MIGRATION_LOCK_ID = 599_599
 # How long one attempt waits for that turn.
 MIGRATION_LOCK_TIMEOUT = os.environ.get("MIGRATION_LOCK_TIMEOUT") or "90s"
-# All the waiting together, over every attempt: each one gives the turn up and may
-# have to wait for it again. Keep it shorter than the healthcheck's start_period
-# (180s in docker-compose.yml): the container then stops with a clear error
-# instead of being called unhealthy while it still waits.
+# All the waiting together, for the database to answer and for locks, over every
+# attempt: each one gives the turn up and may have to wait for it again. Keep it
+# shorter than the healthcheck's start_period (180s in docker-compose.yml): the
+# container then stops with a clear error instead of being called unhealthy while
+# it still waits.
 MIGRATION_DEADLINE_SECONDS = float(os.environ.get("MIGRATION_DEADLINE_SECONDS") or 150)
 # For the migrations' own locks. While a migration waits for a busy table, every
 # new query on that table waits behind it: give up soon, let the app through, and
@@ -48,6 +50,9 @@ TABLE_LOCK_SECONDS = 5
 UPGRADE_ATTEMPTS = 5
 RETRY_WAIT_SECONDS = 3
 LOCK_NOT_AVAILABLE = "55P03"  # PostgreSQL's SQLSTATE for a lock_timeout
+# One try to connect, for each address of the host: without it an unreachable host
+# could hang for minutes.
+CONNECT_TIMEOUT_SECONDS = 10
 
 logger = logging.getLogger("alembic.env")
 
@@ -119,9 +124,48 @@ def limit_lock_wait(connection: Connection, wanted_ms: int, deadline: float) -> 
     )
 
 
-def migrate_once(connectable: Engine, deadline: float) -> None:
+def database_is_away(exc: OperationalError) -> bool:
+    """The connection failed because the database can't be reached, or it answered
+    that it is starting, stopping or recovering. Any other answer ("FATAL: password
+    authentication failed") stays the same however long we wait.
+
+    By the message, because a failed connection has no SQLSTATE."""
+    message = str(exc.orig)
+    return "FATAL" not in message or "the database system is" in message
+
+
+def connect(deadline: float) -> Connection:
+    """Connect, and keep trying until the deadline while the database is away.
+    Nothing has run yet, so trying again is always safe."""
+    while True:
+        left = math.ceil(deadline - time.monotonic())
+        connectable = engine_from_config(
+            config.get_section(config.config_ini_section, {}),
+            prefix="sqlalchemy.",
+            poolclass=pool.NullPool,
+            connect_args={
+                "connect_timeout": max(1, min(CONNECT_TIMEOUT_SECONDS, left))
+            },
+        )
+        try:
+            return connectable.connect()
+        except OperationalError as exc:
+            if not database_is_away(exc):
+                raise
+            if time.monotonic() + RETRY_WAIT_SECONDS >= deadline:
+                logger.error("The database is still away and there is no time left.")
+                raise
+            logger.warning(
+                "The database is not available yet, trying again in %s seconds: %s",
+                RETRY_WAIT_SECONDS,
+                exc.orig,
+            )
+            time.sleep(RETRY_WAIT_SECONDS)
+
+
+def migrate_once(deadline: float) -> None:
     """Wait for our turn, then migrate, all in one transaction."""
-    with connectable.connect() as connection:
+    with connect(deadline) as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
@@ -165,17 +209,13 @@ def stop_cleanly() -> Iterator[None]:
 
 
 def run_migrations_online() -> None:
-    """Migrate, and try again when a table was busy. Running out of time while
-    waiting for another container is final, and so is the overall deadline."""
+    """Migrate, and try again when a table was busy or the database was away before
+    we started. Any other error is final, also a connection lost halfway, running
+    out of time while waiting for another container, and the overall deadline."""
     deadline = time.monotonic() + MIGRATION_DEADLINE_SECONDS
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
     for attempt in range(1, UPGRADE_ATTEMPTS + 1):
         try:
-            return migrate_once(connectable, deadline)
+            return migrate_once(deadline)
         except TableBusy:
             if attempt == UPGRADE_ATTEMPTS:
                 raise

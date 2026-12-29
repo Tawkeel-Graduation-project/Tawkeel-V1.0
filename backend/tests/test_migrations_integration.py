@@ -5,10 +5,14 @@ import re
 import runpy
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -85,17 +89,21 @@ def test_the_image_starts_with_the_script_tested_here() -> None:
     assert 'CMD ["sh", "/app/docker-entrypoint.sh"]' in dockerfile
     assert "backend/docker-entrypoint.sh /app/docker-entrypoint.sh" in dockerfile
     assert b"\r" not in ENTRYPOINT.read_bytes()  # sh in the container can't read it
-    assert "\n    alembic upgrade head &\n" in ENTRYPOINT.read_text(encoding="utf-8")
+    steps = "\n    run python -m app.core.preflight\n    run alembic upgrade head\n"
+    assert steps in ENTRYPOINT.read_text(encoding="utf-8")
 
 
 def _start_container_command(tmp_path, value: str | None) -> tuple[int, list[str], str]:
-    """Run the image's script with stand-ins for alembic and uvicorn: the exit code,
-    what ran, and the output."""
+    """Run the image's script with stand-ins for its commands: the exit code, what
+    ran, and the output."""
     shell = shutil.which("sh")
     if shell is None:
         pytest.skip("needs a POSIX shell")
     # Functions, not files on PATH, so this also runs in Git Bash on Windows.
-    stand_ins = 'alembic() { echo "ran alembic"; }; server() { echo "ran server"; }\n'
+    stand_ins = "".join(
+        f'{command}() {{ echo "ran {command}"; }}\n'
+        for command in ("python", "alembic", "server")
+    )
     script = ENTRYPOINT.read_text(encoding="utf-8")
     assert script.count("\nexec uvicorn") == 1
     env = {k: v for k, v in os.environ.items() if k != "MIGRATE_ON_START"}
@@ -116,7 +124,10 @@ def _start_container_command(tmp_path, value: str | None) -> tuple[int, list[str
 @pytest.mark.parametrize(
     ("value", "code", "ran"),
     [
-        *[(v, 0, ["alembic", "server"]) for v in (None, "", "true", "TRUE", "1")],
+        *[
+            (v, 0, ["python", "alembic", "server"])
+            for v in (None, "", "true", "TRUE", "1")
+        ],
         *[(v, 0, ["server"]) for v in ("false", "False", "FALSE", "0", "no", "off")],
         *[(v, 1, []) for v in ("flase", "2", " ")],
     ],
@@ -125,6 +136,84 @@ def test_migrate_on_start_values(tmp_path, value, code, ran) -> None:
     result, commands, error = _start_container_command(tmp_path, value)
     assert (result, commands) == (code, ran), error
     assert ("MIGRATE_ON_START must be" in error) == (code != 0)
+
+
+def _run_entrypoint(url, **extra_env: str) -> tuple[int, str]:
+    """The image's own script with the real preflight and alembic."""
+    shell = shutil.which("sh")
+    if shell is None:
+        pytest.skip("needs a POSIX shell")
+    done = subprocess.run(
+        [shell, str(ENTRYPOINT)],
+        cwd=BACKEND_DIR,
+        env=os.environ
+        | {
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+            "DATABASE_URL": _plain(url),
+            "MIGRATE_ON_START": "true",
+            "PYTHONPATH": str(BACKEND_DIR.parent),
+        }
+        | extra_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=120,
+    )
+    return done.returncode, done.stdout
+
+
+OPENAI = {
+    "LLM_PROVIDER": "openai",
+    "LLM_ALLOW_UNREDACTED": "false",
+    "OPENAI_API_KEY": "sk-test",
+    "OPENAI_MODEL": "gpt-test",
+    "LLM_PRICES": '{"gpt-test": {"input_per_1m_usd": 1, "output_per_1m_usd": 2}}',
+    "LLM_MONTHLY_BUDGET_USD": "5",
+}
+
+
+def test_a_wrong_setting_stops_the_container_before_it_migrates(
+    empty_database,
+) -> None:
+    for step in (("upgrade", "head"), ("downgrade", "-1")):
+        code, output = _finish(_start(empty_database, *step))
+        assert code == 0, output
+    engine = create_engine(empty_database)
+
+    def revision() -> str:
+        with engine.connect() as connection:
+            return connection.scalar(text("SELECT version_num FROM alembic_version"))
+
+    before = revision()
+    assert before
+    for setting, extra_env in (
+        ("VERIFICATION_ENCRYPTION_KEY", {}),
+        ("REDACTION_HMAC_KEY", OPENAI),
+        ("OPENAI_API_KEY", OPENAI),
+    ):
+        code, output = _run_entrypoint(empty_database, **(extra_env | {setting: ""}))
+        assert code == 1 and setting in output, output
+        assert "Running upgrade" not in output and "Uvicorn" not in output
+        assert revision() == before
+    engine.dispose()
+
+
+@pytest.mark.parametrize("extra_env", [{"LLM_PROVIDER": "mock"}, OPENAI])
+def test_the_preflight_needs_no_database(extra_env) -> None:
+    done = subprocess.run(
+        [sys.executable, "-m", "app.core.preflight"],
+        cwd=BACKEND_DIR,
+        env=os.environ
+        | {
+            "DATABASE_URL": "postgresql://user:password@127.0.0.1:1/none",
+            "PYTHONPATH": str(BACKEND_DIR.parent),
+        }
+        | extra_env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_the_tests_never_use_the_owner_url_from_the_shell(monkeypatch) -> None:
@@ -310,6 +399,119 @@ def test_stopping_the_container_during_a_migration_is_quick_and_clean(
         assert other.scalar(sessions) == 0  # while the lock is still taken
         other.rollback()
     engine.dispose()
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _copy(source: socket.socket, target: socket.socket) -> None:
+    try:
+        while data := source.recv(65536):
+            target.sendall(data)
+        target.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass  # the other direction ended first
+
+
+def _say(client: socket.socket, message: str) -> None:
+    """Answer like a PostgreSQL that is up but takes no connections (57P03)."""
+    while True:
+        size, code = struct.unpack("!II", client.recv(8, socket.MSG_WAITALL))
+        client.recv(size - 8, socket.MSG_WAITALL) if size > 8 else None
+        if code not in (80877103, 80877104):  # not a request for SSL or GSSAPI
+            break
+        client.sendall(b"N")
+    fields = f"SFATAL\0VFATAL\0C57P03\0M{message}\0\0".encode()
+    client.sendall(b"E" + struct.pack("!I", len(fields) + 4) + fields)
+
+
+@contextmanager
+def _database_on(port: int, *answers: str):
+    """The test database on another port; first it gives these answers instead."""
+    url = make_url(test_db_url)
+    waiting = list(answers)
+    server = socket.create_server(("127.0.0.1", port))
+
+    def serve(client: socket.socket) -> None:
+        with client:
+            if waiting:
+                return _say(client, waiting.pop(0))
+            with socket.create_connection((url.host, url.port or 5432)) as real:
+                back = threading.Thread(target=_copy, args=(real, client), daemon=True)
+                back.start()
+                _copy(client, real)
+                back.join(10)
+
+    def accept() -> None:
+        while True:
+            try:
+                client = server.accept()[0]
+            except OSError:
+                return  # closed
+            threading.Thread(target=serve, args=(client,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    try:
+        yield
+    finally:
+        server.close()
+
+
+def test_a_database_that_comes_up_later_is_waited_for(empty_database) -> None:
+    """Refused at first; then up, but starting and recovering; then ready."""
+    port = _free_port()
+    run = _start(empty_database.set(host="127.0.0.1", port=port), *CONTAINER_UPGRADE)
+    seen = _read_until(run, "trying again")
+    with _database_on(
+        port,
+        "the database system is starting up",
+        "the database system is not yet accepting connections",
+        "the database system is in recovery mode",
+    ):
+        code, output = _finish(run)
+    output = seen + output
+    assert code == 0, output
+    assert "starting up" in output and "in recovery mode" in output
+    assert "Running upgrade" in output
+
+
+def test_an_unreachable_database_ends_at_the_deadline(empty_database) -> None:
+    """Nothing listens on the port, and the password stays out of the log."""
+    away = empty_database.set(host="127.0.0.1", port=_free_port(), password="hunter2")
+    started = time.monotonic()
+    code, output = _finish(
+        _start(away, *CONTAINER_UPGRADE, MIGRATION_DEADLINE_SECONDS="5")
+    )
+    assert code != 0 and "no time left" in output
+    assert "hunter2" not in output
+    assert time.monotonic() - started < 25
+
+
+def test_a_host_that_never_answers_can_not_outlast_the_deadline(
+    empty_database,
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as silent:  # never accepts
+        port = silent.getsockname()[1]
+        away = empty_database.set(host="127.0.0.1", port=port)
+        started = time.monotonic()
+        code, output = _finish(
+            _start(away, *CONTAINER_UPGRADE, MIGRATION_DEADLINE_SECONDS="3")
+        )
+    assert code != 0 and "no time left" in output, output
+    assert time.monotonic() - started < 25
+
+
+def test_a_refused_login_is_not_tried_again(empty_database) -> None:
+    for wrong in (
+        empty_database.set(username="no_such_user"),
+        empty_database.set(database="no_such_database"),
+    ):
+        code, output = _finish(_start(wrong, *CONTAINER_UPGRADE))
+        assert code != 0 and "FATAL" in output
+        assert "trying again" not in output
 
 
 def test_waiting_for_another_container_has_its_own_timeout(

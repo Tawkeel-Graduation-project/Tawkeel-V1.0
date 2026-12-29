@@ -1,6 +1,9 @@
 #!/bin/sh
-# The image's start command: migrate (SCRUM-599), then become the server.
+# The image's start command: check the settings, migrate (SCRUM-599), then become
+# the server.
 #
+# The settings come first: with a wrong one the app can't start, so the database
+# must not be migrated either.
 # If a migration fails the app does not start. A host that waits for the new
 # container to be healthy keeps the old one until then; Compose has already
 # replaced it, so the app stays down until a migration succeeds.
@@ -21,18 +24,22 @@ if [ -n "$migrate" ]; then
     # could keep the migration's locks for a while. alembic/env.py cancels cleanly.
     child= stopping=
     trap 'stopping=1; [ -z "$child" ] || kill -TERM "$child" 2>/dev/null' TERM INT
-    alembic upgrade head &
-    child=$!
-    [ -z "$stopping" ] || kill -TERM "$child" 2>/dev/null # came before child was set
-    wait "$child"
-    code=$?
-    if [ -n "$stopping" ]; then
-        # The signal ended "wait", not alembic: let it roll back first.
-        while kill -0 "$child" 2>/dev/null; do wait "$child"; done
-        echo "Stopped during the migrations; the app was not started." >&2
-        exit 143
-    fi
-    [ "$code" -eq 0 ] || exit 1
+    run() {
+        "$@" &
+        child=$!
+        [ -z "$stopping" ] || kill -TERM "$child" 2>/dev/null # came before child was set
+        wait "$child"
+        code=$?
+        if [ -n "$stopping" ]; then
+            # The signal ended "wait", not alembic: let it roll back first.
+            while kill -0 "$child" 2>/dev/null; do wait "$child"; done
+            echo "Stopped before the migrations were done; the app was not started." >&2
+            exit 143
+        fi
+        [ "$code" -eq 0 ] || exit 1
+    }
+    run python -m app.core.preflight
+    run alembic upgrade head
     trap - TERM INT
 fi
 

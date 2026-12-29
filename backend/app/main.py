@@ -9,16 +9,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
-from services.llm.factory import get_llm_provider
-from services.llm.outbound import get_outbound_filter, register_outbound_filter
-from services.llm.redaction.crypto import require_redaction_keys
-from services.llm.redaction.outbound_filter import (
-    AuditingOutboundFilter,
-    build_default_outbound_filter,
-)
-from services.llm.usage import configure_meter, get_meter
-from services.rag.embedder import build_embedder, uses_openai_embeddings
-from services.security.verification_storage import require_verification_key
 
 from app.account.router import router as account_router
 from app.account.settings import router as account_settings_router
@@ -29,6 +19,7 @@ from app.client.router import router as client_router
 from app.core.client_ip import TrustedProxyMiddleware
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.core.preflight import check_config, register_redaction
 from app.core.versioning import (
     V1_PREFIX,
     UnversionedDeprecationMiddleware,
@@ -39,39 +30,18 @@ from app.guest.router import router as guest_router
 from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
 from app.legal.router import consents_router, legal_router
-from app.llm.metering import build_meter
 from app.llm.router import router as llm_router
 from app.retrieval.router import router as retrieval_router
 from app.tools.router import router as tools_router
 
 settings = get_settings()
 configure_logging(settings.log_level)
-# Register the outbound PII redaction filter at startup before lifespan checks
-# LLM config so provider=openai starts cleanly and never sends raw text (SCRUM-483).
-if not settings.llm_allow_unredacted:
-    register_outbound_filter(build_default_outbound_filter())
+register_redaction(settings)  # before the lifespan checks the LLM config
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    # Fail now, not at the first upload or AI call: verification storage and
-    # online-provider redaction / pricing secrets must be present at boot.
-    require_verification_key(settings)
-    if settings.llm_allow_unredacted and isinstance(
-        get_outbound_filter(), AuditingOutboundFilter
-    ):
-        register_outbound_filter(None)
-    if (
-        (settings.llm_provider == "openai" or uses_openai_embeddings(settings))
-        and not settings.llm_allow_unredacted
-        and isinstance(get_outbound_filter(), AuditingOutboundFilter)
-    ):
-        require_redaction_keys(settings)
-    if uses_openai_embeddings(settings):
-        build_embedder(settings)  # no key: fail now, not at the first question
-    provider = get_llm_provider(settings)
-    configure_meter(build_meter(settings))
-    get_meter().require_configured(provider.name, provider.model_name)
+    check_config(settings)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)

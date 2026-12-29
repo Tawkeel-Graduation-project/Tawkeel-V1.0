@@ -101,7 +101,6 @@ def usage_meter(monkeypatch):
     from services.llm import usage
     from usage_fakes import InMemoryLedger
 
-    import app.main
     from app.llm import metering
 
     meter = usage.Meter(InMemoryLedger())
@@ -116,6 +115,6 @@ def usage_meter(monkeypatch):
         meter.webhook_url = None  # never post from tests
         return meter
 
-    monkeypatch.setattr(app.main, "build_meter", build)
+    monkeypatch.setattr("app.core.preflight.build_meter", build)
     yield meter
     usage.configure_meter(None)

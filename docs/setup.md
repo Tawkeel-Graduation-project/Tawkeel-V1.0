@@ -70,11 +70,15 @@ curl -f http://localhost:8000/health
 docker compose down
 ```
 
-The container applies pending migrations before the app starts, on every host that runs the image. If a migration fails, the app does not start. A migration waits only 5 seconds for a busy table, because the app's own queries queue up behind it; it then undoes everything and tries the whole upgrade again after 3 seconds, 5 times in all, before it gives up. With `restart: on-failure:5` in `docker-compose.yml`, Docker then starts the container again, at most five times, because a wrong setting or a broken migration never gets better by itself. Until a migration succeeds the app is down, because Compose has already replaced the old container. **After a database outage that outlasts the five restarts, start the app by hand** with `docker compose up -d app`; `docker compose ps -a` shows it as `Exited`, and `docker compose logs app` says why. Set `MIGRATE_ON_START=false` to skip the step; a value the image doesn't know stops the container. A host that overrides the image's start command must run `alembic upgrade head` itself.
+The container checks the app's settings, then applies pending migrations, and then starts the app, on every host that runs the image. The checks (`python -m app.core.preflight`) are the ones the app itself makes when it starts, such as the encryption keys and the AI provider; a wrong setting stops the container before the database is changed. If a migration fails, the app does not start. A migration waits only 5 seconds for a busy table, because the app's own queries queue up behind it; it then undoes everything and tries the whole upgrade again after 3 seconds, 5 times in all, before it gives up.
+
+If the database can't be reached, or says that it is starting up, shutting down or recovering, the container tries to connect again every 3 seconds until `MIGRATION_DEADLINE_SECONDS` (150 seconds) is over, so a short outage needs no action. One try to connect takes at most 10 seconds for each address of the host. Only connecting is tried again: a refused login, a missing database, a failed migration or a connection lost halfway stops the container at once.
+
+With `restart: on-failure:5` in `docker-compose.yml`, Docker then starts the container again, at most five times, because a wrong setting or a broken migration never gets better by itself. Until a migration succeeds the app is down, because Compose has already replaced the old container. Together the six starts wait about 15 minutes for the database. **After an outage that lasts longer, start the app by hand** with `docker compose up -d app`; `docker compose ps -a` shows it as `Exited`, and `docker compose logs app` says why. Set `MIGRATE_ON_START=false` to skip the step; a value the image doesn't know stops the container. A host that overrides the image's start command must run `python -m app.core.preflight && alembic upgrade head` itself.
 
 `docker stop` during a migration is safe: the running statement is cancelled, everything is rolled back, and the container stops within seconds without starting the app.
 
-Containers starting together take turns: one waits up to `MIGRATION_LOCK_TIMEOUT` (90 seconds) for another to finish, then stops with an error. `MIGRATION_DEADLINE_SECONDS` (150 seconds) limits all the waiting together, over every attempt. **Keep the deadline shorter than the healthcheck's `start_period`** (180 seconds in `docker-compose.yml`). Failed checks don't count during the start period, so a waiting container either gets its turn or stops with a clear error; with a longer wait it could be marked unhealthy, and restarted by some hosts, while it is only waiting. If a migration needs more time than that, raise both and keep the difference, which covers the app's own start.
+Containers starting together take turns: one waits up to `MIGRATION_LOCK_TIMEOUT` (90 seconds) for another to finish, then stops with an error. `MIGRATION_DEADLINE_SECONDS` (150 seconds) limits all the waiting together, for the database and for other containers, over every attempt. **Keep the deadline shorter than the healthcheck's `start_period`** (180 seconds in `docker-compose.yml`). Failed checks don't count during the start period, so a waiting container either gets its turn or stops with a clear error; with a longer wait it could be marked unhealthy, and restarted by some hosts, while it is only waiting. If a migration needs more time than that, raise both and keep the difference, which covers the app's own start.
 
 Compose stores PostgreSQL data in the named `postgres_data` volume. `docker compose down` preserves it; `docker compose down --volumes` deletes it.
 
@@ -154,6 +158,8 @@ secrets:
   migration_database_url:
     file: ./secrets/migration_database_url # never commit it
 ```
+
+The `migrate` service has none of the app's settings, so it can't check them: a wrong one stops only the app, after the migrations. To check first, run `docker compose run --rm --no-deps app python -m app.core.preflight`.
 
 The image runs as uid 10001, and Compose mounts the file with the owner and permissions it has on the host (it ignores `uid`, `gid` and `mode` for a secret from a file). On a Linux host, make that user the only one who can read it:
 

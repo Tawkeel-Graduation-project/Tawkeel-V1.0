@@ -8,6 +8,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from services.llm.exceptions import ProviderTimeoutError, ProviderUnavailableError
 
 from scripts.eval_followup import (
     BACKEND_DIR,
@@ -274,8 +275,45 @@ def test_model_errors_count_as_failed_but_timeouts_do_not() -> None:
         {"id": "FU-03", "fallback_reason": "rejected"},
         {"id": "FU-04", "fallback_reason": None},
         {"id": "FU-05", "fallback_reason": "error:ProviderUnavailableError"},
+        {"id": "FU-06", "fallback_reason": "timeout", "abandoned_error": "error:X"},
+        {
+            "id": "FU-07",
+            "fallback_reason": "timeout",
+            "abandoned_error": "http_timeout",
+        },
     ]
-    assert model_errors(records) == ["FU-02", "FU-05"]
+    assert model_errors(records) == ["FU-02", "FU-05", "FU-06"]
+
+
+class _SlowThenBroken(_SlowModel):
+    """Passes the rewrite limit, then fails (e.g. Ollama out of memory: 500)."""
+
+    def __init__(self, seconds: float, error: Exception) -> None:
+        super().__init__(seconds)
+        self.error = error
+
+    async def agenerate(self, *args, **kwargs):
+        await asyncio.sleep(self.seconds)
+        raise self.error
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error", "label"),
+    [
+        (ProviderUnavailableError("500"), "error:ProviderUnavailableError"),
+        (ProviderTimeoutError("120 s"), "http_timeout"),
+    ],
+)
+async def test_a_late_error_after_a_timeout_is_kept(error, label) -> None:
+    recorder = ReasonRecorder(_SlowThenBroken(0.2, error))
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(recorder.agenerate([]), timeout=0.05)
+    assert await recorder.finish_abandoned() is not None
+    assert recorder.outcome == "timeout"  # the chat would have timed out too
+    assert recorder.abandoned_error == label
+    record = {"id": "FU-01", "fallback_reason": "timeout", "abandoned_error": label}
+    assert model_errors([record]) == ([] if label == "http_timeout" else ["FU-01"])
 
 
 class _RecordingSession:

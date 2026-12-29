@@ -171,6 +171,9 @@ class ReasonRecorder:
     def __init__(self, provider: Any) -> None:
         self._provider = provider
         self.outcome: str | None = None
+        # How a timed-out call ended later: None (an answer), "http_timeout",
+        # or "error:<type>" (a 500, out of memory, ...).
+        self.abandoned_error: str | None = None
         self._call: asyncio.Task[Any] | None = None
         self._started = 0.0
 
@@ -191,13 +194,18 @@ class ReasonRecorder:
 
     async def finish_abandoned(self) -> float | None:
         """Waits for a timed-out call; returns how long it took in all (s)."""
+        from services.llm.exceptions import ProviderTimeoutError
+
         call, self._call = self._call, None
+        self.abandoned_error = None
         if call is None or self.outcome != "timeout":
             return None
         try:
             await call
-        except Exception:  # an HTTP timeout or error: it ended all the same
-            pass
+        except ProviderTimeoutError:  # slow, not broken: only a label
+            self.abandoned_error = "http_timeout"
+        except Exception as exc:  # the model call failed: the case fails
+            self.abandoned_error = f"error:{type(exc).__name__}"
         return round(time.perf_counter() - self._started, 1)
 
 
@@ -214,12 +222,15 @@ def model_errors(records: Sequence[dict[str, Any]]) -> list[str]:
     ``rewrite_followup`` turns any model error (a 429, a 500, a refused key)
     into the joined query, so such a case looks scored but measured nothing
     about the rewrite. They count as failed: the run goes to ``.partial.json``.
-    A timeout or a rejected rewrite is a real result and still counts.
+    A timeout or a rejected rewrite is a real result and still counts, unless
+    the timed-out call then ended in an error (``abandoned_error``): the model
+    was broken, not slow. A late HTTP timeout is only slow.
     """
     return [
         r["id"]
         for r in records
         if str(r.get("fallback_reason") or "").startswith("error:")
+        or str(r.get("abandoned_error") or "").startswith("error:")
     ]
 
 
@@ -419,6 +430,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                                 str(result.method), provider.outcome
                             ),
                             "abandoned_rewrite_seconds": abandoned_seconds,
+                            "abandoned_error": provider.abandoned_error,
                             "detector_agrees": detected == case["expected_followup"],
                             "queries": queries,
                         }

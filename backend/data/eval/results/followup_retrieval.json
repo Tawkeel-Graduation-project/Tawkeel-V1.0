@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-29T14:32:01.473829+00:00",
+  "generated_at": "2026-12-29T17:16:27.992297+00:00",
   "model": "qwen2.5:7b",
   "rewrite_timeout_seconds": 20.0,
   "http_timeout_seconds": 120.0,
-  "warm_up_seconds": 95.0,
+  "warm_up_seconds": 88.1,
   "embedding_model": "snowflake-arctic-embed2",
   "chat_settings": {
     "top_k": 3,
@@ -168,7 +168,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 79.3,
+      "abandoned_rewrite_seconds": 69.5,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -245,7 +246,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 89.3,
+      "abandoned_rewrite_seconds": 97.5,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -322,7 +324,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 73.5,
+      "abandoned_rewrite_seconds": 122.5,
+      "abandoned_error": "http_timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -399,7 +402,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 38.6,
+      "abandoned_rewrite_seconds": 93.4,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -476,7 +480,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 32.7,
+      "abandoned_rewrite_seconds": 52.3,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -553,7 +558,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 51.4,
+      "abandoned_rewrite_seconds": 41.2,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -630,7 +636,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 39.2,
+      "abandoned_rewrite_seconds": 23.1,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -707,7 +714,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 43.4,
+      "abandoned_rewrite_seconds": 100.7,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -784,7 +792,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 70.7,
+      "abandoned_rewrite_seconds": 121.5,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -861,7 +870,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 76.9,
+      "abandoned_rewrite_seconds": 122.1,
+      "abandoned_error": "http_timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -938,7 +948,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 97.0,
+      "abandoned_rewrite_seconds": 122.1,
+      "abandoned_error": "http_timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1015,7 +1026,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 39.1,
+      "abandoned_rewrite_seconds": 122.1,
+      "abandoned_error": "http_timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1092,7 +1104,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 122.1,
+      "abandoned_rewrite_seconds": 122.7,
+      "abandoned_error": "http_timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1169,7 +1182,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 99.5,
+      "abandoned_rewrite_seconds": 123.1,
+      "abandoned_error": "http_timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1246,7 +1260,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 109.1,
+      "abandoned_rewrite_seconds": 122.3,
+      "abandoned_error": "http_timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1323,7 +1338,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 93.1,
+      "abandoned_rewrite_seconds": 95.7,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1400,7 +1416,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 76.5,
+      "abandoned_rewrite_seconds": 65.0,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1477,7 +1494,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 77.0,
+      "abandoned_rewrite_seconds": 122.2,
+      "abandoned_error": "http_timeout",
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1554,7 +1572,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 102.2,
+      "abandoned_rewrite_seconds": 84.4,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1631,7 +1650,8 @@
       ],
       "rewrite_method": "joined",
       "fallback_reason": "timeout",
-      "abandoned_rewrite_seconds": 79.9,
+      "abandoned_rewrite_seconds": 57.3,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1709,6 +1729,7 @@
       "rewrite_method": "standalone",
       "fallback_reason": null,
       "abandoned_rewrite_seconds": null,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {
@@ -1786,6 +1807,7 @@
       "rewrite_method": "standalone",
       "fallback_reason": null,
       "abandoned_rewrite_seconds": null,
+      "abandoned_error": null,
       "detector_agrees": true,
       "queries": {
         "alone": {

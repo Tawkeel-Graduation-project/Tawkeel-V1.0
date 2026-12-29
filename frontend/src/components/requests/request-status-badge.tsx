@@ -16,12 +16,12 @@ const ICONS: Record<RequestStatus, typeof Send> = {
 };
 
 /** Colored badge for a request's status (SCRUM-349). */
-export function RequestStatusBadge({ status }: { status: RequestStatus }) {
+export function RequestStatusBadge({ status, label }: { status: RequestStatus; label?: string }) {
   const Icon = ICONS[status];
   return (
     <Badge tone={REQUEST_STATUS_TONES[status]} data-request-status={status}>
       <Icon aria-hidden className="size-3" />
-      {REQUEST_STATUS_LABELS[status]}
+      {label ?? REQUEST_STATUS_LABELS[status]}
     </Badge>
   );
 }

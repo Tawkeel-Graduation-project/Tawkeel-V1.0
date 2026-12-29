@@ -64,7 +64,9 @@ class BaseLLMProvider(ABC):
 
     @abstractmethod
     async def health_check(self) -> bool:
-        """Check if the provider endpoint and model are reachable and operational."""
+        """Check if the provider endpoint and model are reachable and operational.
+
+        Raises ``ModelUnverifiedError`` when the provider can't tell."""
 
     @staticmethod
     def validate_messages(messages: list[LLMMessage]) -> None:

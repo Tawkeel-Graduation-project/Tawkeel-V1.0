@@ -47,6 +47,20 @@ export const REQUEST_STATUS_MESSAGES: Record<RequestStatus, string> = {
 };
 
 /**
+ * A request the platform declined (SCRUM-550): the lawyer was unverified or
+ * left. Not the lawyer's decision, so it is labelled and explained apart.
+ */
+export function requestStatusLabel(r: { status: RequestStatus; declinedBySystem?: boolean }): string {
+  return r.status === "declined" && r.declinedBySystem ? "غير متاح" : REQUEST_STATUS_LABELS[r.status];
+}
+
+export function requestStatusMessage(r: { status: RequestStatus; declinedBySystem?: boolean }): string {
+  return r.status === "declined" && r.declinedBySystem
+    ? "لم يعد هذا المحامي متاحًا على المنصة، ويمكنك اختيار محامٍ آخر."
+    : REQUEST_STATUS_MESSAGES[r.status];
+}
+
+/**
  * The lawyer said no (or never answered): the client may send the same
  * approved summary to a different lawyer, as a new request.
  */

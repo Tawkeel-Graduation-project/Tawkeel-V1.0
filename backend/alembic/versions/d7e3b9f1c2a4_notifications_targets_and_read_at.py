@@ -1,7 +1,7 @@
 """notifications: fixed types, a target, params, read_at, no stored text (SCRUM-570)
 
 Revision ID: d7e3b9f1c2a4
-Revises: a3f6d8e1c742
+Revises: e5a1c8d4b736
 Create Date: 2026-12-18 09:00:00.000000
 
 """
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d7e3b9f1c2a4"
-down_revision: Union[str, Sequence[str], None] = "a3f6d8e1c742"
+down_revision: Union[str, Sequence[str], None] = "e5a1c8d4b736"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

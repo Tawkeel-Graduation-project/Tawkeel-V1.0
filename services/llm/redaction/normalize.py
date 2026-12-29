@@ -25,10 +25,12 @@ _DIGIT_ONLY = frozenset({EntityType.PHONE, EntityType.NATIONAL_ID})
 _CASE_YEAR_NORM_RE = re.compile(
     r"^(\d{1,7}(?:/\d{1,7})?)\s*(?:ل?(?:سنه|عام))\s+(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
 )
+_CASE_SLASH_NORM_RE = re.compile(r"^(\d{1,7})/(\d{1,4})$")
 _CASE_COORD_YEAR_NORM_RE = re.compile(
     r"^(\d{1,7}(?:/\d{1,7})?(?:\s*(?:و|،)\s*\d{1,7}(?:/\d{1,7})?)+)"
     r"\s*(?:ل?(?:سنه|عام))\s+(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
 )
+_COORD_SEP_RE = re.compile(r"\s*([و،])\s*")
 
 
 def to_ascii_digits(text: str) -> str:
@@ -52,10 +54,26 @@ def normalize(entity_type: EntityType, value: str) -> str:
         if m is not None:
             num, yr, jud = m.groups()
             return f"{num} لسنه {yr} ق" if jud else f"{num} لسنه {yr}"
+        m_slash = _CASE_SLASH_NORM_RE.match(collapsed)
+        if m_slash is not None:
+            a_str, b_str = m_slash.groups()
+            a_val, b_val = int(a_str), int(b_str)
+            is_a_year = len(a_str) == 4 and 1900 <= a_val <= 2099
+            is_b_year = len(b_str) == 4 and 1900 <= b_val <= 2099
+            if is_b_year and not is_a_year:
+                return f"{a_str} لسنه {b_str}"
+            if len(b_str) == 2 and not is_a_year:
+                return f"{a_str} لسنه {b_str}"
+            if is_a_year and not is_b_year and len(b_str) != 2:
+                return f"{b_str} لسنه {a_str}"
+            return collapsed
         m_coord = _CASE_COORD_YEAR_NORM_RE.match(collapsed)
         if m_coord is not None:
             nums, yr, jud = m_coord.groups()
-            return f"{nums} لسنه {yr} ق" if jud else f"{nums} لسنه {yr}"
+            nums_canon = _COORD_SEP_RE.sub(
+                lambda sm: " و " if sm.group(1) == "و" else "، ", nums.strip()
+            )
+            return f"{nums_canon} لسنه {yr} ق" if jud else f"{nums_canon} لسنه {yr}"
         return collapsed
     return text
 

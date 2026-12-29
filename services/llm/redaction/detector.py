@@ -20,6 +20,7 @@ class Span:
     start: int
     end: int
     text: str
+    store_value: bool = True
 
 
 class Detector(Protocol):

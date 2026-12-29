@@ -267,6 +267,7 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 # --- finding values already mapped ---------------------------------------------
 
 _MARKS = "[ً-ٰٟـ]*"
+_MARKS_INV = r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff]*"
 _INVISIBLE_OPT = r"[\u200b-\u200f\u061c\ufeff]*"
 _IBAN_VALUE_SEP = r"[ \t\u00a0\u2010-\u2014\u200b-\u200f\u061c\ufeff\-]*"
 _DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
@@ -295,9 +296,10 @@ _NORM_CASE_YEAR_RE = re.compile(r"^(\d{1,7}(?:/\d{1,7})?) لسنه (\d{2,4})(?: 
 _CASE_HSEP_OPT = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{0,16}"
 _CASE_HSEP_REQ = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{1,16}"
 _CASE_YEAR_WORD_PAT = (
-    rf"(?:ل{_MARKS})?"
-    rf"(?:س{_MARKS}ن{_MARKS}[ةه]|ع{_MARKS}ا{_MARKS}م){_MARKS}"
+    rf"(?:ل{_MARKS_INV})?"
+    rf"(?:س{_MARKS_INV}ن{_MARKS_INV}[ةه]|ع{_MARKS_INV}ا{_MARKS_INV}م){_MARKS_INV}"
 )
+_YEAR_WORD_IN_MATCH_RE = re.compile(_CASE_YEAR_WORD_PAT)
 _CASE_JUDICIAL_PAT = (
     rf"(?:ق|(?:ال)?ق{_MARKS}ض{_MARKS}ا{_MARKS}ئ{_MARKS}ي{_MARKS}[ةه])(?!\w)"
 )
@@ -305,6 +307,10 @@ _COORD_CASE_SPLIT_RE = re.compile(
     rf"^(\d{{1,7}}(?:\s*/\s*\d{{1,7}})?(?:\s*(?:و|،)\s*\d{{1,7}}(?:\s*/\s*\d{{1,7}})?)+)"
     rf"\s*((?:ل{_MARKS})?(?:س{_MARKS}ن{_MARKS}[ةه]|ع{_MARKS}ا{_MARKS}م)"
     rf"{_MARKS}\s+\d{{2,4}}(?:\s*(?:ق|(?:ال)?قضائيه|(?:ال)?قضائية))?)$"
+)
+_NORM_COORD_CASE_YEAR_RE = re.compile(
+    r"^(\d{1,7}(?:/\d{1,7})?(?:(?: و |، )\d{1,7}(?:/\d{1,7})?)+)"
+    r" لسنه (\d{2,4})(?: (ق))?$"
 )
 
 
@@ -356,9 +362,44 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
                     f"{start}{num_pat}{_CASE_HSEP_OPT}{_CASE_YEAR_WORD_PAT}"
                     f"{_CASE_HSEP_REQ}{yr_pat}{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}"
                 )
-            return re.compile(
+            year_branch = (
                 f"{start}{num_pat}{_CASE_HSEP_OPT}{_CASE_YEAR_WORD_PAT}"
                 f"{_CASE_HSEP_REQ}{yr_pat}(?!\\d)"
+            )
+            if "/" not in num_part and len(yr_part) in (2, 4):
+                s_start = r"(?<![\d/])"
+                s_end = rf"(?!\d)(?!{_CASE_HSEP_OPT}/\d)"
+                slash_branch = f"{s_start}{num_pat}{slash}{yr_pat}{s_end}"
+                is_yr_4 = len(yr_part) == 4 and 1900 <= int(yr_part) <= 2099
+                is_num_yr_4 = len(num_part) == 4 and 1900 <= int(num_part) <= 2099
+                if is_yr_4 and not is_num_yr_4:
+                    rtl_num_pat = (
+                        f"0?{_digit_class(num_part)}" if len(num_part) == 1 else num_pat
+                    )
+                    rtl_branch = f"{s_start}{yr_pat}{slash}{rtl_num_pat}{s_end}"
+                    return re.compile(f"(?:{year_branch}|{slash_branch}|{rtl_branch})")
+                return re.compile(f"(?:{year_branch}|{slash_branch})")
+            return re.compile(year_branch)
+        m_coord = _NORM_COORD_CASE_YEAR_RE.match(norm)
+        if m_coord is not None:
+            nums_part, yr_part, jud_part = m_coord.groups()
+            nums_pat = re.sub(
+                r"(?: و |، )",
+                lambda sm: (
+                    f"{_CASE_HSEP_OPT}و{_CASE_HSEP_OPT}"
+                    if "و" in sm.group(0)
+                    else f"{_CASE_HSEP_OPT}،{_CASE_HSEP_OPT}"
+                ),
+                "".join(
+                    slash if ch == "/" else (_digit_class(ch) if ch.isdigit() else ch)
+                    for ch in nums_part
+                ),
+            )
+            yr_pat = "".join(_digit_class(ch) for ch in yr_part)
+            tail = f"{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}" if jud_part else r"(?!\d)"
+            return re.compile(
+                rf"(?<![\d/]){nums_pat}{_CASE_HSEP_OPT}{_CASE_YEAR_WORD_PAT}"
+                rf"{_CASE_HSEP_REQ}{yr_pat}{tail}"
             )
         # Keep adjacent quantifiers strictly disjoint (no _INVISIBLE_OPT next to
         # " " or "/", which already absorb invisible chars) to prevent ReDoS.
@@ -411,6 +452,7 @@ class _Hit:
     entity_type: EntityType
     placeholder: str | None  # known already; None: look it up by value
     text: str
+    store_value: bool = True
 
 
 @dataclass
@@ -474,7 +516,12 @@ class PlaceholderFilter:
             _non_overlapping(
                 [
                     _Hit(
-                        s.start, s.end, s.entity_type, None, m.content[s.start : s.end]
+                        s.start,
+                        s.end,
+                        s.entity_type,
+                        None,
+                        m.content[s.start : s.end],
+                        store_value=s.store_value,
                     )
                     for s in self._detector.detect(m.content)
                     if 0 <= s.start < s.end <= len(m.content)
@@ -483,16 +530,19 @@ class PlaceholderFilter:
             for m in messages
         ]
 
-        # New values first (numbered in reading order), so every message, in
-        # any role, uses one mapping. Match existing rows by normalized value as
-        # well as HMAC lookup_key so legacy rows reuse their placeholder.
+        # Two-pass resolution so ephemeral store_value=False spans never collide
+        # with persistent placeholders assigned later in the same prepare() call:
+        # Pass 1 persists all store_value=True hits (and coordinated expansions).
         by_key = {(r.entity_type, r.lookup_key): r.placeholder for r in known.values()}
         by_norm = {
             (r.entity_type, normalize(r.entity_type, r.value)): r.placeholder
             for r in known.values()
         }
+        used_placeholders: set[str] = set(known.keys())
         for hits in detected:
             for hit in hits:
+                if not hit.store_value:
+                    continue
                 key = lookup_key(hit.entity_type, hit.text)
                 norm = normalize(hit.entity_type, hit.text)
                 existing = by_key.get((hit.entity_type, key)) or by_norm.get(
@@ -503,6 +553,7 @@ class PlaceholderFilter:
                 else:
                     row = store.get_or_create(scope, hit.entity_type, hit.text, key)
                     known[row.placeholder] = row
+                    used_placeholders.add(row.placeholder)
                     by_key[(row.entity_type, row.lookup_key)] = row.placeholder
                     norm_key = (row.entity_type, normalize(row.entity_type, row.value))
                     by_norm[norm_key] = row.placeholder
@@ -519,25 +570,84 @@ class PlaceholderFilter:
                             scope, EntityType.CASE_NUMBER, member, m_key
                         )
                         known[m_row.placeholder] = m_row
+                        used_placeholders.add(m_row.placeholder)
                         by_key[(m_row.entity_type, m_row.lookup_key)] = (
                             m_row.placeholder
                         )
                         by_norm[(m_row.entity_type, m_norm)] = m_row.placeholder
 
+        # Pass 2 allocates ephemeral placeholders strictly above used_placeholders
+        # for store_value=False spans (redacted/restored for this call only).
+        ephemeral_values: dict[str, str] = {}
+        ephemeral_by_norm: dict[tuple[EntityType, str], str] = {}
+        ephemeral_rows: dict[str, StoredPlaceholder] = {}
+        next_ephemeral_num: dict[EntityType, int] = {}
+
+        def _alloc_ephemeral(entity_type: EntityType, raw_text: str) -> str:
+            n = next_ephemeral_num.get(entity_type, 1)
+            while True:
+                cand = placeholder_for(entity_type, n)
+                n += 1
+                if cand not in used_placeholders:
+                    used_placeholders.add(cand)
+                    next_ephemeral_num[entity_type] = n
+                    ephemeral_values[cand] = raw_text
+                    return cand
+
+        resolved_detected: list[list[_Hit]] = []
+        for hits in detected:
+            resolved_hits: list[_Hit] = []
+            for hit in hits:
+                if hit.store_value:
+                    resolved_hits.append(hit)
+                    continue
+                key = lookup_key(hit.entity_type, hit.text)
+                norm = normalize(hit.entity_type, hit.text)
+                existing = by_key.get((hit.entity_type, key)) or by_norm.get(
+                    (hit.entity_type, norm)
+                )
+                ph = (
+                    existing
+                    or ephemeral_by_norm.get((hit.entity_type, norm))
+                    or _alloc_ephemeral(hit.entity_type, hit.text)
+                )
+                if existing is None:
+                    ephemeral_by_norm[(hit.entity_type, norm)] = ph
+                    # Match multi-word ephemeral tails again inside this same call
+                    # only (e.g. repeated "كفر طهرمس") without persisting to Turn 2.
+                    if len(hit.text.split()) >= 2 and ph not in ephemeral_rows:
+                        ephemeral_rows[ph] = StoredPlaceholder(
+                            placeholder=ph,
+                            entity_type=hit.entity_type,
+                            value=hit.text,
+                            lookup_key=key,
+                        )
+                resolved_hits.append(
+                    _Hit(
+                        hit.start,
+                        hit.end,
+                        hit.entity_type,
+                        ph,
+                        hit.text,
+                        store_value=False,
+                    )
+                )
+            resolved_detected.append(resolved_hits)
+
         patterns = [
             (row, pattern)
-            for row in known.values()
+            for row in (*known.values(), *ephemeral_rows.values())
             if (pattern := _value_pattern(row.entity_type, row.value)) is not None
         ]
         redacted = [
             m.model_copy(
                 update={"content": _redact(m.content, spans, patterns, by_key)}
             )
-            for m, spans in zip(messages, detected, strict=True)
+            for m, spans in zip(messages, resolved_detected, strict=True)
         ]
-        return PlaceholderCall(
-            redacted, {row.placeholder: row.value for row in known.values()}
-        )
+        all_values = {row.placeholder: row.value for row in known.values()}
+        all_values.update(ephemeral_values)
+        return PlaceholderCall(redacted, all_values)
 
 
 def _non_overlapping(hits: list[_Hit]) -> list[_Hit]:
@@ -570,17 +680,18 @@ def _redact(
     norm_text: str | None = None
     for row, pattern in patterns:
         is_case = row.entity_type is EntityType.CASE_NUMBER
-        is_slash = (
-            is_case
-            and "/" in row.value
-            and "لسنه" not in normalize(EntityType.CASE_NUMBER, row.value)
-        )
         for m in pattern.finditer(text):
             if m.end() <= m.start():
                 continue
             if is_case:
                 if norm_text is None:
                     norm_text = to_ascii_digits(text)
+                m_text = m.group()
+                # Compute per match (not from row.value) so a stored
+                # "3 لسنة 2025" never skips _has_adjacent_slash_date on "15/3/2025".
+                is_slash = (
+                    "/" in m_text and _YEAR_WORD_IN_MATCH_RE.search(m_text) is None
+                )
                 if not is_stored_case_number_allowed(
                     text, m.start(), m.end(), is_slash=is_slash, norm=norm_text
                 ):

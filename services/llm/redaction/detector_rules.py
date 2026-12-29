@@ -27,8 +27,14 @@ _EG_IBAN_RE = re.compile(
     rf"(?<![A-Za-z0-9])[Ee]{_IBAN_SEP}[Gg](?:{_IBAN_SEP}\d){{27}}(?![A-Za-z0-9])"
 )
 # Mistyped Egyptian IBAN (missing/extra digit) accepted only with an explicit cue.
+# Absorb invisible marks inside unbroken 25-28 digit runs (and allow separator
+# right after EG) so a trailing amount after a space is never swallowed while
+# ZWSP-split tails stay redacted.
+_EG_IBAN_INV = r"[\u200b-\u200f\u061c\ufeff]{0,3}"
 _EG_IBAN_CUED_RE = re.compile(
-    rf"(?<![A-Za-z0-9])[Ee]{_IBAN_SEP}[Gg](?:{_IBAN_SEP}\d){{25,28}}(?![A-Za-z0-9])"
+    rf"(?<![A-Za-z0-9])[Ee]{_IBAN_SEP}[Gg]{_IBAN_SEP}"
+    rf"\d(?:{_EG_IBAN_INV}\d){{24,27}}(?![A-Za-z0-9])"
+    rf"|(?<![A-Za-z0-9])[Ee]{_IBAN_SEP}[Gg](?:{_IBAN_SEP}\d){{25,28}}(?![A-Za-z0-9])"
 )
 
 # ISO-13616 IBAN lengths by country code (excluding "EG", handled by _EG_IBAN_RE).
@@ -129,9 +135,10 @@ _INTL_IBAN_PREFIX_RE = re.compile(
 
 # Egyptian lawsuit / police-report case numbers (SCRUM-529):
 _HSEP_CHARS = frozenset(" \t\u00a0\u200b\u200c\u200d\u200e\u200f\u061c\ufeff")
+_HSEP_STRIP = "".join(_HSEP_CHARS)
 _HSEP_CAP = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{1,16}"
 _HSEP_OPT_CAP = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{0,16}"
-_ARABIC_MARK_OPT = r"[\u064b-\u065f\u0670\u0640]*"
+_ARABIC_MARK_OPT = r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff]*"
 
 # Form A: "<digits>[/<digits>] [ل]سنة <1-3d> ق|قضائية" (checked FIRST) or
 # "<digits>[/<digits>] [ل]سنة/عام <2 or 4-digit year>".
@@ -159,10 +166,18 @@ _CASE_NUMBER_SLASH_RE = re.compile(
 )
 _DATE_CUE_RE = re.compile(r"(?:^|\W)(?:ب?تاريخ|يوم|ل?شهر)$")
 _MONTH_CUE_RE = re.compile(r"(?:^|\W)ل?شهر$")
-_LIST_JOIN_RE = re.compile(r"^[\s\u00a0،و\-]+(?:و?ب?رقم[\s\u00a0:]*)?$")
+_LIST_JOIN_RE = re.compile(
+    r"^(?:[ \t\u00a0]+(?:ق|(?:ال)?قضائيه))?[\s\u00a0،و\-]+(?:و?ب?رقم[\s\u00a0:]*)?$"
+)
 _LIST_ITEM_LEAD_RE = re.compile(r"^[\s\u00a0و\-]*(?:و?ب?رقم[\s\u00a0:]*)?(?:\d|$)")
+_LIST_JUD_OPT = r"(?:[ \t\u00a0]+(?:ق|(?:ال)?قضائي[ةه]))?"
 _LIST_TAIL_CITATION_RE = re.compile(
-    rf"(?:{_CASE_NUMBER_YEAR_RE.pattern}|{_CASE_NUMBER_SLASH_RE.pattern})[ \t\u00a0]*$"
+    rf"(?:{_CASE_NUMBER_YEAR_RE.pattern}|{_CASE_NUMBER_SLASH_RE.pattern})"
+    rf"{_LIST_JUD_OPT}[ \t\u00a0]*$"
+)
+_LIST_PREV_CITATION_RE = re.compile(
+    rf"(?:{_CASE_NUMBER_YEAR_RE.pattern}|{_CASE_NUMBER_SLASH_RE.pattern})"
+    rf"{_LIST_JUD_OPT}[ \t\u00a0،و\-]+(?:و?ب?رقم[\s\u00a0:]*)?$"
 )
 
 # Do NOT include ":" so form headers like "رقم الدعوى: ٢٣٤٥ لسنة ٢٠٢٥" keep context.
@@ -192,7 +207,8 @@ _STATUTORY_LAW_RE = re.compile(
     r"(?:قانونين|قانون|قوانين|مرسومين|مرسوم|مراسيم"
     r"|لائحتين|لايحتين|لائحه|لايحه|لوائح|كتاب\s+(?:ال)?دوري"
     r"|اتفاقيه|اتفاقيات|معاهده|معاهدات|تعميم|منشور|دستور"
-    r"|قرار(?:ين|ات)?\s+(?:ال)?(?:وزير|رئيس|جمهور|مجلس|محافظ|وزراء|هيئه|جهه))(?!\w)"
+    r"|قرار(?:ين|ات)?\s+(?:ال)?(?:وزير|رئيس|جمهور|مجلس|محافظ|وزراء|هيئه|جهه"
+    r"|وزاري[ه]?|جمهوري[ه]?|رئاسي[ه]?|تنفيذي[ه]?|تنظيمي[ه]?))(?!\w)"
 )
 _CASE_NOUNS = (
     rf"(?:دعوي|دعاوي|دعوا{_POSS}|دعويين"
@@ -201,17 +217,12 @@ _CASE_NOUNS = (
     rf"|جنحه|جنح|جنحتين|جنايه|جنايات|جنايتين"
     rf"|طعن|طعون|طعن{_POSS}|طعنين"
     rf"|استئناف|استيناف|استئناف{_POSS}|استيناف{_POSS}"
-    rf"|اشكال|تظلم|حصر|عريضه|بلاغ|بلاغ{_POSS}"
+    rf"|شكوي|شكوا{_POSS}|شكاوي|شكويتين"
+    rf"|اشكال|تظلم|تظلمات|تظلم{_POSS}|حصر|عريضه|بلاغ|بلاغ{_POSS}"
     r"|مقيده|مقيد|قيدت|امر\s+اداء)"
 )
 _CASE_CTX_RE = re.compile(rf"(?<!\w){_PROCLITIC}{_CASE_NOUNS}(?!\w)")
-_CASE_OVERRIDE_RE = re.compile(
-    rf"(?<!\w){_PROCLITIC}"
-    rf"(?:دعوي|دعوا{_POSS}|دعويين|قضيه|قضيت{_POSS}|قضيتين"
-    rf"|محضر|محضر{_POSS}|محضرين|جنحه|جنحتين|جنايه|جنايتين"
-    rf"|بلاغ|بلاغ{_POSS}|استئناف|استيناف|استئناف{_POSS}|استيناف{_POSS}"
-    r"|مقيده|قيدت)(?!\w)"
-)
+_CASE_OVERRIDE_RE = _CASE_CTX_RE
 # No trailing \s* quantifiers: callers always rstrip() before matching `$`,
 # eliminating cubic/quadratic backtracking completely.
 _NUM_TAIL = r"(?:[ \t]+(?:و?ب?ارقام|و?ب?رقمي|و?ب?رقم))?"
@@ -219,9 +230,7 @@ _PROS_ADJ = r"(?:[ \t]+(?:العام[ةه]|الاداري[ةه]|الكلي[ةه]
 _DIRECT_OVERRIDE_RE = re.compile(
     rf"(?<!\w)(?:"
     rf"(?:في|عن|علي|بخصوص|امام|ضد)[ \t]+{_PROCLITIC}{_CASE_NOUNS}"
-    rf"|{_PROCLITIC}(?:دعوي|دعاوي|دعوا{_POSS}|دعويين|قضيه|قضيت{_POSS}|قضيتين"
-    rf"|استئناف|استيناف|محضر|محضر{_POSS}|جنحه|جنايه|بلاغ"
-    rf"|تظلم|تظلم{_POSS}|تظلمات|طعن|طعن{_POSS}|طعنين|اشكال)"
+    rf"|{_PROCLITIC}{_CASE_NOUNS}"
     rf"|{_PROCLITIC}قرار[ \t]+الطعن"
     rf"|{_PROCLITIC}حكم(?:[ \t]+الصادر)?"
     rf"|{_PROCLITIC}قرار[ \t]+النياب[ةه]{_PROS_ADJ}"
@@ -241,15 +250,36 @@ _JUDGMENT_BEFORE_RE = re.compile(
 _LAW_TITLE_PREFIX_RE = re.compile(
     rf"(?<!\w){_PROCLITIC}(?:قانون|قوانين|قانونين|مرسوم|مراسيم|مرسومين"
     r"|لائحه|لايحه|لوائح|لائحتين|لايحتين"
-    r"|قرار(?:ين|ات)?[ \t]+(?:وزير|رئيس|مجلس|محافظ))"
-    r"(?:[^\n.؛!?؟]{0,80}(?:في[ \t]+شان|بشان|انشاء|احكام|دوائر))?[ \t]*"
-    r"(?:(?:تنظيم|بشان|اصدار|انشاء|تعديل|حمايه|بعض|احكام|هيئه"
-    r"|استئناف|جنحه|جنايه)[ \t]+)*$"
+    r"|قرار(?:ين|ات)?[ \t]+(?:(?:ال)?(?:وزاري[ه]?|جمهوري[ه]?|رئاسي[ه]?|تنفيذي[ه]?"
+    r"|تنظيمي[ه]?)|وزير|رئيس|مجلس|محافظ))"
+    r"(?:[^\n.؛!?؟]{0,160}"
+    r"(?:في[ \t]+شان|بشان|انشاء|احكام|(?:ال)?دوائر[^\n.؛!?؟]{0,40}))?[ \t]*"
+    r"(?:(?:تنظيم|حالات|محكمه|واجراءات|اجراءات|بشان|اصدار|انشاء|تعديل|حمايه|بعض|احكام|هيئه"
+    r"|و?(?:ال)?(?:استئناف|استيناف|طعن|طعون|تظلم|تظلمات|شكاوي|دعاوي|قضايا"
+    r"|جنح|جنايات))[ \t]+)*$"
 )
 _BARE_YEAR_WORD_RE = re.compile(r"(?:عام|(?<!ل)سنه)")
 _TWO_DIGIT_YEAR_TAIL_RE = re.compile(rf"(?:سنه|عام){_HSEP_CAP}\d{{2}}$")
 _STATUTE_TITLE_NOUN_RE = re.compile(
-    rf"(?<!\w){_PROCLITIC}(?:طعن|تظلم|اشكال|استئناف|استيناف|جنحه|جنايه)(?!\w)"
+    rf"(?<!\w){_PROCLITIC}(?:طعن|طعون|طعنين|تظلم|تظلمات|اشكال|استئناف|استيناف"
+    r"|دعاوي|قضايا|شكاوي|محاضر|جنحه|جنح|جنايه|جنايات)(?!\w)"
+)
+_CASE_TOPIC_WORDS = (
+    r"(?:ال)?(?:عمال|عمالي[ه]?|مدني[ه]?|اداري[ه]?|جنح[ه]?|جناي(?:ات|ه)?|اسر[هة]"
+    r"|نفق[هة]|تبديد|شرط[هة]|مستانف|تجاري[ه]?|ضريبي[ه]?|ايجار|سرق[هة]|نصب"
+    r"|شيك|قتل|ضرب|تعويض|فصل|اول|ثاني|شمال|جنوب|شرق|غرب|كلي[ه]?|جزئي[ه]?"
+    r"|مقيد[ه]?|برقم|رقم|ارقام|رقمي|قيدت)"
+)
+_TOPIC_SLASH_CUE_RE = re.compile(
+    rf"(?<!\w){_PROCLITIC}{_CASE_NOUNS}(?:[ \t]+{_CASE_TOPIC_WORDS}){{1,2}}(?!\w)$"
+)
+_TOPIC_YEAR_BETWEEN_RE = re.compile(
+    rf"^{_CASE_TOPIC_WORDS}(?:[ \t]+{_CASE_TOPIC_WORDS})?$"
+)
+_BOUNDARY_CASE_ACCOUNT_RE = re.compile(
+    r"^(?:ال)?(?:دعو[يا]|قضي[هت]|محضر|جنح[هت]|جناي[هت]|طعن|استئناف|استيناف"
+    r"|شكو[يات]|بلاغ|تظلم|اشكال|حصر|عريض[هت]|ملف|حساب|ايبان|ايميل"
+    r"|تليفون|موبايل|هاتف|بريد)(?:ي|ه|ها|نا|هم)?$"
 )
 # Indefinite court/division suffixes (avoids definite statutory adjectives like
 # "القانون ... المدني" / "التجاري").
@@ -288,7 +318,7 @@ _ADDRESS_RE = re.compile(
     r"(?:شارع|ش\.?|طريق|ميدان|حي|قرية|قريه|عمارة|عماره|برج)\s+"
     r"(?:(?!\b(?:وهاتف|وبريد|ورقم|والرقم|والبريد|والهاتف"
     r"|وحساب|وحسابي|وحسابه|وحسابها|وآيبان|وايبان|والآيبان|والايبان"
-    r"|والدعوى|والدعوي|والقضية|والقضيه|والمحضر)\b)[^\n،؛.!?@]){3,60}"
+    r"|والدعوى|والدعوي|والقضية|والقضيه|والمحضر)\b)[^\n،؛.!?@]){1,60}"
 )
 _ADDRESS_PREFIX_RE = re.compile(
     r"^(?:شارع|ش\.?|طريق|ميدان|حي|قرية|قريه|عمارة|عماره|برج)\s+"
@@ -426,8 +456,30 @@ _NON_NAME_WORDS: frozenset[str] = frozenset(
         "نقابة",
         "جمعية",
         "دعوى",
+        "الدعوى",
+        "الدعوي",
+        "دعواي",
         "قضية",
         "قضيه",
+        "القضية",
+        "القضيه",
+        "قضيتي",
+        "المحضر",
+        "محضري",
+        "حسابي",
+        "ايبان",
+        "آيبان",
+        "الايبان",
+        "الآيبان",
+        "الشكوى",
+        "الشكوي",
+        "شكواي",
+        "الطعن",
+        "طعني",
+        "الاستئناف",
+        "الاستيناف",
+        "الملف",
+        "ملفي",
         "جنحة",
         "جناية",
         "هرب",
@@ -582,15 +634,30 @@ def _is_judicial_year(folded_span: str) -> bool:
 
 
 def _strip_cue_tail(before_clause: str) -> str:
-    return before_clause.rstrip(" \t\u00a0:")
+    return before_clause.rstrip(_HSEP_STRIP + ":([")
 
 
 def _before_case_clause(norm: str, start: int, window: int = 400) -> str:
     """Return the Arabic-folded clause before ``start``, preserving headings
     across comma-separated 2+ citation lists while stopping at hard breaks."""
     before_window = norm[max(0, start - window) : start]
-    # Keep form headings like "رقم الدعوى:\n2345 لسنة 2025" attached.
-    before_window = re.sub(r"([:/])[ \t]*\r?\n[ \t]*", r"\1 ", before_window)
+    if "\n" in before_window:
+        # Keep form headings like "رقم الدعوى:\n2345 لسنة 2025" attached.
+        before_window = re.sub(r"([:/])[ \t]*\r?\n[ \t]*", r"\1 ", before_window)
+        # Also join a single newline after a direct cue without ":" or "/"
+        # (e.g. "رقم الدعوى\n2345 لسنة 2025" or CRLF/bidi-terminated headings).
+        stripped_bw = before_window.rstrip(_HSEP_STRIP)
+        if stripped_bw.endswith("\n"):
+            prev_line, _sep, prev_tail = stripped_bw[:-1].rpartition("\n")
+            prev_cue = _fold_arabic(
+                _strip_cue_tail(prev_tail.rstrip("\r" + _HSEP_STRIP))
+            )
+            if _DIRECT_CASE_OR_NUM_RE.search(prev_cue):
+                before_window = (
+                    (prev_line + "\n" if prev_line else "")
+                    + prev_tail.rstrip("\r" + _HSEP_STRIP)
+                    + " "
+                )
     sentence = (
         _HARD_SPLIT_RE.split(before_window)[-1]
         if any(ch in before_window for ch in "\n.؛!?؟")
@@ -633,10 +700,7 @@ def _before_case_clause(norm: str, start: int, window: int = 400) -> str:
 
 
 def _slash_parts(norm: str, start: int, end: int) -> tuple[int, int] | None:
-    parts = [
-        p.strip(" \t\u00a0\u200b-\u200f\u061c\ufeff")
-        for p in norm[start:end].split("/")
-    ]
+    parts = [p.strip(_HSEP_STRIP) for p in norm[start:end].split("/")]
     if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
         return None
     return int(parts[0]), int(parts[1])
@@ -655,16 +719,13 @@ def _is_date_or_year_range_slash(norm: str, start: int, end: int) -> bool:
     if parsed is None:
         return False
     a, b = parsed
-    if 1900 <= a <= 2099 and 1900 <= b <= 2099 and abs(a - b) == 1:
+    if 1900 <= a <= 2099 and 1900 <= b <= 2099:
         return True
     return (1900 <= a <= 2099 and 1 <= b <= 12) or (1900 <= b <= 2099 and 1 <= a <= 12)
 
 
 def _is_two_digit_slash(norm: str, start: int, end: int) -> bool:
-    raw_parts = [
-        p.strip(" \t\u00a0\u200b-\u200f\u061c\ufeff")
-        for p in norm[start:end].split("/")
-    ]
+    raw_parts = [p.strip(_HSEP_STRIP) for p in norm[start:end].split("/")]
     return (
         len(raw_parts) == 2
         and raw_parts[0].isdigit()
@@ -722,10 +783,7 @@ def _has_adjacent_slash_date(norm: str, start: int, end: int) -> bool:
         if day_str and 1 <= int(day_str) <= 31:
             return True
     # Right side: YYYY/MM / DD or YY/MM / DD
-    raw_parts = [
-        p.strip(" \t\u00a0\u200b-\u200f\u061c\ufeff")
-        for p in norm[start:end].split("/")
-    ]
+    raw_parts = [p.strip(_HSEP_STRIP) for p in norm[start:end].split("/")]
     is_year_a = (1900 <= a <= 2099) or (
         len(raw_parts) == 2
         and raw_parts[0].isdigit()
@@ -747,6 +805,37 @@ def _has_adjacent_slash_date(norm: str, start: int, end: int) -> bool:
         if day_str and 1 <= int(day_str) <= 31:
             return True
     return False
+
+
+def _has_adjacent_slash_token(norm: str, start: int, end: int) -> bool:
+    """True when a 2-part slash match touches ``/<digits>`` on either side
+    (ignoring horizontal whitespace/bidi marks), preventing ``1/88/2025`` corruption."""
+    i = start - 1
+    while i >= 0 and norm[i] in _HSEP_CHARS:
+        i -= 1
+    if i >= 0 and norm[i] == "/":
+        i -= 1
+        while i >= 0 and norm[i] in _HSEP_CHARS:
+            i -= 1
+        if i >= 0 and norm[i].isascii() and norm[i].isdigit():
+            return True
+    j = end
+    n = len(norm)
+    while j < n and norm[j] in _HSEP_CHARS:
+        j += 1
+    if j < n and norm[j] == "/":
+        j += 1
+        while j < n and norm[j] in _HSEP_CHARS:
+            j += 1
+        if j < n and norm[j].isascii() and norm[j].isdigit():
+            return True
+    return False
+
+
+_GENAH_JENAYAT_RE = re.compile(
+    r"(?:ال)?جنح(?:ه)?[ \t]+و(?:ال)?جناي(?:ات|ه)"
+    r"|(?:ال)?جناي(?:ات|ه)[ \t]+و(?:ال)?جنح(?:ه)?"
+)
 
 
 def _has_law_without_case_override(
@@ -793,11 +882,11 @@ def _has_law_without_case_override(
         return False
     m_dir = _DIRECT_OVERRIDE_RE.search(cue)
     if m_dir is not None:
-        # Still protect "قانون الطعن رقم 57 لسنة 1959",
-        # "قانون استئناف الجنايات رقم 1 لسنة 2024", and
-        # "قرار وزير العدل بشأن إنشاء دوائر جنحة وجناية رقم 5 لسنة 2024".
+        # Still protect statute titles like "قانون الطعن رقم 57 لسنة 1959",
+        # "قانون استئناف الجنايات رقم 1 لسنة 2024", "قانون الجنايات والجنح",
+        # and "قانون تنظيم الشكاوى والتظلمات رقم 10 لسنة 2020".
         cue_head = re.sub(r"[ \t]+(?:و?ب?ارقام|و?ب?رقمي|و?ب?رقم)$", "", cue)
-        is_statute_title_noun = (not stored_mode) or (
+        is_statute_title_noun = (
             _STATUTE_TITLE_NOUN_RE.search(m_dir.group(0)) is not None
         )
         if (
@@ -806,7 +895,7 @@ def _has_law_without_case_override(
                 and _LAW_TITLE_PREFIX_RE.search(cue[: m_dir.start()])
             )
             or _LAW_TITLE_PREFIX_RE.search(cue_head)
-            or re.search(r"جنحه[ \t]+وجنايه|جنح[ \t]+وجنايات", before_clause[last_law:])
+            or _GENAH_JENAYAT_RE.search(before_clause[last_law:])
         ):
             return True
         return False
@@ -823,7 +912,7 @@ def _has_law_without_case_override(
         prefix = before_clause[: m.start()]
         if _LAW_TITLE_PREFIX_RE.search(prefix):
             continue
-        if re.search(r"جنحه[ \t]+وجنايه|جنح[ \t]+وجنايات", before_clause[last_law:]):
+        if _GENAH_JENAYAT_RE.search(before_clause[last_law:]):
             continue
         return False
     return True
@@ -834,15 +923,33 @@ def _has_direct_case_or_coord_head(norm: str, start: int, cue: str) -> bool:
         return True
     pos = start
     for _ in range(10):
+        if (
+            pos <= 0
+            or norm[pos - 1] not in ("،", "و", "-", ":")
+            and norm[pos - 1] not in _HSEP_CHARS
+        ):
+            return False
+        # Check a full preceding citation ("100 لسنة 2024، ") BEFORE bare
+        # coordinated leading digits so "2024، " is not mistaken for a number.
+        list_start = max(0, pos - 80)
+        sep_m = _LIST_PREV_CITATION_RE.search(norm[list_start:pos])
+        if sep_m is not None:
+            c_start = list_start + sep_m.start()
+            head_cue = _strip_cue_tail(_before_case_clause(norm, c_start))
+            if _DIRECT_CASE_OR_NUM_RE.search(head_cue):
+                return True
+            pos = c_start
+            continue
         slice_start = max(0, pos - 24)
         coord = _COORD_FIRST_NUM_RE.search(norm[slice_start:pos])
-        if coord is None:
-            return False
-        c_start = slice_start + coord.start(1)
-        head_cue = _strip_cue_tail(_before_case_clause(norm, c_start))
-        if _DIRECT_CASE_OR_NUM_RE.search(head_cue):
-            return True
-        pos = c_start
+        if coord is not None:
+            c_start = slice_start + coord.start(1)
+            head_cue = _strip_cue_tail(_before_case_clause(norm, c_start))
+            if _DIRECT_CASE_OR_NUM_RE.search(head_cue):
+                return True
+            pos = c_start
+            continue
+        return False
     return False
 
 
@@ -864,42 +971,45 @@ def _is_case_number_context(
             return False
         return True
 
-    if not require_before_keyword and (
-        _BARE_YEAR_WORD_RE.search(folded_span)
-        or _TWO_DIGIT_YEAR_TAIL_RE.search(folded_span)
-    ):
+    last_case_match = None
+    for m in _CASE_CTX_RE.finditer(before_clause):
+        last_case_match = m
+    last_case = last_case_match.end() if last_case_match is not None else -1
+
+    if not require_before_keyword and not _is_judicial_year(folded_span):
         if not (
             _has_direct_case_or_coord_head(norm, start, cue)
             or _COURT_SUFFIX_RE.match(after_window)
         ):
-            return False
+            if last_case < 0:
+                return False
+            between = cue[last_case:].strip()
+            if not between or _TOPIC_YEAR_BETWEEN_RE.match(between) is None:
+                return False
 
     if require_before_keyword:
         if _is_date_cue_blocked_slash(norm, start, end, cue):
             return False
-        if _is_date_or_year_range_slash(norm, start, end) or (
-            _is_plausible_day_month_slash(norm, start, end)
+        if not (
+            _has_direct_case_or_coord_head(norm, start, cue)
+            or _COURT_SUFFIX_RE.match(after_window)
+            or _TOPIC_SLASH_CUE_RE.search(cue)
         ):
-            if not (
-                _DIRECT_CASE_OR_NUM_RE.search(cue)
-                or _COURT_SUFFIX_RE.match(after_window)
-            ):
-                return False
+            return False
 
     last_law = max((m.end() for m in _LAW_CTX_RE.finditer(before_clause)), default=-1)
     if last_law >= 0:
         return not _has_law_without_case_override(before_clause, after_window)
 
+    if _COURT_SUFFIX_RE.match(after_window):
+        return True
     if _DIRECT_OVERRIDE_RE.search(cue):
         return True
     if _JUDGMENT_BEFORE_RE.search(cue) and _AFTER_JUDGMENT_COURT_RE.match(after_window):
         return True
-    last_case = max((m.end() for m in _CASE_CTX_RE.finditer(before_clause)), default=-1)
     if last_case >= 0:
         return True
-    if require_before_keyword:
-        return False
-    return bool(_COURT_SUFFIX_RE.match(after_window))
+    return False
 
 
 def is_stored_case_number_allowed(
@@ -918,11 +1028,14 @@ def is_stored_case_number_allowed(
     bypass redaction.
     """
     folded_norm = norm if norm is not None else to_ascii_digits(text)
-    val_norm = folded_norm[start:end].strip()
+    val_norm = folded_norm[start:end].strip(_HSEP_STRIP)
     if val_norm.isdigit():
         cue = _strip_cue_tail(_before_case_clause(folded_norm, start))
         return bool(_DIRECT_CASE_OR_NUM_RE.search(cue))
-    if is_slash and _has_adjacent_slash_date(folded_norm, start, end):
+    if is_slash and (
+        _has_adjacent_slash_date(folded_norm, start, end)
+        or _has_adjacent_slash_token(folded_norm, start, end)
+    ):
         return False
     before_clause = _before_case_clause(folded_norm, start)
     cue = _strip_cue_tail(before_clause)
@@ -938,6 +1051,8 @@ def is_stored_case_number_allowed(
                 or _COURT_SUFFIX_RE.match(after_window)
             ):
                 return False
+    if before_clause.isascii():
+        return True
     if _has_law_without_case_override(before_clause, after_window, stored_mode=True):
         return False
     return True
@@ -1006,7 +1121,10 @@ def _trim_person_name(
                 norm, w_end, cc
             ):
                 break
-        if (after_role or idx > 0) and tok in _NON_NAME_WORDS:
+        if (after_role or idx > 0) and (
+            tok in _NON_NAME_WORDS
+            or _BOUNDARY_CASE_ACCOUNT_RE.match(_fold_arabic(tok)) is not None
+        ):
             break
         kept.append(w)
     if not kept:
@@ -1038,15 +1156,16 @@ class RuleBasedDetector:
         ]
         eg_index = _IntervalIndex(eg_ibans)
         for m in _EG_IBAN_CUED_RE.finditer(norm):
-            if eg_index.overlaps(m.start(), m.end()):
+            start, end = m.start(), m.end()
+            if eg_index.overlaps(start, end):
                 continue
-            if _has_iban_cue_before(norm, m.start()):
+            if _has_iban_cue_before(norm, start):
                 eg_ibans.append(
                     Span(
                         entity_type=EntityType.IBAN,
-                        start=m.start(),
-                        end=m.end(),
-                        text=text[m.start() : m.end()],
+                        start=start,
+                        end=end,
+                        text=text[start:end],
                     )
                 )
         eg_index = _IntervalIndex(eg_ibans)
@@ -1162,7 +1281,7 @@ class RuleBasedDetector:
             overlaps = structured_index.overlapping(m.start(), end)
             if not overlaps:
                 body = _ADDRESS_PREFIX_RE.sub("", raw).strip()
-                if len(body) >= 3:
+                if len(body) >= 3 or (body and any(ch.isdigit() for ch in body)):
                     spans.append(
                         Span(
                             entity_type=EntityType.ADDRESS,
@@ -1194,7 +1313,7 @@ class RuleBasedDetector:
                 if seg_start == m.start():
                     seg_end = seg_start + len(trimmed)
                     body = _ADDRESS_PREFIX_RE.sub("", trimmed).strip()
-                    if body and (len(body) >= 2 or any(ch.isdigit() for ch in body)):
+                    if len(body) >= 3 or (body and any(ch.isdigit() for ch in body)):
                         spans.append(
                             Span(
                                 entity_type=EntityType.ADDRESS,
@@ -1208,15 +1327,17 @@ class RuleBasedDetector:
                     seg_start += left_len
                     final_text = trimmed[left_len:]
                     seg_end = seg_start + len(final_text)
-                    if len(final_text) >= 2 and _ADDRESS_TAIL_CUE_RE.search(
-                        _fold_arabic(final_text)
-                    ):
+                    if len(final_text) >= 2:
+                        has_tail_cue = bool(
+                            _ADDRESS_TAIL_CUE_RE.search(_fold_arabic(final_text))
+                        )
                         spans.append(
                             Span(
                                 entity_type=EntityType.ADDRESS,
                                 start=seg_start,
                                 end=seg_end,
                                 text=text[seg_start:seg_end],
+                                store_value=has_tail_cue,
                             )
                         )
 

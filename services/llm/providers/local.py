@@ -368,6 +368,8 @@ class LocalLLMProvider(BaseLLMProvider):
 
         finish_reason: str | None = None
         usage: TokenUsage | None = None
+        has_content = False
+        refusal_parts: list[str] = []
 
         with resp:
             for raw_line in self._lines(resp):
@@ -389,9 +391,15 @@ class LocalLLMProvider(BaseLLMProvider):
 
                 choices = chunk_json.get("choices", [])
                 if choices:
-                    delta_content = choices[0].get("delta", {}).get("content", "")
+                    delta = choices[0].get("delta") or {}
+                    delta_content = delta.get("content") or ""
+                    delta_refusal = delta.get("refusal") or ""
                     if delta_content:
+                        if delta_content.strip():
+                            has_content = True
                         yield LLMStreamChunk(delta=delta_content, is_complete=False)
+                    if delta_refusal:
+                        refusal_parts.append(delta_refusal)
                     if choices[0].get("finish_reason"):
                         finish_reason = choices[0].get("finish_reason")
 
@@ -402,6 +410,20 @@ class LocalLLMProvider(BaseLLMProvider):
                         completion_tokens=usage_data.get("completion_tokens", 0),
                         total_tokens=usage_data.get("total_tokens", 0),
                     )
+
+        if refusal_parts and not has_content:
+            reported_usage = (
+                usage
+                if usage is not None
+                and (
+                    usage.prompt_tokens or usage.completion_tokens or usage.total_tokens
+                )
+                else None
+            )
+            raise ProviderRefusalError(
+                f"{self._label} refused the request",
+                usage=reported_usage,
+            )
 
         yield LLMStreamChunk(
             delta="",

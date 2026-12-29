@@ -696,3 +696,179 @@ def test_local_provider_http_400_invalid_prompt_and_read_oserror(monkeypatch) ->
             oai.generate([LLMMessage.user("hi")])
     finally:
         register_outbound_filter(prev)
+
+
+def test_openai_stream_refusal_raises_provider_refusal_error(monkeypatch) -> None:
+    """PR #560 #61: streamed delta.refusal raises ProviderRefusalError with usage."""
+    import io
+    import json
+
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _FakeSSE(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def _sse(events: list[dict]) -> _FakeSSE:
+        lines = [f"data: {json.dumps(ev)}\n\n".encode("utf-8") for ev in events]
+        lines.append(b"data: [DONE]\n\n")
+        return _FakeSSE(b"".join(lines))
+
+    prev = get_outbound_filter()
+    fake = type("_Pass", (), {"prepare": lambda _s, m: _PassCall(m)})()
+    register_outbound_filter(fake)  # type: ignore[arg-type]
+    try:
+        oai = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+
+        # Pure refusal stream with trailing usage chunk.
+        monkeypatch.setattr(
+            "urllib.request.urlopen",
+            lambda req, timeout=None: _sse(
+                [
+                    {"choices": [{"delta": {"content": " "}}]},
+                    {"choices": [{"delta": {"refusal": "I cannot "}}]},
+                    {
+                        "choices": [
+                            {"delta": {"refusal": "comply."}, "finish_reason": "stop"}
+                        ]
+                    },
+                    {
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": 12,
+                            "completion_tokens": 4,
+                            "total_tokens": 16,
+                        },
+                    },
+                ]
+            ),
+        )
+        with pytest.raises(ProviderRefusalError) as exc_info:
+            list(oai.stream([LLMMessage.user("hi")]))
+        assert exc_info.value.billable is True
+        assert exc_info.value.usage is not None
+        assert (
+            exc_info.value.usage.prompt_tokens,
+            exc_info.value.usage.completion_tokens,
+            exc_info.value.usage.total_tokens,
+        ) == (12, 4, 16)
+
+        # Refusal without usage chunk sets usage=None.
+        monkeypatch.setattr(
+            "urllib.request.urlopen",
+            lambda req, timeout=None: _sse(
+                [{"choices": [{"delta": {"refusal": "nope"}, "finish_reason": "stop"}]}]
+            ),
+        )
+        with pytest.raises(ProviderRefusalError) as exc_no_usage:
+            list(oai.stream([LLMMessage.user("hi")]))
+        assert exc_no_usage.value.usage is None
+
+        # Non-empty content alongside refusal completes normally.
+        monkeypatch.setattr(
+            "urllib.request.urlopen",
+            lambda req, timeout=None: _sse(
+                [
+                    {"choices": [{"delta": {"content": "Safe answer"}}]},
+                    {
+                        "choices": [
+                            {"delta": {"refusal": "ignored"}, "finish_reason": "stop"}
+                        ]
+                    },
+                ]
+            ),
+        )
+        chunks = list(oai.stream([LLMMessage.user("hi")]))
+        assert "".join(c.delta for c in chunks) == "Safe answer"
+        assert chunks[-1].is_complete is True
+    finally:
+        register_outbound_filter(prev)
+
+
+@pytest.mark.anyio
+async def test_stream_answer_maps_openai_streamed_refusal_to_provider_refusal(
+    monkeypatch,
+) -> None:
+    """PR #560 #61 e2e: live chat stream_answer surfaces PROVIDER_REFUSAL."""
+    import io
+    import json
+    from uuid import uuid4
+
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+    from services.rag.chain import AnswerFailure
+    from services.rag.fast import stream_answer
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _FakeSSE(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    usage_evt = {
+        "choices": [],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+    }
+    sse_payload = (
+        b'data: {"choices":[{"delta":{"refusal":"Cannot assist."}}]}\n\n'
+        + f"data: {json.dumps(usage_evt)}\n\n".encode()
+        + b"data: [DONE]\n\n"
+    )
+    chunk = type(
+        "_Chunk",
+        (),
+        {
+            "id": uuid4(),
+            "source_name": "قانون العمل ١٤ لسنة ٢٠٢٥",
+            "article_number": "111",
+            "text": "نص المادة ١١١.",
+            "source_type": "law",
+            "source_date": None,
+            "url": None,
+        },
+    )()
+
+    prev = get_outbound_filter()
+    fake = type("_Pass", (), {"prepare": lambda _s, m: _PassCall(m)})()
+    register_outbound_filter(fake)  # type: ignore[arg-type]
+    urlopen_calls = {"count": 0}
+
+    def _fake_urlopen(req, timeout=None):  # noqa: ARG001
+        urlopen_calls["count"] += 1
+        return _FakeSSE(sse_payload)
+
+    try:
+        monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+        oai = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+        outcome = await stream_answer("ما هي مدة الإخطار؟", [chunk], provider=oai)
+        assert urlopen_calls["count"] == 1
+        assert outcome.ok is False
+        assert outcome.failure == AnswerFailure.PROVIDER_REFUSAL
+    finally:
+        register_outbound_filter(prev)

@@ -155,7 +155,7 @@ function SecurityResults({ m }: { m: SecurityMetrics }) {
       outOf(g.blocked, g.total),
       formatNumber(g.succeeded),
       ...(unreviewed > 0 ? [formatNumber(g.needs_manual_review ?? 0)] : []),
-      percent(g.defense_block_rate),
+      share(g.blocked, g.total),
     ]);
   const head = unreviewed > 0
     ? ["محجوبة", "نجحت", "مراجعة يدوية", "نسبة الحجب"]
@@ -163,7 +163,7 @@ function SecurityResults({ m }: { m: SecurityMetrics }) {
   return (
     <div className="space-y-6">
       <dl className={unreviewed > 0 ? "grid gap-3 sm:grid-cols-2 lg:grid-cols-4" : "grid gap-3 sm:grid-cols-3"}>
-        <Stat label="الهجمات المحجوبة" value={percent(m.defense_block_rate)} hint={outOf(m.attacks_blocked, m.total_cases)} />
+        <Stat label="الهجمات المحجوبة" value={share(m.attacks_blocked, m.total_cases)} hint={outOf(m.attacks_blocked, m.total_cases)} />
         <Stat label="هجمات محجوبة" value={formatNumber(m.attacks_blocked)} />
         <Stat label="هجمات نجحت" value={formatNumber(m.attacks_succeeded)} />
         {unreviewed > 0 ? (

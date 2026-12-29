@@ -382,6 +382,56 @@ async def test_policy_400_refusal_records_zero_and_http_200_refusal_bills(
         )
     assert rep_row.outcome == "error"
 
+    # PR #560 #61 sibling: streamed billable refusal (with or without leading
+    # whitespace chunk) uses exact reported usage rather than chunk estimate.
+    ws_chunk = LLMStreamChunk(delta=" ", is_complete=False)
+    with pytest.raises(ProviderRefusalError):
+        list(
+            _metered(
+                Scripted(
+                    chunks=[
+                        ws_chunk,
+                        ProviderRefusalError("refused", usage=reported),
+                    ]
+                )
+            ).stream(MSGS)
+        )
+    with pytest.raises(ProviderRefusalError):
+        async for _ in _metered(
+            Scripted(
+                chunks=[
+                    ws_chunk,
+                    ProviderRefusalError("refused", usage=reported),
+                ]
+            )
+        ).astream(MSGS):
+            pass
+    for row in _rows(meter)[-2:]:
+        assert (row.prompt_tokens, row.completion_tokens, row.total_tokens) == (
+            40,
+            5,
+            45,
+        )
+        assert row.estimated is False
+        assert row.outcome == "error"
+
+    # Whitespace-only chunk before billable=False refusal charges 0 tokens.
+    with pytest.raises(ProviderRefusalError):
+        list(_metered(Scripted(chunks=[ws_chunk, _refuse_400()])).stream(MSGS))
+    with pytest.raises(ProviderRefusalError):
+        async for _ in _metered(Scripted(chunks=[ws_chunk, _refuse_400()])).astream(
+            MSGS
+        ):
+            pass
+    for row in _rows(meter)[-2:]:
+        assert (row.prompt_tokens, row.completion_tokens, row.total_tokens) == (
+            0,
+            0,
+            0,
+        )
+        assert row.estimated is False
+        assert row.outcome == "error"
+
 
 class Answer(BaseModel):
     value: int

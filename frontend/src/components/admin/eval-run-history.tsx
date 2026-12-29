@@ -121,7 +121,9 @@ function RunRow({ run }: { run: EvalRunRow }) {
         </p>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1">
-        <span className="text-lg font-semibold tabular-nums text-foreground">{percent(run.score)}</span>
+        <span className="text-lg font-semibold tabular-nums text-foreground">
+          {run.cases ? percent(run.score) : "—"}
+        </span>
         <ScoreChange change={run.change} />
       </div>
       <DirectionalIcon className="text-muted">

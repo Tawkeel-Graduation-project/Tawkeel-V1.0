@@ -567,7 +567,7 @@ class MeteredProvider(BaseLLMProvider):
             for chunk in chunks:
                 if chunk.is_complete:
                     final = chunk
-                elif chunk.delta:
+                elif chunk.delta.strip():
                     received += 1
                 yield chunk
         except Exception as exc:
@@ -581,9 +581,8 @@ class MeteredProvider(BaseLLMProvider):
             if (
                 failed
                 and final is None
-                and received == 0
                 and isinstance(error_exc, ProviderRefusalError)
-                and not error_exc.billable
+                and (received == 0 or error_exc.billable)
             ):
                 self._record_failure(meter, context, messages, error_exc)
             else:
@@ -607,7 +606,7 @@ class MeteredProvider(BaseLLMProvider):
             async for chunk in chunks:
                 if chunk.is_complete:
                     final = chunk
-                elif chunk.delta:
+                elif chunk.delta.strip():
                     received += 1
                 yield chunk
         except Exception as exc:
@@ -624,9 +623,8 @@ class MeteredProvider(BaseLLMProvider):
             if (
                 failed
                 and final is None
-                and received == 0
                 and isinstance(error_exc, ProviderRefusalError)
-                and not error_exc.billable
+                and (received == 0 or error_exc.billable)
             ):
                 self._record_failure(meter, context, messages, error_exc)
             else:

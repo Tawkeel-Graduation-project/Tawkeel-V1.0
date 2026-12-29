@@ -119,7 +119,10 @@ export function groupByKind(runs: EvalRunSummary[]): Record<EvalRunKind, EvalRun
     const ofKind = runs.filter((r) => r.kind === kind);
     groups[kind] = ofKind.map((run, i) => ({
       ...run,
-      change: i + 1 < ofKind.length ? run.score - ofKind[i + 1].score : null,
+      change:
+        i + 1 < ofKind.length && run.cases > 0 && ofKind[i + 1].cases > 0
+          ? run.score - ofKind[i + 1].score
+          : null,
     }));
   }
   return groups;

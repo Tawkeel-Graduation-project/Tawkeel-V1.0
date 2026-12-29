@@ -158,6 +158,7 @@ def _security(run_id: str, data: dict) -> EvalRun | None:
         or metrics.total_cases == 0
         or bucket_errored
         or bucket_not_eval
+        or bool(data.get("category_filter"))
     ):
         logger.warning(
             "skipping incomplete security eval result %s "

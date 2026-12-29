@@ -67,18 +67,19 @@ Full output: `backend/data/eval/results/retrieval_consumer_personal.json` and `r
 
 ## Civil Code (SCRUM-510, part 2)
 
-**Don't load this file on the shared or demo database yet.** On the local test database it pushes the right labour article out of the chat's sources for 2 of the 35 labour questions. It also does this for 1 of the 23 consumer and personal-data questions. See [Results](#results-2026-12-29).
+**Don't load this file on the shared or demo database yet.** On the local test database it pushes the right labour article out of the chat's sources for 3 of the 35 labour questions. It also does this for 1 of the 23 consumer and personal-data questions. See [Results](#results-2026-12-30).
 
-`backend/data/laws/civil-131-1948.jsonl`: Civil Code 131/1948 (القانون المدني). It has 1,097 records:
+`backend/data/laws/civil-131-1948.jsonl`: Civil Code 131/1948 (القانون المدني). It has 1,151 records:
 - 2 issuing articles
 - 1,093 code articles
-- 2 records that say articles 54–80 and 389–417 are repealed
+- 56 records, one per repealed article (54–80 and 389–417), so the citation check can match the article number
 
 ### Where the text comes from
 
 - **Not from OCR.** The base is [WIPO Lex EG026AR](https://www.wipo.int/wipolex/en/legislation/details/8362), a compiled text amended up to Law 55/1970.
-- **That copy has errors:** lost lines, one missing article (1022), duplicated lines and wrong words. Each one found was fixed from a scan of the original Gazette (الوقائع المصرية 108 مكرر (أ), 29-7-1948). That makes 62 fixes in 58 articles, each read on its page image. Some of them flipped the meaning:
+- **That copy has errors:** lost lines, one missing article (1022), duplicated lines and wrong words. All 1,093 articles were read against a scan of the original Gazette (الوقائع المصرية 108 مكرر (أ), 29-7-1948), which gave 1,365 fixes in 735 articles. Most are spelling, but 237 articles had an error that can change the meaning. Examples:
   - 381 «إذا يبدأ» → «لا يبدأ»
+  - 965 «هذا الحق ناشئا عن خطأ جسيم» → «هذا الجهل…»
   - 721 «يجب على المودع عنده أن يحل غيره» → «ليس للمودع عنده…»
   - 761 «فى يجوز» → «فلا يجوز»
   - six articles had lost a «لم»
@@ -89,7 +90,7 @@ Full output: `backend/data/eval/results/retrieval_consumer_personal.json` and `r
   - 502(هـ): struck down by the Constitutional Court, 2021
   - 874(3): repealed by Law 100/1964
 
-  Each comes with an Arabic note inside the text («(ملاحظة: …)»), because the loader keeps only `text`.
+  Each comes with an Arabic note that names the paragraph, inside the text («(ملاحظة: …)»), because the loader keeps only `text`.
 - `status` is `compiled_to_1970_plus_3_amendments`. The build scripts and the list of fixes are in Esraa's data-layer repository (`civil_code/`).
 
 ### How to load
@@ -109,15 +110,15 @@ It takes about 15 minutes on a laptop (Ollama, CPU).
 - **Gold articles:** each was chosen by reading the article. The answers were not changed after seeing the results.
 - **Not lawyer-checked:** all are `lawyer_verified: false`.
 
-### Results (2026-12-29)
+### Results (2026-12-30)
 
-The local test database has all four laws (1,545 articles) and uses `snowflake-arctic-embed2`. The Hit@k and Chat views are the same as above.
+The local test database has all four laws (1,599 articles) and uses `snowflake-arctic-embed2`. The Hit@k and Chat views are the same as above.
 
 | Questions | Database | Hit@1 | Hit@3 | Hit@5 | Chat: right article in its 3 sources | Chat sources from another law |
 |---|---|---|---|---|---|---|
-| Civil Code (22) | 4 laws | 55% | 73% | 82% | 16/22 (73%) | 2 questions |
+| Civil Code (22) | 4 laws | 55% | 73% | 82% | 16/22 (73%) | 3 questions |
 | Labour 14/2025 (35) | 3 laws | 80% | 91% | 97% | 32/35 (91%) | 1 question |
-| Labour 14/2025 (35) | 4 laws | 80% | 91% | 97% | **30/35 (86%)** | **14 questions** |
+| Labour 14/2025 (35) | 4 laws | 80% | 91% | 97% | **29/35 (83%)** | **13 questions** |
 | Consumer + personal data (23) | 3 laws | 65% | 91% | 96% | 21/23 (91%) | 4 questions |
 | Consumer + personal data (23) | 4 laws | 65% | 91% | 96% | **20/23 (87%)** | **9 questions** |
 
@@ -125,9 +126,10 @@ What this shows:
 
 - **The Civil Code pushes out the right article from other laws.**
   - ret-003 asks about a fixed-term job contract that continued after its end. Civil Code 679 and 680 (the employment contract in the Civil Code) took 2 of the 3 places, and labour art. 88 dropped out.
+  - ret-001 lost labour art. 90 to Civil Code 663, after the text was corrected.
   - The same happened to ret-020 (Civil Code 455 and 526) and to ret-p06 (Civil Code 108 and 126).
   - Hit@k for the own law is unchanged, because it scores only that law's chunks.
-- **Why:** the Civil Code has 1,095 articles, more than twice the other three laws together. It also covers employment contracts, sale and liability in general terms.
+- **Why:** the Civil Code has 1,093 articles in force, more than twice the other three laws together. It also covers employment contracts, sale and liability in general terms.
 - **Fix before loading it for users:** the chat needs to keep to the law the question is about, either by filtering on the law or by routing the question first. That is not built here.
 - **Civil Code misses:**
   - Four questions miss even in the top 5:
@@ -138,13 +140,15 @@ What this shows:
 
     Their wording is the client's, and the articles don't use it.
   - Two more have the right article at rank 4 (cv16, cv19), so it is not among the chat's 3 sources.
-  - cv05 was refused (best score 0.35).
+  - cv05 was refused (best score 0.32).
 
 Full output: `backend/data/eval/results/retrieval_*_4laws.json`.
 
 ### Limits
 
-- **Text:** only the places where WIPO and a second web copy (mohamyeg.com) disagree were checked on the Gazette, and only those that change the meaning. The other short word differences (several hundred) are listed in that repository but unchecked. Where both copies agree, they can both be wrong. A spot-check of 83 articles (58 fixed + 25 random) is waiting for Esraa.
-- **Amendments:** only three are added. Their list and wording come from a lawyer's website that names the Gazette issues, and those issues were not read. The list may be incomplete: the WIPO copy says "amended to 1970" but missed a 1964 change.
+- **The text may still have a few errors.** Every article was read against the 1948 Gazette scan on 2026-12-30, by Claude on the page images, not by a person.
+  - A second read of 84 random articles found one small grammar slip and no error in meaning. The same reader did both reads.
+  - The review of this PR caught one error in meaning that the full read had missed (445, «حق الارتفاع» → «حق الارتفاق»), so a few more like it are likely.
+- **Amendments:** only three are added. Their list and wording come from a lawyer's website that names the Gazette issues, and those issues were not read. The laws named in the repealed records (384/1956 and 25/1968) come from the same website. The list may be incomplete: the WIPO copy says "amended to 1970" but missed a 1964 change.
 - **Other laws:** the rent laws and Labour Law 14/2025 override parts of the Civil Code, and its text does not say so. The chat could quote a Civil Code lease or employment rule that doesn't apply.
 - Not checked by a lawyer.

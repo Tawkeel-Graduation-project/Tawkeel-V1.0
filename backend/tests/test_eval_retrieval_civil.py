@@ -24,8 +24,9 @@ def load(path: Path) -> list[dict]:
 def test_civil_code_loads_with_one_source_and_unique_articles() -> None:
     articles = list(read_corpus(CIVIL))
     body = [a for a in articles if a.source_name == LAW]
-    assert len(articles) == 1097
-    assert len(body) == 1095  # 1,093 articles + 2 repealed-block records
+    assert len(articles) == 1151
+    # One record per article, repealed ones too: the citation check matches one number.
+    assert {a.article_number for a in body} == {str(n) for n in range(1, 1150)}
     assert len({a.article_number for a in body}) == len(body)
     assert all(a.text.strip() for a in articles)
 
@@ -38,8 +39,16 @@ def test_civil_records_do_not_claim_to_be_the_gazette_text() -> None:
 
 def test_amended_articles_carry_their_note_in_the_text() -> None:
     by_id = {r["article_id"]: r for r in load(CIVIL) if r["part"] == "code"}
-    for article in ("377", "502", "874"):
-        assert "(ملاحظة:" in by_id[article]["text"], article
+    for article, part in (("377", "(2)"), ("502", "(هـ)"), ("874", "(3)")):
+        note = by_id[article]["text"].partition("(ملاحظة:")[2]
+        assert part in note, article  # the note names the paragraph it is about
+
+
+def test_repealed_articles_say_so() -> None:
+    repealed = [r for r in load(CIVIL) if "repealed" in r["flags"]]
+    assert len(repealed) == 56
+    for r in repealed:
+        assert f"المادة {r['article_id']} من القانون المدني ملغاة" in r["text"]
 
 
 def test_every_gold_article_exists_in_the_civil_code() -> None:

@@ -37,6 +37,7 @@ import re
 import statistics
 import sys
 import time
+import urllib.error
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -392,6 +393,8 @@ class _Recording:
             # Kept so the run can tell an outage from a refused answer.
             self.errors.append(exc)
             raise
+        # A reply came back, so an earlier failure no longer says "down".
+        self.errors.clear()
         self.outputs.append(response.content or "")
         usage = getattr(response, "usage", None)
         if usage is not None:
@@ -525,6 +528,10 @@ def stop_reason(result: dict, down_in_a_row: int) -> str | None:
     last = result["_errors"][-1] if result["_errors"] else None
     if isinstance(last, STOP_NOW):
         return f"{type(last).__name__} (key, quota or settings)"
+    cause = getattr(last, "__cause__", None)
+    if isinstance(cause, urllib.error.HTTPError) and cause.code == 429:
+        # A 429 with no room left for a retry is raised as a timeout.
+        return "HTTP 429 (rate limit or quota)"
     if isinstance(last, ProviderUnavailableError) and down_in_a_row >= DOWN_IN_A_ROW:
         return f"{down_in_a_row} network failures or timeouts in a row"
     return None
@@ -652,16 +659,21 @@ async def run(args: argparse.Namespace) -> int:
 
 
 async def run_cases(args: argparse.Namespace, provider: _Recording) -> int:
+    from pydantic import ValidationError
     from services.llm.exceptions import LLMError
 
+    # rejected key (401/403), bad request (400), or content: null (refusal)
     try:
         error = preflight_json_mode(provider)
-    except LLMError as exc:  # rejected key (401/403), bad request (400), ...
+    except (LLMError, ValidationError) as exc:
         print(f"[!] The first request failed: {type(exc).__name__}: {exc}")
         return 4
     if error:
-        print("[!] The server rejected the structured request (response_format).")
-        print(f"    {error}")
+        # A 429 (also no credit), a timeout, a wrong model name or a rejected
+        # response_format: the error itself says which.
+        errors = getattr(provider, "errors", None) or []
+        kind = f"{type(errors[-1]).__name__}: " if errors else ""
+        print(f"[!] The first request failed: {kind}{error}")
         return 4
 
     cases = load_jsonl(DATASET_PATH)

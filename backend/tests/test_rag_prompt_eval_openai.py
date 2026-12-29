@@ -303,3 +303,91 @@ def test_the_token_estimate_counts_the_schema_instructions() -> None:
         / eval_script.CHARS_PER_TOKEN
     )
     assert eval_script.estimated_input_tokens(cases, articles) > 1.2 * sources_only
+
+
+# --- approval notes (#599) ----------------------------------------------------
+
+
+def _refusal() -> Exception:
+    """What OpenAI's content: null does to LLMResponse."""
+    try:
+        LLMResponse(content=None, model="m", provider="p")
+    except Exception as exc:
+        return exc
+    raise AssertionError("content=None was accepted")
+
+
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [
+        (
+            ProviderRateLimitedError("429 insufficient_quota"),
+            "ProviderRateLimitedError",
+        ),
+        (ProviderTimeoutError("timed out"), "ProviderTimeoutError"),
+    ],
+)
+def test_a_failed_first_request_says_so_not_response_format(
+    capsys, error, shown
+) -> None:
+    class Failing(eval_script._Recording):
+        _model_name = "gpt-test"
+
+        def __init__(self) -> None:
+            self._start_recording()
+
+        def generate(self, messages, parameters=None):
+            self.errors.append(error)
+            raise error
+
+    assert asyncio.run(eval_script.run_cases(_args(), Failing())) == 4
+    out = capsys.readouterr().out
+    assert f"[!] The first request failed: {shown}" in out
+    assert "response_format" not in out
+
+
+def test_a_refused_first_request_is_a_message_not_a_traceback(capsys) -> None:
+    refusal = _refusal()
+
+    class Refusing:
+        def generate(self, messages, parameters=None):
+            raise refusal
+
+    assert asyncio.run(eval_script.run_cases(_args(), Refusing())) == 4
+    assert "[!] The first request failed: ValidationError" in capsys.readouterr().out
+
+
+def test_a_reply_clears_earlier_errors() -> None:
+    class FlakyThenOk(_FakeBase):
+        calls = 0
+
+        def generate(self, messages, parameters=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise ProviderTimeoutError("slow")
+            return super().generate(messages, parameters)
+
+    class Recording(eval_script._Recording, FlakyThenOk):
+        def __init__(self) -> None:
+            super().__init__(
+                [TokenUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2)]
+            )
+            self._start_recording()
+
+    provider = Recording()
+    with pytest.raises(ProviderTimeoutError):
+        provider.generate([])
+    provider.generate([])
+    assert provider.errors == []
+
+
+def test_a_429_raised_as_a_timeout_stops_the_run() -> None:
+    import urllib.error
+
+    timeout = ProviderTimeoutError("no time left for another attempt")
+    timeout.__cause__ = urllib.error.HTTPError("u", 429, "Too Many Requests", {}, None)
+    result = {"ok": False, "_errors": [timeout]}
+    assert (
+        eval_script.stop_reason(result, down_in_a_row=1)
+        == "HTTP 429 (rate limit or quota)"
+    )

@@ -1632,7 +1632,8 @@ def test_scrum_691_client_and_guest_http_endpoints_skip_pii_cache(
     from app.credits.charging import QuestionCharge, get_question_charge
     from app.db.models import GuestSession, User
     from app.db.session import get_db
-    from app.guest.quota import enforce_guest_question_quota
+    from app.guest.dependencies import require_guest_notice
+    from app.guest.quota import get_guest_question_charge
     from app.legal.dependencies import require_consent
     from app.main import app
 
@@ -1716,13 +1717,12 @@ def test_scrum_691_client_and_guest_http_endpoints_skip_pii_cache(
     app.dependency_overrides[get_db] = lambda: Mock(spec=Session)
     app.dependency_overrides[get_current_user] = lambda: client_user
     app.dependency_overrides[require_consent] = lambda: None
-    app.dependency_overrides[enforce_guest_question_quota] = lambda: guest_session
+    app.dependency_overrides[require_guest_notice] = lambda: guest_session
     app.dependency_overrides[get_settings] = lambda: deterministic_settings
     app.dependency_overrides[get_chat_provider] = lambda: provider
     # The DB is a Mock here: charge nothing (SCRUM-542 credits are tested elsewhere).
-    app.dependency_overrides[get_question_charge] = lambda: QuestionCharge(
-        None, None, ""
-    )
+    for charge in (get_question_charge, get_guest_question_charge):
+        app.dependency_overrides[charge] = lambda: QuestionCharge(None, None, "")
     app.dependency_overrides[get_chat_embedder] = lambda: embedder
     app.dependency_overrides[get_answer_cache] = lambda: cache
     try:

@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
+from services.rag.answer_cache import purge_legacy_answer_cache
 
 from app.account.router import router as account_router
 from app.account.settings import router as account_settings_router
@@ -42,6 +43,9 @@ register_redaction(settings)  # before the lifespan checks the LLM config
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     check_config(settings)
+    # SCRUM-691: clear pre-v2 answer cache files containing raw question text
+    # at startup, even when RAG_ANSWER_CACHE is disabled.
+    purge_legacy_answer_cache(settings.rag_answer_cache_path)
     # Load the local models in the background so the first question is not
     # also waiting for them (SCRUM-462).
     start_warmup(settings)

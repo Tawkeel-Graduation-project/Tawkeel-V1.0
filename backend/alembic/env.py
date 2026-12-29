@@ -56,11 +56,26 @@ LOCK_CONFLICTS = {
     "40P01": "a deadlock with another session",  # deadlock_detected
 }
 # Refused connections that end by themselves: the database is starting, stopping or
-# recovering, or every connection is in use.
+# recovering, or every connection is in use (of the server, the user or the database).
 TEMPORARY_REFUSALS = (
     "the database system is",
     "sorry, too many clients already",
     "remaining connection slots are reserved",
+    "too many connections for role",
+    "too many connections for database",
+)
+# Errors of libpq itself, so without "FATAL", that only a change of the settings can
+# fix. Any error that is not listed is tried again.
+WRONG_SETTINGS = (
+    "no password supplied",
+    "server does not support SSL, but SSL was required",
+    "invalid sslmode value",
+    "invalid port number",
+    "root certificate file",  # sslmode=verify-*, and the file does not exist
+    "certificate verify failed",
+    "does not match host name",
+    "but not private key file",
+    "channel binding required",
 )
 # One try to connect, for each address of the host: without it an unreachable host
 # could hang for minutes.
@@ -141,12 +156,14 @@ def limit_lock_wait(connection: Connection, wanted_ms: int, deadline: float) -> 
 def database_is_away(exc: OperationalError) -> bool:
     """The connection failed because the database can't be reached, or it gave one of
     the TEMPORARY_REFUSALS. Any other answer ("FATAL: password authentication
-    failed") stays the same however long we wait.
+    failed") and the WRONG_SETTINGS stay the same however long we wait.
 
     By the message, because a failed connection has no SQLSTATE."""
     message = str(exc.orig)
-    return "FATAL" not in message or any(
-        refusal in message for refusal in TEMPORARY_REFUSALS
+    if any(refusal in message for refusal in TEMPORARY_REFUSALS):
+        return True
+    return "FATAL" not in message and not any(
+        wrong in message for wrong in WRONG_SETTINGS
     )
 
 

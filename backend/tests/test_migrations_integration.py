@@ -469,7 +469,9 @@ def _copy(source: socket.socket, target: socket.socket) -> None:
 
 def _say(client: socket.socket, message: str) -> None:
     """Answer like a PostgreSQL that is up but takes no connections: 57P03 while it
-    starts or stops, 53300 when every connection is in use."""
+    starts or stops, 53300 when every connection is in use. "" hangs up."""
+    if not message:
+        return
     state = "57P03" if message.startswith("the database system is") else "53300"
     while True:
         size, code = struct.unpack("!II", client.recv(8, socket.MSG_WAITALL))
@@ -540,12 +542,15 @@ def test_a_database_with_no_free_connection_is_waited_for(empty_database) -> Non
         " attribute",
         "remaining connection slots are reserved for non-replication superuser"
         " connections",  # before PostgreSQL 16
+        'too many connections for role "tawkeel"',
+        'too many connections for database "tawkeel"',
     ):
         away = empty_database.set(host="127.0.0.1", port=port)
         code, output = _finish(_start(away, *CONTAINER_UPGRADE))
     assert code == 0, output
-    assert output.count("trying again") == 3
+    assert output.count("trying again") == 5
     assert "too many clients" in output and "slots are reserved" in output
+    assert "connections for role" in output and "connections for database" in output
     assert "Running upgrade" in output
 
 
@@ -596,6 +601,76 @@ def test_a_refused_login_is_not_tried_again(empty_database) -> None:
         code, output = _finish(_start(wrong, *CONTAINER_UPGRADE))
         assert code != 0 and "FATAL" in output
         assert "trying again" not in output
+
+
+def _ask_for_a_password(server: socket.socket, tls_answer: bytes) -> None:
+    """A PostgreSQL that answers a request for SSL and then wants a password."""
+    while True:
+        try:
+            client = server.accept()[0]
+        except OSError:
+            return  # closed
+        with client:
+            while header := client.recv(8, socket.MSG_WAITALL):
+                size, code = struct.unpack("!II", header)
+                if code == 80877103:  # SSL
+                    client.sendall(tls_answer)
+                elif code == 80877104:  # GSSAPI
+                    client.sendall(b"N")
+                else:
+                    client.recv(size - 8, socket.MSG_WAITALL)
+                    client.sendall(b"R" + struct.pack("!II", 8, 3))
+                    client.recv(1)  # until the client hangs up
+                    break
+                if tls_answer == b"S":
+                    break
+
+
+@pytest.mark.parametrize(
+    ("query", "tls_answer", "error"),
+    [
+        ({}, b"N", "no password supplied"),
+        ({"sslmode": "require"}, b"N", "server does not support SSL"),
+        ({"sslmode": "bogus"}, b"N", "invalid sslmode value"),
+        (
+            {"sslmode": "verify-full", "sslrootcert": "/no/such/file"},
+            b"S",
+            "root certificate file",
+        ),
+    ],
+)
+def test_a_wrong_connection_setting_is_not_tried_again(
+    empty_database, query, tls_answer, error
+) -> None:
+    """These come from libpq, not from the server, so they don't say FATAL."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        threading.Thread(
+            target=_ask_for_a_password, args=(server, tls_answer), daemon=True
+        ).start()
+        wrong = empty_database.set(
+            host="127.0.0.1", port=server.getsockname()[1], query=query
+        )._replace(password=None)
+        code, output = _finish(
+            _start(
+                wrong,
+                *CONTAINER_UPGRADE,
+                PGPASSWORD="",
+                PGPASSFILE=os.devnull,
+                MIGRATION_DEADLINE_SECONDS="20",
+            )
+        )
+    assert code != 0 and error in output, output
+    assert "FATAL" not in output
+    assert "trying again" not in output and "no time left" not in output
+
+
+def test_an_unknown_connection_error_is_tried_again(empty_database) -> None:
+    port = _free_port()
+    with _database_on(port, "", ""):  # hangs up without a word
+        away = empty_database.set(host="127.0.0.1", port=port)
+        code, output = _finish(_start(away, *CONTAINER_UPGRADE))
+    assert code == 0, output
+    assert "trying again" in output and "Running upgrade" in output
 
 
 def test_waiting_for_another_container_has_its_own_timeout(

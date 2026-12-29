@@ -145,6 +145,15 @@ def _consume(db, subject, key=None, now=DEC, policy=POLICY):
     return charge
 
 
+def _answered(db, subject, now=DEC):
+    """A question that got its answer, so its charge is settled."""
+    key = str(uuid.uuid4())
+    charge = _consume(db, subject, key=key, now=now)
+    keep_charge(db, subject, key, attempt=charge.key, now=now)
+    db.commit()
+    return charge
+
+
 def _reply(kind: ReplyKind) -> AssistantReply:
     return AssistantReply(kind=kind)
 
@@ -177,8 +186,8 @@ def _chat(client, key: str | None = None, path: str = "/client/chat"):
 def test_the_first_question_of_a_month_tops_up_to_the_allowance(db) -> None:
     user = _client(db)
     subject = Subject.user(user.id)
-    assert _consume(db, subject).balance == 29
-    assert _consume(db, subject).balance == 28  # same month: no second grant
+    assert _answered(db, subject).balance == 29
+    assert _answered(db, subject).balance == 28  # same month: no second grant
     rows = _rows(db, user)
     assert [(r.reason, r.delta, r.balance_after) for r in rows] == [
         ("monthly_grant", 30, 30),
@@ -188,7 +197,7 @@ def test_the_first_question_of_a_month_tops_up_to_the_allowance(db) -> None:
     assert rows[0].idempotency_key == "monthly:2026-12"
 
     # A new Cairo month: back up to 30, never more.
-    assert _consume(db, subject, now=JAN).balance == 29
+    assert _answered(db, subject, now=JAN).balance == 29
     assert [(r.reason, r.delta) for r in _rows(db, user)][-2:] == [
         ("monthly_grant", 2),
         ("question", -1),
@@ -206,11 +215,11 @@ def test_the_month_is_the_cairo_month(db) -> None:
 def test_a_late_request_from_the_old_month_never_moves_the_month_back(db) -> None:
     user = _client(db)
     subject = Subject.user(user.id)
-    _consume(db, subject, now=DEC)  # 30 granted, 29 left
-    _consume(db, subject, now=JAN)  # topped up by 1, 29 left
+    _answered(db, subject, now=DEC)  # 30 granted, 29 left
+    _answered(db, subject, now=JAN)  # topped up by 1, 29 left
     # Read the clock in December, got the lock after January's grant.
-    assert _consume(db, subject, now=DEC).balance == 28
-    assert _consume(db, subject, now=JAN).balance == 27
+    assert _answered(db, subject, now=DEC).balance == 28
+    assert _answered(db, subject, now=JAN).balance == 27
     db.expire_all()
     assert (
         db.scalar(select(CreditAccount.period).where(CreditAccount.user_id == user.id))

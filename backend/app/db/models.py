@@ -601,6 +601,11 @@ class CreditAccount(Base):
     guest_session_id: Mapped[str | None] = mapped_column(String(64))
     balance: Mapped[int] = mapped_column(default=0, server_default="0")
     period: Mapped[str | None] = mapped_column(String(7))
+    # Questions charged and not settled yet: ledger key -> when (UTC, ISO). One
+    # left here by a restart is given back at the account's next use.
+    open_charges: Mapped[dict[str, str]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

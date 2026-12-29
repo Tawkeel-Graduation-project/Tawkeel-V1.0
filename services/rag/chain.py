@@ -364,8 +364,8 @@ async def answer_question(
     if cache is not None and source_ids:
         try:
             cached = cache.lookup(text, embedding, source_ids, model)
-        except Exception:  # the cache must never break answering
-            logger.warning("RAG answer cache lookup failed", exc_info=True)
+        except Exception as exc:  # the cache must never break answering
+            logger.warning("RAG answer cache lookup failed: %s", type(exc).__name__)
             cached = None
         if cached is not None:
             logger.info("RAG answer: cache hit (sources=%d)", len(source_ids))
@@ -400,6 +400,6 @@ async def answer_question(
     if cache is not None and outcome.ok and outcome.answer is not None and source_ids:
         try:
             cache.store(text, embedding, source_ids, model, outcome.answer)
-        except Exception:
-            logger.warning("RAG answer cache store failed", exc_info=True)
+        except Exception as exc:
+            logger.warning("RAG answer cache store failed: %s", type(exc).__name__)
     return outcome

@@ -23,12 +23,16 @@ _MARKS = re.compile("[ً-ٰٟـ]")
 _INVISIBLE = re.compile(r"[\u200b-\u200f\u061c\ufeff]")
 _DIGIT_ONLY = frozenset({EntityType.PHONE, EntityType.NATIONAL_ID})
 _CASE_YEAR_NORM_RE = re.compile(
-    r"^(\d{1,7}(?:/\d{1,7})?)\s*(?:ل?(?:سنه|عام))\s+(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
+    r"^(\d{1,7}(?:/\d{1,7})?)\s*(?:ل?(?:سنه|عام))\s*(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
 )
-_CASE_SLASH_NORM_RE = re.compile(r"^(\d{1,7})/(\d{1,4})$")
+_CASE_SLASH_NORM_RE = re.compile(r"^(\d{1,7})[/\-\u2013\\](\d{1,4})$")
 _CASE_COORD_YEAR_NORM_RE = re.compile(
     r"^(\d{1,7}(?:/\d{1,7})?(?:\s*(?:و|،)\s*\d{1,7}(?:/\d{1,7})?)+)"
-    r"\s*(?:ل?(?:سنه|عام))\s+(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
+    r"\s*(?:ل?(?:سنه|عام))\s*(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
+)
+_CASE_COORD_SLASH_NORM_RE = re.compile(
+    r"^(\d{1,7}(?:[/\-]\d{1,7})?(?:\s*(?:و|،)\s*\d{1,7}(?:[/\-]\d{1,7})?)+)"
+    r"\s*[/\-\u2013\\]\s*(\d{2,4})$"
 )
 _COORD_SEP_RE = re.compile(r"\s*([و،])\s*")
 
@@ -49,7 +53,7 @@ def normalize(entity_type: EntityType, value: str) -> str:
     if entity_type is EntityType.IBAN:
         return re.sub(r"[^A-Za-z0-9]+", "", text).upper()
     if entity_type is EntityType.CASE_NUMBER:
-        collapsed = re.sub(r"\s*/\s*", "/", text)
+        collapsed = re.sub(r"\\+", r"\\", re.sub(r"\s*([/\-\u2013\\])\s*", r"\1", text))
         m = _CASE_YEAR_NORM_RE.match(collapsed)
         if m is not None:
             num, yr, jud = m.groups()
@@ -74,6 +78,13 @@ def normalize(entity_type: EntityType, value: str) -> str:
                 lambda sm: " و " if sm.group(1) == "و" else "، ", nums.strip()
             )
             return f"{nums_canon} لسنه {yr} ق" if jud else f"{nums_canon} لسنه {yr}"
+        m_coord_slash = _CASE_COORD_SLASH_NORM_RE.match(collapsed)
+        if m_coord_slash is not None:
+            nums, yr = m_coord_slash.groups()
+            nums_canon = _COORD_SEP_RE.sub(
+                lambda sm: " و " if sm.group(1) == "و" else "، ", nums.strip()
+            )
+            return f"{nums_canon} لسنه {yr}"
         return collapsed
     return text
 

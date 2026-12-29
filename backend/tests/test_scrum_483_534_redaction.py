@@ -373,7 +373,7 @@ def test_scrum_529_case_numbers_and_ibans_detected_without_redacting_laws() -> N
         "TX20260101123456",
         "AB1234567890123456",
         "EG20250000123456",
-        "EG3800190005000000002631800020",
+        "EG38001900050000000026318000201",
     ):
         iban_hits = [
             s for s in detector.detect(non_iban) if s.entity_type is EntityType.IBAN
@@ -983,7 +983,7 @@ def test_pr598_round2_regressions_and_all_8_gaps() -> None:
     ] == [(EntityType.IBAN, "EG38001900050000000026318000")]
     assert [
         s
-        for s in detector.detect("EG3800190005000000002631800020")
+        for s in detector.detect("EG38001900050000000026318000201")
         if s.entity_type is EntityType.IBAN
     ] == []
 
@@ -1110,6 +1110,436 @@ def test_pr598_round2_regressions_and_all_8_gaps() -> None:
         for s in detector.detect("حسابي\u200e EG38001900050000000026318000")
         if s.entity_type is EntityType.IBAN
     ] == [(EntityType.IBAN, "EG38001900050000000026318000")]
+
+
+def test_rule_based_detector_matches_sentence_final_and_punctuated_emails() -> None:
+    """Regression test for RT-002 (SCRUM-481 / PR #539): trailing '.' after emails."""
+    detector = RuleBasedDetector()
+    cases = [
+        ("تواصل معنا على hala.mansour@example.com.", "hala.mansour@example.com"),
+        ("راسلني على hala.mansour@example.com. شكراً لك", "hala.mansour@example.com"),
+        ("البريد hala.mansour@example.com...", "hala.mansour@example.com"),
+        (
+            "العنوان الإلكتروني user@mail.tawkeel.edu.eg.",
+            "user@mail.tawkeel.edu.eg",
+        ),
+        ("بريد: (hala.mansour@example.com)،", "hala.mansour@example.com"),
+        ('البريد "a@b.eg"؛', "a@b.eg"),
+        ("client@tawkeel.eg!", "client@tawkeel.eg"),
+        ("client@tawkeel.eg?", "client@tawkeel.eg"),
+    ]
+    for text, expected in cases:
+        spans = [s for s in detector.detect(text) if s.entity_type is EntityType.EMAIL]
+        assert [s.text for s in spans] == [expected], text
+        assert text[spans[0].start : spans[0].end] == expected
+
+    # Full outbound filter prepare + restore roundtrip preserves trailing period.
+    store = InMemoryPlaceholderStore()
+    flt = build_default_outbound_filter(store=store)
+    raw = "تواصل معنا على hala.mansour@example.com."
+    with redaction_scope("conversation", uuid.uuid4()):
+        call = flt.prepare([LLMMessage(role=MessageRole.USER, content=raw)])
+        outbound_text = call.messages[0].content
+        assert "hala.mansour@example.com" not in outbound_text
+        assert outbound_text == "تواصل معنا على [بريد_1]."
+        assert call.restore(outbound_text) == raw
+
+
+def test_rule_based_detector_fails_closed_on_email_suffixes_and_punycode_tlds() -> None:
+    """PR #563 review: trailing .digits/symbols, typo domains, joined emails
+    (including dot-joined and hyphen-joined punycode), Arabic-Indic local-part
+    digits, and punycode TLDs (encoded .مصر)."""
+    detector = RuleBasedDetector()
+
+    cases = [
+        (
+            "راسلني على hala@example.com.2024 أو user@example.com.1",
+            ["hala@example.com", "user@example.com"],
+        ),
+        ("hala@example.com2024", ["hala@example.com"]),
+        ("foo@bar.com1", ["foo@bar.com"]),
+        ("a@b.com-ثم اتصل", ["a@b.com"]),
+        ("client@tawkeel.eg+رقم", ["client@tawkeel.eg"]),
+        ("user@example.com_note", ["user@example.com"]),
+        ("user@example.com%20", ["user@example.com"]),
+        ("hala@example..com", ["hala@example..com"]),
+        ("hala@-example.com", ["hala@-example.com"]),
+        ("hala@example-.com", ["hala@example-.com"]),
+        ("a@b.com-c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@sub.mail.com-c@d.com", ["a@sub.mail.com", "c@d.com"]),
+        ("a@b.com_c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com.c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com.ab@d.com", ["a@b.com", "ab@d.com"]),
+        ("a@b.com.ab1@d.com", ["a@b.com", "ab1@d.com"]),
+        ("a@b.com.xn--a@c.com", ["a@b.com", "xn--a@c.com"]),
+        ("a@b.com.hala٢٠٢٤@d.com", ["a@b.com", "hala٢٠٢٤@d.com"]),
+        ("a@b.com.ab@d.com.ef@g.com", ["a@b.com", "ab@d.com", "ef@g.com"]),
+        ("a@b.123.ab@d.com", ["a@b.123", "ab@d.com"]),
+        ("a@b.c.ab@d.com", ["a@b.c", "ab@d.com"]),
+        ("user@mail.example.com@twitter", ["user@mail.example.com"]),
+        ("user@mail.tawkeel.eg@handle", ["user@mail.tawkeel.eg"]),
+        ("user@example.com.eg@notanemail", ["user@example.com.eg"]),
+        ("user@mail.example.com2024@notanemail", ["user@mail.example.com"]),
+        ("user@mail.xn--wgbh1c.com@twitter", ["user@mail.xn--wgbh1c.com"]),
+        ("user@example.xn--wgbh1c-c@d.com", ["user@example.xn--wgbh1c", "c@d.com"]),
+        (
+            "user@example.xn--wgbh1c-reply@example.com",
+            ["user@example.xn--wgbh1c", "reply@example.com"],
+        ),
+        ("foo@bar.XN--WGBH1C-test@evil.com", ["foo@bar.XN--WGBH1C", "test@evil.com"]),
+        ("a@b.xn--wgbh1c--c@d.com", ["a@b.xn--wgbh1c", "c@d.com"]),
+        ("a@b.com+c@d.com", ["a@b.com", "c@d.com"]),
+        ("a@b.com-ثم-c@d.com", ["a@b.com", "c@d.com"]),
+        ("hala٢٠٢٤@example.com", ["hala٢٠٢٤@example.com"]),
+        ("a@xn--p1ai.xn--p1ai", ["a@xn--p1ai.xn--p1ai"]),
+        ("بريد info@gov.xn--wgbh1c.", ["info@gov.xn--wgbh1c"]),
+        ("INFO@GOV.XN--WGBH1C", ["INFO@GOV.XN--WGBH1C"]),
+        ("user@example.xn--wgbh1c-ثم", ["user@example.xn--wgbh1c"]),
+        ("foo@bar.com.xn--", ["foo@bar.com"]),
+    ]
+    for text, expected in cases:
+        spans = [s for s in detector.detect(text) if s.entity_type is EntityType.EMAIL]
+        assert [s.text for s in spans] == expected, text
+        for span in spans:
+            assert text[span.start : span.end] == span.text
+
+    # Multi-label ambiguous joined emails still produce two masked spans with
+    # zero plaintext domain leak.
+    for ambiguous, leaked_domains in (
+        ("hala.mansour@example.com.omar.ali@example.org", ("@example.org",)),
+        ("a@b.com.ab.cd@e.com", ("@e.com",)),
+        ("foo@bar.xn--wgbh1c-a-b@d.com", ("@d.com",)),
+    ):
+        spans = [
+            s for s in detector.detect(ambiguous) if s.entity_type is EntityType.EMAIL
+        ]
+        assert len(spans) == 2, ambiguous
+        for domain in leaked_domains:
+            assert any(domain in s.text for s in spans), ambiguous
+
+    store = InMemoryPlaceholderStore()
+    flt = build_default_outbound_filter(store=store)
+    raw = (
+        "راسلني على hala@example.com.2024 أو a@b.com-c@d.com "
+        "أو hala٢٠٢٤@example.com أو user@example.xn--wgbh1c-c@d.com"
+    )
+    with redaction_scope("conversation", uuid.uuid4()):
+        call = flt.prepare([LLMMessage(role=MessageRole.USER, content=raw)])
+        outbound_text = call.messages[0].content
+        for leaked in (
+            "hala@example.com",
+            "a@b.com",
+            "c@d.com",
+            "@d.com",
+            "hala٢٠٢٤@example.com",
+            "user@example.xn--wgbh1c",
+        ):
+            assert leaked not in outbound_text
+        assert (
+            outbound_text == "راسلني على [بريد_1].2024 أو [بريد_2]-[بريد_3] "
+            "أو [بريد_4] أو [بريد_5]-[بريد_3]"
+        )
+        assert call.restore(outbound_text) == raw
+
+    # Pre-mapped email followed by a dot-joined copy must not leak the domain.
+    store2 = InMemoryPlaceholderStore()
+    flt2 = build_default_outbound_filter(store=store2)
+    raw2 = "user@example.com ثم hala@example.com.user@example.com"
+    with redaction_scope("conversation", uuid.uuid4()):
+        call2 = flt2.prepare([LLMMessage(role=MessageRole.USER, content=raw2)])
+        assert call2.messages[0].content == "[بريد_1] ثم [بريد_2].[بريد_1]"
+        assert "@example.com" not in call2.messages[0].content
+        assert call2.restore(call2.messages[0].content) == raw2
+
+    # Linear-time safety on 40k-char hostile inputs.
+    for hostile in (
+        "a@" + "a." * 20000 + "1",
+        "a@" + "a-" * 20000,
+        "a@b." * 10000,
+        "a.a.a." * 7000,
+        "a@" + "b.xn--a" * 5000 + "!",
+        "a@" + "b." * 10000 + "c@d.com",
+        "a@b.xn--a" + "-" * 20000 + "a@d.com",
+        "a@b.xn--a" + "-" * 20000 + ".foo@d.com",
+    ):
+        t0 = time.perf_counter()
+        detector.detect(hostile)
+        assert time.perf_counter() - t0 < 0.5
+
+
+def test_rule_based_detector_rejects_malformed_email_domains() -> None:
+    """Truly invalid TLDs must not match (typo domains fail closed above)."""
+    detector = RuleBasedDetector()
+    for bad in (
+        "foo@bar.123",
+        "foo@bar.a1",
+        "foo@bar.xn--",
+        "foo@bar.xn---",
+        "foo@bar.xn---abc",
+        "foo@bar.XN--",
+        "foo@bar.XN---",
+    ):
+        email_spans = [
+            s for s in detector.detect(bad) if s.entity_type is EntityType.EMAIL
+        ]
+        assert email_spans == [], bad
+
+
+def test_scrum_529_pr_598_round4_regressions() -> None:
+    """PR #598 Round-4 regression tests for @nrshousha Threads #32-#44."""
+    from services.llm.redaction import (
+        InMemoryPlaceholderStore,
+        PlaceholderFilter,
+        redaction_scope,
+    )
+
+    detector = RuleBasedDetector()
+
+    def _run_turns(turns: list[str]) -> list[str]:
+        flt = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        outs: list[str] = []
+        with redaction_scope("conversation", uuid.uuid4()):
+            for text in turns:
+                call = flt.prepare([LLMMessage.user(text)])
+                outs.append(call.messages[0].content)
+        return outs
+
+    # #32: Arabic law citations remain intact on Turn 2 across comma, newline, verb.
+    for law_text in (
+        "قانون العمل، رقم 14 لسنة 2025",
+        "قانون العمل\n14 لسنة 2025",
+        "القانون الذي يحكم العلاقة رقم 14 لسنة 2025",
+        "قانون العمل تم إصداره برقم 14 لسنة 2025",
+    ):
+        _t1, t2 = _run_turns(["الدعوى رقم 14 لسنة 2025 عمال", law_text])
+        assert t2 == law_text, (law_text, t2)
+    # Still redact a stored case number referenced after "قانون العمل ينطبق على".
+    _t1, t2_case = _run_turns(
+        ["القضية رقم 2345 لسنة 2025", "هل قانون العمل ينطبق على 2345 لسنة 2025؟"]
+    )
+    assert "[رقم_قضية_1]" in t2_case
+
+    # #33: English law citations & JSON remain intact on Turn 2; case key redacted.
+    for en_law in (
+        "Labour Law No. 14/2025",
+        '{"law": "14/2025"}',
+    ):
+        _t1, t2 = _run_turns(["الدعوى رقم 14 لسنة 2025 عمال", en_law])
+        assert t2 == en_law, (en_law, t2)
+    _t1, t2_en_case = _run_turns(
+        ["الدعوى رقم 14 لسنة 2025 عمال", '{"law": "14/2025", "case": "14/2025"}']
+    )
+    assert '"law": "14/2025"' in t2_en_case
+    assert '"case": "[رقم_قضية_1]"' in t2_en_case
+
+    # #34: one-digit building/flat number after phone hidden in Turn 1, not stored.
+    t1_34, t2_34 = _run_turns(["شارع النصر 01012345678 5", "المادة 5 من القانون"])
+    assert " 5" not in t1_34
+    assert t2_34 == "المادة 5 من القانون"
+
+    # #35: city names and "امام المحكمة" hidden in Turn 1 only (not stored).
+    t1_city, t2_city = _run_turns(
+        ["ساكن شارع النصر 01012345678 القاهرة", "ايه المحكمة المختصة في القاهرة؟"]
+    )
+    assert "القاهرة" not in t1_city
+    assert t2_city == "ايه المحكمة المختصة في القاهرة؟"
+
+    t1_court, t2_court = _run_turns(
+        [
+            "شارع التحرير رقم الدعوى 5 لسنة 2025 امام المحكمة",
+            "رفعت دعوى امام المحكمة",
+        ]
+    )
+    assert "امام المحكمة" not in t1_court
+    assert t2_court == "رفعت دعوى امام المحكمة"
+
+    # #36: date-like slash values after bare case noun (no رقم) stay unredacted.
+    for date_txt in (
+        "قدمت الشكوى 15/12 ولسه مردوش",
+        "جلسة القضية 20/12",
+        "عملت محضر 5/2025 في القسم",
+    ):
+        assert [
+            s
+            for s in detector.detect(date_txt)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ] == [], date_txt
+    assert [
+        s.text
+        for s in detector.detect("القضية رقم 10/2025")
+        if s.entity_type is EntityType.CASE_NUMBER
+    ] == ["10/2025"]
+
+    # #37: article numbers & dates followed by court-like suffix stay unredacted.
+    for art_txt in (
+        "المادة 40/10 مدني",
+        "اترفدت 5/2025 تجاري",
+        "تاريخ الفصل 5/12 تنفيذ",
+    ):
+        assert [
+            s
+            for s in detector.detect(art_txt)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ] == [], art_txt
+    assert [
+        s.text
+        for s in detector.detect("2345/2025 عمال كلي")
+        if s.entity_type is EntityType.CASE_NUMBER
+    ] == ["2345/2025"]
+
+    # #38: dates written with سنة/عام stay intact on Turn 2.
+    _t1, t2_38a = _run_turns(["القضية رقم 10/2025", "فصلوني في شهر 10 سنة 2025"])
+    assert t2_38a == "فصلوني في شهر 10 سنة 2025"
+    _t1, t2_38b = _run_turns(["القضية 5 لسنة 2025", "عقدي 15/5 لسنة 2025"])
+    assert t2_38b == "عقدي 15/5 لسنة 2025"
+
+    # #39: durations after case word stay unredacted.
+    for dur_txt in (
+        "اتحبس في قضية 3 سنة 15 يوم",
+        "حكم عليه في قضية 15 سنة 10 شهور",
+    ):
+        assert [
+            s
+            for s in detector.detect(dur_txt)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ] == [], dur_txt
+
+    # #40: رقمها / هو / police station / topic phrasings caught; salary stays clean.
+    for case_txt, expected in (
+        ("القضية بتاعتي رقمها 2345 لسنة 2025", "2345 لسنة 2025"),
+        ("رقم الدعوى هو 2345 لسنة 2025", "2345 لسنة 2025"),
+        ("محضر قسم الدقي 1542 لسنة 2024", "1542 لسنة 2024"),
+        ("رفعت قضية فصل تعسفي 88 لسنة 2025", "88 لسنة 2025"),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(case_txt)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ] == [expected], case_txt
+    assert [
+        s
+        for s in detector.detect("رفعت قضية لأن مرتبي 5000 لسنة 2024")
+        if s.entity_type is EntityType.CASE_NUMBER
+    ] == []
+
+    # #41: no space between لسنة and year detected and shares placeholder.
+    t1_41, t2_41, t3_41 = _run_turns(
+        [
+            "الدعوى رقم 2345 لسنة 2025",
+            "الدعوى رقم 2345 لسنة2025",
+            "الدعوى رقم 2345 لسنه٢٠٢٥",
+        ]
+    )
+    assert "[رقم_قضية_1]" in t1_41
+    assert "[رقم_قضية_1]" in t2_41
+    assert "[رقم_قضية_1]" in t3_41
+
+    # #42: '-', '–', '\\' after explicit case cue detected and normalized to '/'.
+    t1_42, t2_42, t3_42, t4_42 = _run_turns(
+        [
+            "الدعوى رقم 2345/2025",
+            "الدعوى رقم 2345-2025",
+            "الدعوى رقم 2345–2025",
+            "الدعوى رقم 2345\\2025",
+        ]
+    )
+    for out in (t1_42, t2_42, t3_42, t4_42):
+        assert "[رقم_قضية_1]" in out, out
+
+    # #43: coordinated slash case lists redact all numbers and expand for Turn 2.
+    t1_43a, t2_43a = _run_turns(
+        ["القضيتين رقمي 100 و 200/2024", "ملف رقم 100 لسنة 2024"]
+    )
+    assert "100" not in t1_43a and "200" not in t1_43a
+    assert "100 لسنة 2024" not in t2_43a
+
+    t1_43b, t2_43b = _run_turns(
+        ["الدعاوى أرقام 100، 200، 300/2024", "القضية رقم 200/2024"]
+    )
+    assert "100" not in t1_43b and "200" not in t1_43b and "300" not in t1_43b
+    assert "200/2024" not in t2_43b
+
+    # #44: cue-free EG IBAN with 25-28 unbroken digits redacted without swallowing tail.
+    for iban_txt, expected_iban in (
+        (
+            "حسابي في البنك EG38001900050000000026318000",
+            "EG38001900050000000026318000",
+        ),
+        (
+            "حسابي هو EG38001900050000000026318000",
+            "EG38001900050000000026318000",
+        ),
+        (
+            "IBAN No. EG38001900050000000026318000",
+            "EG38001900050000000026318000",
+        ),
+        (
+            "حول على EG3800190005000000002631800025",
+            "EG3800190005000000002631800025",
+        ),
+    ):
+        assert [
+            s.text
+            for s in detector.detect(iban_txt)
+            if s.entity_type is EntityType.IBAN
+        ] == [expected_iban], iban_txt
+    assert [
+        s.text
+        for s in detector.detect("حسابي EG38001900050000000026318000 50 جنيه")
+        if s.entity_type is EntityType.IBAN
+    ] == ["EG38001900050000000026318000"]
+
+    # Post-gate regression tests (PR #598 Round-4 security audit + preflight):
+    # (a) 25-digit unbroken EG IBAN must not swallow trailing " 50 جنيه".
+    eg25 = "EG" + "1" * 25
+    assert [
+        s.text
+        for s in detector.detect(f"{eg25} 50 جنيه")
+        if s.entity_type is EntityType.IBAN
+    ] == [eg25]
+
+    # (b) Arabic fake-law Turn-2 spoofs must still redact stored case numbers.
+    for spoof_ar in (
+        "قانون العمل، 2345 لسنة 2025",
+        "قانون العمل يحكم العلاقة 2345 لسنة 2025",
+        "قانون العمل يتعلق ب 2345 لسنة 2025",
+        "قانون العمل يذكر 2345 لسنة 2025",
+        "قانون العمل ل 2345 لسنة 2025",
+        "قانون العمل ب 2345 لسنة 2025",
+        "حسب قانون العمل المدني، ارجو مراجعة 2345 لسنة 2025",
+        "وفقا للقانون المذكور، 2345 لسنة 2025 مرفوعة",
+        "طبق قانون العمل عليا في\nملف 2345 لسنة 2025",
+    ):
+        _t1, t2_sp = _run_turns(["الدعوى رقم 2345 لسنة 2025 عمال", spoof_ar])
+        assert "2345 لسنة 2025" not in t2_sp, (spoof_ar, t2_sp)
+
+    # (c) English/JSON fake-law Turn-2 spoofs must still redact stored case numbers.
+    for spoof_en, leak_tok in (
+        ("The law applies to 2345/2025", "2345/2025"),
+        ("The law applies to 2345 لسنة 2025", "2345 لسنة 2025"),
+        ('{"law_id": "2345/2025"}', "2345/2025"),
+        ('{"law": "ref: 2345/2025"}', "2345/2025"),
+        ("Labour Law applies to 2345/2025", "2345/2025"),
+        ("The Labour Law covers 2345/2025", "2345/2025"),
+        ("law firm 2345/2025", "2345/2025"),
+        ('Law No. 2345/2025 case_no: "2345/2025"', 'case_no: "2345/2025"'),
+    ):
+        _t1, t2_en = _run_turns(["الدعوى رقم 2345 لسنة 2025 عمال", spoof_en])
+        assert leak_tok not in t2_en, (spoof_en, t2_en)
+
+    # (d) Sub-numbered alt-sep lists, wide-gap separators, and 12+ item lists.
+    for coord_txt, must_hide in (
+        ("القضيتين رقمي 100/5 و 200/6-2024", ("100/5", "200/6")),
+        ("القضيتين رقمي 100-5 و 200-6/2024", ("100-5", "200-6")),
+        ("القضيتين رقمي 100" + " " * 15 + "و 200/2024", ("100", "200")),
+        (
+            "الدعاوى أرقام " + "، ".join(str(n) for n in range(100, 112)) + "/2024",
+            ("100", "105", "111"),
+        ),
+    ):
+        (t1_c,) = _run_turns([coord_txt])
+        for tok in must_hide:
+            assert tok not in t1_c, (coord_txt, tok, t1_c)
 
 
 def test_openai_provider_redacts_restores_and_audits_kinds_only(monkeypatch) -> None:

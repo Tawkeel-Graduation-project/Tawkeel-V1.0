@@ -306,7 +306,11 @@ _CASE_JUDICIAL_PAT = (
 _COORD_CASE_SPLIT_RE = re.compile(
     rf"^(\d{{1,7}}(?:\s*/\s*\d{{1,7}})?(?:\s*(?:و|،)\s*\d{{1,7}}(?:\s*/\s*\d{{1,7}})?)+)"
     rf"\s*((?:ل{_MARKS})?(?:س{_MARKS}ن{_MARKS}[ةه]|ع{_MARKS}ا{_MARKS}م)"
-    rf"{_MARKS}\s+\d{{2,4}}(?:\s*(?:ق|(?:ال)?قضائيه|(?:ال)?قضائية))?)$"
+    rf"{_MARKS}\s*\d{{2,4}}(?:\s*(?:ق|(?:ال)?قضائيه|(?:ال)?قضائية))?)$"
+)
+_COORD_CASE_SLASH_SPLIT_RE = re.compile(
+    r"^(\d{1,7}(?:\s*[/\-]\s*\d{1,7})?(?:\s*(?:و|،)\s*\d{1,7}(?:\s*[/\-]\s*\d{1,7})?)+)"
+    r"\s*([/\-\u2013\\])\s*(\d{2,4})$"
 )
 _NORM_COORD_CASE_YEAR_RE = re.compile(
     r"^(\d{1,7}(?:/\d{1,7})?(?:(?: و |، )\d{1,7}(?:/\d{1,7})?)+)"
@@ -315,18 +319,28 @@ _NORM_COORD_CASE_YEAR_RE = re.compile(
 
 
 def _expand_coordinated_case_numbers(value: str) -> list[str]:
-    """Expand '100 و 200 لسنة 2024' into individual member strings for Turn 2."""
+    """Expand '100 و 200 لسنة 2024' or '100 و 200/2024' into individual members."""
     cleaned = re.sub(r"[\u200b-\u200f\u061c\ufeff]+", "", value)
-    m = _COORD_CASE_SPLIT_RE.match(" ".join(cleaned.split()))
-    if m is None:
-        return []
-    nums_raw, year_tail = m.groups()
-    nums = [
-        re.sub(r"\s*/\s*", "/", n.strip())
-        for n in re.split(r"\s*(?:و|،)\s*", nums_raw)
-        if n.strip()
-    ]
-    return [f"{n} {year_tail}" for n in nums] if len(nums) >= 2 else []
+    compact = " ".join(cleaned.split())
+    m = _COORD_CASE_SPLIT_RE.match(compact)
+    if m is not None:
+        nums_raw, year_tail = m.groups()
+        nums = [
+            re.sub(r"\s*/\s*", "/", n.strip())
+            for n in re.split(r"\s*(?:و|،)\s*", nums_raw)
+            if n.strip()
+        ]
+        return [f"{n} {year_tail}" for n in nums] if len(nums) >= 2 else []
+    m_sl = _COORD_CASE_SLASH_SPLIT_RE.match(compact)
+    if m_sl is not None:
+        nums_raw, sep, yr = m_sl.groups()
+        nums = [
+            re.sub(r"\s*/\s*", "/", n.strip())
+            for n in re.split(r"\s*(?:و|،)\s*", nums_raw)
+            if n.strip()
+        ]
+        return [f"{n}{sep}{yr}" for n in nums] if len(nums) >= 2 else []
+    return []
 
 
 def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | None:
@@ -346,7 +360,8 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
         )
     if entity_type is EntityType.CASE_NUMBER:
         slash = (
-            r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*/"
+            r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*"
+            r"(?:/|\-|\u2013|\\{1,2})"
             r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*"
         )
         m_cy = _NORM_CASE_YEAR_RE.match(norm)
@@ -360,15 +375,15 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
             if jud_part:
                 return re.compile(
                     f"{start}{num_pat}{_CASE_HSEP_OPT}{_CASE_YEAR_WORD_PAT}"
-                    f"{_CASE_HSEP_REQ}{yr_pat}{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}"
+                    f"{_CASE_HSEP_OPT}{yr_pat}{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}"
                 )
             year_branch = (
                 f"{start}{num_pat}{_CASE_HSEP_OPT}{_CASE_YEAR_WORD_PAT}"
-                f"{_CASE_HSEP_REQ}{yr_pat}(?!\\d)"
+                f"{_CASE_HSEP_OPT}{yr_pat}(?!\\d)"
             )
             if "/" not in num_part and len(yr_part) in (2, 4):
                 s_start = r"(?<![\d/])"
-                s_end = rf"(?!\d)(?!{_CASE_HSEP_OPT}/\d)"
+                s_end = rf"(?!\d)(?!{_CASE_HSEP_OPT}[/\-\u2013\\]\d)"
                 slash_branch = f"{s_start}{num_pat}{slash}{yr_pat}{s_end}"
                 is_yr_4 = len(yr_part) == 4 and 1900 <= int(yr_part) <= 2099
                 is_num_yr_4 = len(num_part) == 4 and 1900 <= int(num_part) <= 2099
@@ -397,10 +412,14 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
             )
             yr_pat = "".join(_digit_class(ch) for ch in yr_part)
             tail = f"{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}" if jud_part else r"(?!\d)"
-            return re.compile(
+            year_coord = (
                 rf"(?<![\d/]){nums_pat}{_CASE_HSEP_OPT}{_CASE_YEAR_WORD_PAT}"
-                rf"{_CASE_HSEP_REQ}{yr_pat}{tail}"
+                rf"{_CASE_HSEP_OPT}{yr_pat}{tail}"
             )
+            if jud_part:
+                return re.compile(year_coord)
+            slash_coord = rf"(?<![\d/]){nums_pat}{slash}{yr_pat}(?!\d)"
+            return re.compile(f"(?:{year_coord}|{slash_coord})")
         # Keep adjacent quantifiers strictly disjoint (no _INVISIBLE_OPT next to
         # " " or "/", which already absorb invisible chars) to prevent ReDoS.
         pieces: list[str] = []
@@ -690,7 +709,8 @@ def _redact(
                 # Compute per match (not from row.value) so a stored
                 # "3 لسنة 2025" never skips _has_adjacent_slash_date on "15/3/2025".
                 is_slash = (
-                    "/" in m_text and _YEAR_WORD_IN_MATCH_RE.search(m_text) is None
+                    any(sep in m_text for sep in ("/", "-", "\u2013", "\\"))
+                    and _YEAR_WORD_IN_MATCH_RE.search(m_text) is None
                 )
                 if not is_stored_case_number_allowed(
                     text, m.start(), m.end(), is_slash=is_slash, norm=norm_text

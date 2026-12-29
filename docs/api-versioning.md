@@ -15,7 +15,7 @@ Both paths share the handlers, authentication, consent checks, rate limits, audi
 
 ## Not under `/v1`
 
-- `/health`: called by the Docker health check, not by API clients.
+- `/health` and `/health/ready`: called by the host and by monitoring, not by API clients. The admin details are an API route: `/v1/admin/health/ready`.
 - `/docs`, `/redoc`, `/openapi.json`: they describe the API.
 
 `/llm/health` is an admin API route, so it is at `/v1/llm/health`.
@@ -34,7 +34,7 @@ Link: </v1/auth/login>; rel="successor-version"
 - `Sunset` ([RFC 8594](https://www.rfc-editor.org/rfc/rfc8594)): the planned removal date, from `API_UNVERSIONED_SUNSET` (default `2027-02-15`).
 - `Link`: the same path under `/v1`, percent-encoded, without the query string. If the app is served under a prefix (ASGI `root_path`), the prefix is included: `</api/v1/auth/login>`.
 
-Unknown URLs, CORS preflight responses, `/health` and the API docs don't carry them, nor does an unhandled `500`.
+Unknown URLs, CORS preflight responses, `/health`, `/health/ready` and the API docs don't carry them, nor does an unhandled `500`.
 
 **Nothing switches off by itself on the sunset date.** Removing the old paths is a code change: delete the second `app.include_router(api, include_in_schema=False)` in `backend/app/main.py`, the middleware and its setting. Do it after the demo, once the frontend has switched. If the plan moves, change `API_UNVERSIONED_SUNSET`.
 

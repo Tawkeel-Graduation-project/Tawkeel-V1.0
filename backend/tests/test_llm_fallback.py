@@ -827,12 +827,14 @@ async def test_a_cancelled_probe_lets_the_next_call_probe(meter, breaker, clock,
 
 @pytest.fixture
 def admin_llm():
-    from app.llm.router import get_provider
+    from app.llm.router import get_health_provider, get_provider
+
+    def use(provider):
+        app.dependency_overrides[get_provider] = lambda: provider
+        app.dependency_overrides[get_health_provider] = lambda: provider
 
     app.dependency_overrides[get_current_user] = lambda: _user("admin")
-    yield lambda provider: app.dependency_overrides.__setitem__(
-        get_provider, lambda: provider
-    )
+    yield use
     app.dependency_overrides.clear()
 
 

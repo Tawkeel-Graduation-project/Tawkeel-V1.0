@@ -22,6 +22,7 @@ from scripts.eval_followup import (
     law_articles,
     law_search,
     load_cases,
+    missing_gold,
     model_errors,
     provider_key,
     rank_of_gold,
@@ -335,3 +336,18 @@ def test_law_14_is_filtered_in_sql_and_searched_exactly() -> None:
     sql = str(query.compile(dialect=postgresql.dialect()))
     assert "legal_chunks.source_name IN" in sql
     assert "LIMIT" in sql
+
+
+def test_a_partly_loaded_law_is_caught_before_scoring() -> None:
+    cases = [
+        {"gold": [{"part": "code", "article": 88}]},
+        {
+            "gold": [
+                {"part": "promulgation", "article": 2},
+                {"part": "code", "article": 5},
+            ]
+        },
+    ]
+    loaded = [(LAW, "88"), (LAW, "5")]
+    assert missing_gold(cases, loaded) == [(LAW + ISSUING_SUFFIX, "2")]
+    assert missing_gold(cases, [*loaded, (LAW + ISSUING_SUFFIX, 2)]) == []

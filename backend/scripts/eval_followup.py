@@ -75,6 +75,19 @@ def gold_keys(case: dict[str, Any]) -> set[tuple[str, str]]:
     return keys
 
 
+def missing_gold(
+    cases: Iterable[dict[str, Any]], loaded: Iterable[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """Gold (source_name, article) pairs with no embedded chunk, sorted.
+
+    A partly loaded law would turn missing gold articles into retrieval
+    misses, so the run stops before scoring if any are missing.
+    """
+    have = {(source, str(article)) for source, article in loaded}
+    wanted = set().union(*(gold_keys(case) for case in cases))
+    return sorted(wanted - have)
+
+
 def law_search(session: Any, vector: Sequence[float], *, limit: int = TOP_K) -> list:
     """The nearest Law 14/2025 chunks, as ``(chunk, cosine_distance)``.
 
@@ -359,11 +372,26 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             )
             if not body:
                 raise RuntimeError(f"No embedded chunks for {LAW}: load it first.")
+            cases = load_cases(args.set)
+            loaded = session.execute(
+                select(LegalChunk.source_name, LegalChunk.article_number)
+                .where(
+                    LegalChunk.source_name.in_([LAW, LAW + ISSUING_SUFFIX]),
+                    LegalChunk.embedding.is_not(None),
+                )
+                .distinct()
+            ).all()
+            missing = missing_gold(cases, loaded)
+            if missing:
+                raise RuntimeError(
+                    "Gold articles with no embedded chunk (finish the load first): "
+                    f"{missing}"
+                )
             laws_loaded = sorted(
                 session.scalars(select(LegalChunk.source_name).distinct())
             )
             retriever = PgVectorRetriever(session)
-            for case in load_cases(args.set):
+            for case in cases:
                 # One failing case (embedder or database timeout) is recorded
                 # and the run goes on, so the cases already scored are kept.
                 try:

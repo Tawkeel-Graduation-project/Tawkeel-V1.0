@@ -1178,7 +1178,9 @@ class TestAnswerCachePiiProtection:
 
         intro = "أنا سارة منصور، ليا كام يوم إجازة؟"
         assert contains_personal_data(intro)
-        assert not contains_personal_data(intro, include_ana_intro=False)
+        # SCRUM-481: RuleBasedDetector now detects "أنا سارة منصور" natively
+        # even when include_ana_intro=False (closing the PR #597 blind spot).
+        assert contains_personal_data(intro, include_ana_intro=False)
         # Even if returned a generic starter answer on lookup, nothing is saved.
         cache.lookup(intro, VEC, ["a"], "qwen")
         raw_file = path.read_text(encoding="utf-8")

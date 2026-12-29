@@ -7,7 +7,8 @@
 # If a migration fails the app does not start. A host that waits for the new
 # container to be healthy keeps the old one until then; Compose has already
 # replaced it, so the app stays down until a migration succeeds.
-# A rollback to an older image needs ALLOW_UNKNOWN_DB_REVISION=true.
+# An older image on a newer database (a rollback, or after a failed deploy) needs
+# ALLOW_UNKNOWN_DB_REVISION=true (docs/setup.md).
 
 case "${MIGRATE_ON_START:-true}" in
 true | True | TRUE | 1 | yes | on) migrate=1 ;;

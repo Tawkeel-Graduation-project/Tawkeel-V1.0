@@ -259,13 +259,13 @@ def test_a_container_gives_up_after_the_lock_timeout(empty_database) -> None:
     assert code != 0 and "LockNotAvailable" in output
 
 
-def _quick_config(folder: Path) -> str:
+def _quick_config(folder: Path, table_lock_seconds: str = "0.2") -> str:
     """The same env.py with much shorter waits; returns the path of its ini."""
     shutil.copytree(BACKEND_DIR / "alembic", folder / "alembic")
     env_py = folder / "alembic" / "env.py"
     source = env_py.read_text(encoding="utf-8")
     for old, new in (
-        ("TABLE_LOCK_SECONDS = 5", "TABLE_LOCK_SECONDS = 0.2"),
+        ("TABLE_LOCK_SECONDS = 5", f"TABLE_LOCK_SECONDS = {table_lock_seconds}"),
         ("RETRY_WAIT_SECONDS = 3", "RETRY_WAIT_SECONDS = 0.3"),
     ):
         assert source.count(old) == 1
@@ -297,6 +297,57 @@ def test_a_busy_table_is_tried_again(empty_database, tmp_path) -> None:
     code, output = _finish(run)
     assert code == 0, seen + output
     engine.dispose()
+
+
+def test_a_deadlock_is_tried_again(empty_database, tmp_path) -> None:
+    """A real one: the migration has table a and wants b, another session has b and
+    wants a. PostgreSQL ends the migration, and the second attempt succeeds."""
+    ini = _quick_config(tmp_path, table_lock_seconds="30")  # not the lock_timeout
+    code, output = _finish(_start(empty_database, *CONTAINER_UPGRADE))
+    assert code == 0, output
+    engine = create_engine(empty_database)
+    with engine.begin() as connection:
+        head = connection.scalar(text("SELECT version_num FROM alembic_version"))
+        connection.execute(
+            text("CREATE TABLE deadlock_a (); CREATE TABLE deadlock_b ()")
+        )
+    (tmp_path / "alembic" / "versions" / "deadlock.py").write_text(
+        "from alembic import op\n"
+        'revision = "deadlock"\n'
+        f'down_revision = "{head}"\n'
+        "def upgrade():\n"
+        '    op.execute("LOCK TABLE deadlock_a")\n'
+        '    op.execute("LOCK TABLE deadlock_b")\n',
+        encoding="utf-8",
+    )
+    waiting = text(
+        "SELECT count(*) FROM pg_locks"
+        " WHERE relation = 'deadlock_b'::regclass AND NOT granted"
+    )
+    with engine.connect() as other, engine.connect() as watcher:
+        # The session that looks for a deadlock first is the one that ends: the
+        # migration after 3 seconds, long before the other one.
+        other.execute(text("SET LOCAL deadlock_timeout = '60s'"))
+        other.execute(text("LOCK TABLE deadlock_b"))
+        run = _start(
+            empty_database,
+            *("-c", ini, *CONTAINER_UPGRADE),
+            PGOPTIONS="-c deadlock_timeout=3s",
+        )
+        deadline = time.monotonic() + 60
+        while not watcher.scalar(waiting):
+            assert run.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        other.execute(text("LOCK TABLE deadlock_a"))  # until the migration ends
+        other.rollback()
+    code, output = _finish(run)
+    assert code == 0, output
+    assert "a deadlock with another session (attempt 1 of 5)" in output
+    assert output.count("Trying again") == 1
+    with engine.connect() as connection:
+        version = connection.scalar(text("SELECT version_num FROM alembic_version"))
+    engine.dispose()
+    assert version == "deadlock"
 
 
 def _read_until(run: subprocess.Popen, wanted: str) -> str:
@@ -417,14 +468,16 @@ def _copy(source: socket.socket, target: socket.socket) -> None:
 
 
 def _say(client: socket.socket, message: str) -> None:
-    """Answer like a PostgreSQL that is up but takes no connections (57P03)."""
+    """Answer like a PostgreSQL that is up but takes no connections: 57P03 while it
+    starts or stops, 53300 when every connection is in use."""
+    state = "57P03" if message.startswith("the database system is") else "53300"
     while True:
         size, code = struct.unpack("!II", client.recv(8, socket.MSG_WAITALL))
         client.recv(size - 8, socket.MSG_WAITALL) if size > 8 else None
         if code not in (80877103, 80877104):  # not a request for SSL or GSSAPI
             break
         client.sendall(b"N")
-    fields = f"SFATAL\0VFATAL\0C57P03\0M{message}\0\0".encode()
+    fields = f"SFATAL\0VFATAL\0C{state}\0M{message}\0\0".encode()
     client.sendall(b"E" + struct.pack("!I", len(fields) + 4) + fields)
 
 
@@ -476,6 +529,37 @@ def test_a_database_that_comes_up_later_is_waited_for(empty_database) -> None:
     assert code == 0, output
     assert "starting up" in output and "in recovery mode" in output
     assert "Running upgrade" in output
+
+
+def test_a_database_with_no_free_connection_is_waited_for(empty_database) -> None:
+    port = _free_port()
+    with _database_on(
+        port,
+        "sorry, too many clients already",
+        "remaining connection slots are reserved for roles with the SUPERUSER"
+        " attribute",
+        "remaining connection slots are reserved for non-replication superuser"
+        " connections",  # before PostgreSQL 16
+    ):
+        away = empty_database.set(host="127.0.0.1", port=port)
+        code, output = _finish(_start(away, *CONTAINER_UPGRADE))
+    assert code == 0, output
+    assert output.count("trying again") == 3
+    assert "too many clients" in output and "slots are reserved" in output
+    assert "Running upgrade" in output
+
+
+def test_a_database_that_stays_full_ends_at_the_deadline(empty_database) -> None:
+    port = _free_port()
+    with _database_on(port, *["sorry, too many clients already"] * 50):
+        away = empty_database.set(host="127.0.0.1", port=port)
+        started = time.monotonic()
+        code, output = _finish(
+            _start(away, *CONTAINER_UPGRADE, MIGRATION_DEADLINE_SECONDS="5")
+        )
+    assert code != 0 and "no time left" in output, output
+    assert "trying again" in output and "too many clients" in output
+    assert time.monotonic() - started < 25
 
 
 def test_an_unreachable_database_ends_at_the_deadline(empty_database) -> None:

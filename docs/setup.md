@@ -70,9 +70,9 @@ curl -f http://localhost:8000/health
 docker compose down
 ```
 
-The container checks the app's settings, then applies pending migrations, and then starts the app, on every host that runs the image. The checks (`python -m app.core.preflight`) are the ones the app itself makes when it starts, such as the encryption keys and the AI provider; a wrong setting stops the container before the database is changed. If a migration fails, the app does not start. A migration waits only 5 seconds for a busy table, because the app's own queries queue up behind it; it then undoes everything and tries the whole upgrade again after 3 seconds, 5 times in all, before it gives up.
+The container checks the app's settings, then applies pending migrations, and then starts the app, on every host that runs the image. The checks (`python -m app.core.preflight`) are the ones the app itself makes when it starts, such as the encryption keys and the AI provider; a wrong setting stops the container before the database is changed. If a migration fails, the app does not start. A migration waits only 5 seconds for a busy table, because the app's own queries queue up behind it. After that, or when PostgreSQL ends it to break a deadlock, it undoes everything and tries the whole upgrade again after 3 seconds, 5 times in all, before it gives up.
 
-If the database can't be reached, or says that it is starting up, shutting down or recovering, the container tries to connect again every 3 seconds until `MIGRATION_DEADLINE_SECONDS` (150 seconds) is over, so a short outage needs no action. One try to connect takes at most 10 seconds for each address of the host. Only connecting is tried again: a refused login, a missing database, a failed migration or a connection lost halfway stops the container at once.
+If the database can't be reached, says that it is starting up, shutting down or recovering, or has no free connection (`too many clients already`, `remaining connection slots are reserved`), the container tries to connect again every 3 seconds until `MIGRATION_DEADLINE_SECONDS` (150 seconds) is over, so a short outage needs no action. One try to connect takes at most 10 seconds for each address of the host. Only connecting is tried again: a refused login, a missing database, a failed migration or a connection lost halfway stops the container at once.
 
 With `restart: on-failure:5` in `docker-compose.yml`, Docker then starts the container again, at most five times, because a wrong setting or a broken migration never gets better by itself. Until a migration succeeds the app is down, because Compose has already replaced the old container. Together the six starts wait about 15 minutes for the database. **After an outage that lasts longer, start the app by hand** with `docker compose up -d app`; `docker compose ps -a` shows it as `Exited`, and `docker compose logs app` says why. Set `MIGRATE_ON_START=false` to skip the step; a value the image doesn't know stops the container. A host that overrides the image's start command must run `python -m app.core.preflight && alembic upgrade head` itself.
 
@@ -84,10 +84,15 @@ Compose stores PostgreSQL data in the named `postgres_data` volume. `docker comp
 
 ### Rolling back to an older image
 
-An older image doesn't know the newest migration, and by default it refuses to start: the same error would mean that it points at the wrong database. For a deliberate rollback:
+An older image doesn't know the newest migration, and by default it refuses to start: the same error would mean that it points at the wrong database. You need the steps below in two cases:
 
-1. Check that the old code works with the newer tables. If it doesn't, run `alembic downgrade` from the **new** image first; the steps below are then not needed.
-2. Set `ALLOW_UNKNOWN_DB_REVISION=true` and start the old image. It logs a warning and starts without migrating. With a separate `migrate` service ([below](#database-user-for-migrations)), that service is the one that needs the variable: without it `migrate` fails and the app never starts.
+- a planned rollback;
+- a failed deploy: the new container applied its migrations and then crashed, and the host kept the old one. The old container keeps running, but the next time it starts it finds the newer database and stops.
+
+In both cases:
+
+1. First check that the old code works with the newer tables; the variable only skips the error, it doesn't make them compatible. If it doesn't, run `alembic downgrade` from the **new** image first; the steps below are then not needed.
+2. Set `ALLOW_UNKNOWN_DB_REVISION=true` and start the old image, or, after a failed deploy, set it on the old version before it restarts. It logs a warning and starts without migrating. With a separate `migrate` service ([below](#database-user-for-migrations)), that service is the one that needs the variable: without it `migrate` fails and the app never starts.
 3. Remove the variable when you deploy a current image again.
 
 ## Database migrations and seed data
@@ -142,7 +147,7 @@ services:
         export DATABASE_URL
         exec alembic upgrade head
     environment:
-      ALLOW_UNKNOWN_DB_REVISION: ${ALLOW_UNKNOWN_DB_REVISION:-false} # rollback only
+      ALLOW_UNKNOWN_DB_REVISION: ${ALLOW_UNKNOWN_DB_REVISION:-false} # older image on a newer database only
     secrets: [migration_database_url]
     restart: "no"
   app:

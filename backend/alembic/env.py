@@ -49,7 +49,19 @@ MIGRATION_DEADLINE_SECONDS = float(os.environ.get("MIGRATION_DEADLINE_SECONDS") 
 TABLE_LOCK_SECONDS = 5
 UPGRADE_ATTEMPTS = 5
 RETRY_WAIT_SECONDS = 3
-LOCK_NOT_AVAILABLE = "55P03"  # PostgreSQL's SQLSTATE for a lock_timeout
+# PostgreSQL's SQLSTATEs for "someone else has the lock". After either one the whole
+# transaction is rolled back, so the upgrade can start again.
+LOCK_CONFLICTS = {
+    "55P03": f"a table stayed locked for {TABLE_LOCK_SECONDS} seconds",  # lock_timeout
+    "40P01": "a deadlock with another session",  # deadlock_detected
+}
+# Refused connections that end by themselves: the database is starting, stopping or
+# recovering, or every connection is in use.
+TEMPORARY_REFUSALS = (
+    "the database system is",
+    "sorry, too many clients already",
+    "remaining connection slots are reserved",
+)
 # One try to connect, for each address of the host: without it an unreachable host
 # could hang for minutes.
 CONNECT_TIMEOUT_SECONDS = 10
@@ -98,7 +110,8 @@ def database_is_newer() -> bool:
     if os.environ.get("ALLOW_UNKNOWN_DB_REVISION", "").strip().lower() != "true":
         logger.error(
             "The database is at revision %s, which this version does not know. "
-            "For a deliberate rollback set ALLOW_UNKNOWN_DB_REVISION=true.",
+            "To run this older version on it (a rollback, or after a failed deploy) "
+            "set ALLOW_UNKNOWN_DB_REVISION=true, see docs/setup.md.",
             revisions,
         )
         return False  # run_migrations raises
@@ -111,7 +124,8 @@ def database_is_newer() -> bool:
 
 
 class TableBusy(Exception):
-    """A migration could not lock a table in time; everything was rolled back."""
+    """A migration could not lock a table in time, or PostgreSQL ended it to break a
+    deadlock; everything was rolled back."""
 
 
 def limit_lock_wait(connection: Connection, wanted_ms: int, deadline: float) -> None:
@@ -125,13 +139,15 @@ def limit_lock_wait(connection: Connection, wanted_ms: int, deadline: float) -> 
 
 
 def database_is_away(exc: OperationalError) -> bool:
-    """The connection failed because the database can't be reached, or it answered
-    that it is starting, stopping or recovering. Any other answer ("FATAL: password
-    authentication failed") stays the same however long we wait.
+    """The connection failed because the database can't be reached, or it gave one of
+    the TEMPORARY_REFUSALS. Any other answer ("FATAL: password authentication
+    failed") stays the same however long we wait.
 
     By the message, because a failed connection has no SQLSTATE."""
     message = str(exc.orig)
-    return "FATAL" not in message or "the database system is" in message
+    return "FATAL" not in message or any(
+        refusal in message for refusal in TEMPORARY_REFUSALS
+    )
 
 
 def connect(deadline: float) -> Connection:
@@ -153,7 +169,9 @@ def connect(deadline: float) -> Connection:
             if not database_is_away(exc):
                 raise
             if time.monotonic() + RETRY_WAIT_SECONDS >= deadline:
-                logger.error("The database is still away and there is no time left.")
+                logger.error(
+                    "The database is still not available and there is no time left."
+                )
                 raise
             logger.warning(
                 "The database is not available yet, trying again in %s seconds: %s",
@@ -188,9 +206,10 @@ def migrate_once(deadline: float) -> None:
                 if not database_is_newer():  # read under the lock
                     context.run_migrations()
             except OperationalError as exc:
-                if getattr(exc.orig, "sqlstate", None) == LOCK_NOT_AVAILABLE:
-                    raise TableBusy("a table stayed locked") from exc
-                raise
+                conflict = LOCK_CONFLICTS.get(getattr(exc.orig, "sqlstate", None))
+                if conflict is None:
+                    raise
+                raise TableBusy(conflict) from exc
 
 
 @contextmanager
@@ -216,16 +235,16 @@ def run_migrations_online() -> None:
     for attempt in range(1, UPGRADE_ATTEMPTS + 1):
         try:
             return migrate_once(deadline)
-        except TableBusy:
+        except TableBusy as exc:
             if attempt == UPGRADE_ATTEMPTS:
                 raise
             if time.monotonic() + RETRY_WAIT_SECONDS >= deadline:
                 logger.error("No time left for another attempt.")
                 raise
             logger.warning(
-                "A table stayed locked for %s seconds (attempt %d of %d); nothing was "
-                "changed. Trying again in %s seconds.",
-                TABLE_LOCK_SECONDS,
+                "The migration was undone: %s (attempt %d of %d). "
+                "Trying again in %s seconds.",
+                exc,
                 attempt,
                 UPGRADE_ATTEMPTS,
                 RETRY_WAIT_SECONDS,

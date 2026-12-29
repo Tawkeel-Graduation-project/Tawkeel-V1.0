@@ -498,9 +498,16 @@ class MeteredProvider(BaseLLMProvider):
         messages: list[LLMMessage],
         exc: Exception,
     ) -> None:
-        # A timed-out or refused request may still have been processed (and billed).
-        usage = exc.usage if isinstance(exc, ProviderRefusalError) else None
-        bill_prompt = isinstance(exc, (ProviderTimeoutError, ProviderRefusalError))
+        # A timed-out or HTTP 200 refused request may still have been billed.
+        # HTTP 400 policy rejections (billable=False) are rejected before generation.
+        usage = (
+            exc.usage
+            if isinstance(exc, ProviderRefusalError) and exc.billable
+            else None
+        )
+        bill_prompt = isinstance(exc, ProviderTimeoutError) or (
+            isinstance(exc, ProviderRefusalError) and exc.billable
+        )
         meter.record(
             context,
             self.name,
@@ -555,6 +562,7 @@ class MeteredProvider(BaseLLMProvider):
         meter, context = self._start()
         chunks = self.inner.stream(messages, parameters)
         received, final, failed = 0, None, False
+        error_exc: Exception | None = None
         try:
             for chunk in chunks:
                 if chunk.is_complete:
@@ -562,21 +570,31 @@ class MeteredProvider(BaseLLMProvider):
                 elif chunk.delta:
                     received += 1
                 yield chunk
-        except Exception:
+        except Exception as exc:
             failed = True
+            error_exc = exc
             raise
         finally:
             close = getattr(chunks, "close", None)
             if close is not None:
                 close()
-            self._record(
-                meter,
-                context,
-                messages,
-                final.usage if final else None,
-                completion_estimate=received,  # ~ one token per streamed chunk
-                outcome="ok" if final else ("error" if failed else "cut"),
-            )
+            if (
+                failed
+                and final is None
+                and received == 0
+                and isinstance(error_exc, ProviderRefusalError)
+                and not error_exc.billable
+            ):
+                self._record_failure(meter, context, messages, error_exc)
+            else:
+                self._record(
+                    meter,
+                    context,
+                    messages,
+                    final.usage if final else None,
+                    completion_estimate=received,  # ~ one token per streamed chunk
+                    outcome="ok" if final else ("error" if failed else "cut"),
+                )
 
     async def astream(
         self, messages: list[LLMMessage], parameters: LLMParameters | None = None
@@ -584,6 +602,7 @@ class MeteredProvider(BaseLLMProvider):
         meter, context = self._start()
         chunks = self.inner.astream(messages, parameters)
         received, final, failed = 0, None, False
+        error_exc: Exception | None = None
         try:
             async for chunk in chunks:
                 if chunk.is_complete:
@@ -591,8 +610,9 @@ class MeteredProvider(BaseLLMProvider):
                 elif chunk.delta:
                     received += 1
                 yield chunk
-        except Exception:
+        except Exception as exc:
             failed = True
+            error_exc = exc
             raise
         finally:
             aclose = getattr(chunks, "aclose", None)
@@ -601,14 +621,23 @@ class MeteredProvider(BaseLLMProvider):
                     await aclose()
                 except Exception:
                     logger.debug("Closing the inner stream failed", exc_info=True)
-            self._record(
-                meter,
-                context,
-                messages,
-                final.usage if final else None,
-                completion_estimate=received,
-                outcome="ok" if final else ("error" if failed else "cut"),
-            )
+            if (
+                failed
+                and final is None
+                and received == 0
+                and isinstance(error_exc, ProviderRefusalError)
+                and not error_exc.billable
+            ):
+                self._record_failure(meter, context, messages, error_exc)
+            else:
+                self._record(
+                    meter,
+                    context,
+                    messages,
+                    final.usage if final else None,
+                    completion_estimate=received,
+                    outcome="ok" if final else ("error" if failed else "cut"),
+                )
 
     async def health_check(self) -> bool:
         return await self.inner.health_check()

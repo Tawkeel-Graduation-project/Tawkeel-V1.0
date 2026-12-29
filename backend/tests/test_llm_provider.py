@@ -586,6 +586,8 @@ def test_openai_http_400_policy_rejection_maps_to_refusal_without_echo(
         provider = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
         with pytest.raises(ProviderRefusalError) as exc_info:
             provider.generate([LLMMessage.user("hi")])
+        assert exc_info.value.billable is False
+        assert exc_info.value.usage is None
         assert error_code in str(exc_info.value)
         assert "CANARY_SECRET_PROMPT_ECHO" not in str(exc_info.value)
     finally:

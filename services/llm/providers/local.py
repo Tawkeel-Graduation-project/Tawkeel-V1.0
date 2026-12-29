@@ -181,7 +181,8 @@ class LocalLLMProvider(BaseLLMProvider):
                     refusal_code = _policy_refusal_code(raw_body)
                     if refusal_code is not None:
                         return ProviderRefusalError(
-                            f"{self._label} refused the prompt ({refusal_code})"
+                            f"{self._label} refused the prompt ({refusal_code})",
+                            billable=False,
                         )
                 detail = (
                     f" - {raw_body.decode('utf-8', errors='replace')}"

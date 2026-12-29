@@ -288,6 +288,101 @@ def test_timeout_records_the_prompt_estimate_and_other_errors_zero(meter) -> Non
     assert (other.total_tokens, other.estimated, other.outcome) == (0, False, "error")
 
 
+@pytest.mark.anyio
+async def test_policy_400_refusal_records_zero_and_http_200_refusal_bills(
+    meter,
+) -> None:
+    """PR #560 Thread #47: HTTP 400 policy refusal (billable=False) charges 0 tokens
+    across generate/agenerate/stream/astream; HTTP 200 refusals still bill."""
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.models import TokenUsage
+
+    # HTTP 400 policy refusal across sync/async generate and sync/async stream.
+    def _refuse_400() -> ProviderRefusalError:
+        return ProviderRefusalError("refused (invalid_prompt)", billable=False)
+
+    with pytest.raises(ProviderRefusalError):
+        _metered(Scripted(answers=[_refuse_400()])).generate(MSGS)
+    with pytest.raises(ProviderRefusalError):
+        await _metered(Scripted(answers=[_refuse_400()])).agenerate(MSGS)
+    with pytest.raises(ProviderRefusalError):
+        list(_metered(Scripted(chunks=[_refuse_400()])).stream(MSGS))
+    with pytest.raises(ProviderRefusalError):
+        async for _ in _metered(Scripted(chunks=[_refuse_400()])).astream(MSGS):
+            pass
+
+    for row in _rows(meter):
+        assert (
+            row.prompt_tokens,
+            row.completion_tokens,
+            row.total_tokens,
+            row.cost_usd_micros,
+            row.estimated,
+            row.outcome,
+        ) == (0, 0, 0, 0, False, "error")
+
+    # HTTP 200 message.refusal without usage -> prompt estimate billed.
+    with pytest.raises(ProviderRefusalError):
+        _metered(
+            Scripted(answers=[ProviderRefusalError("refused", usage=None)])
+        ).generate(MSGS)
+    est_row = _rows(meter)[-1]
+    assert est_row.prompt_tokens == sum(estimate_tokens(m.content) for m in MSGS)
+    assert est_row.completion_tokens == 0
+    assert est_row.estimated is True
+    assert est_row.outcome == "error"
+
+    # HTTP 200 message.refusal with reported usage -> reported tokens billed.
+    reported = TokenUsage(prompt_tokens=40, completion_tokens=5, total_tokens=45)
+    with pytest.raises(ProviderRefusalError):
+        _metered(
+            Scripted(answers=[ProviderRefusalError("refused", usage=reported)])
+        ).generate(MSGS)
+    rep_row = _rows(meter)[-1]
+    assert (rep_row.prompt_tokens, rep_row.completion_tokens, rep_row.total_tokens) == (
+        40,
+        5,
+        45,
+    )
+    assert rep_row.estimated is False
+
+    # Streaming >=1 chunk before billable=False refusal still bills prompt+completion.
+    with pytest.raises(ProviderRefusalError):
+        list(_metered(Scripted(chunks=[_chunks(1)[0], _refuse_400()])).stream(MSGS))
+    mid_row = _rows(meter)[-1]
+    assert mid_row.outcome == "error"
+    assert mid_row.prompt_tokens == sum(estimate_tokens(m.content) for m in MSGS)
+    assert mid_row.completion_tokens == 1
+    assert mid_row.estimated is True
+
+    # billable=False ignores attached usage consistently in generate() and stream().
+    with pytest.raises(ProviderRefusalError):
+        _metered(
+            Scripted(
+                answers=[
+                    ProviderRefusalError("refused", billable=False, usage=reported)
+                ]
+            )
+        ).generate(MSGS)
+    with pytest.raises(ProviderRefusalError):
+        list(
+            _metered(
+                Scripted(
+                    chunks=[
+                        ProviderRefusalError("refused", billable=False, usage=reported)
+                    ]
+                )
+            ).stream(MSGS)
+        )
+    for row in _rows(meter)[-2:]:
+        assert (row.prompt_tokens, row.completion_tokens, row.total_tokens) == (
+            0,
+            0,
+            0,
+        )
+    assert rep_row.outcome == "error"
+
+
 class Answer(BaseModel):
     value: int
 

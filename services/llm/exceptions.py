@@ -54,9 +54,14 @@ class ProviderRefusalError(LLMProviderError):
     retryable = False
 
     def __init__(
-        self, message: str = "Provider refused the request", *, usage=None
+        self,
+        message: str = "Provider refused the request",
+        *,
+        usage=None,
+        billable: bool = True,
     ) -> None:
         self.usage = usage
+        self.billable = billable
         super().__init__(message)
 
 

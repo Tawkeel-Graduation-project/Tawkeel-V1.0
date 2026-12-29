@@ -665,6 +665,7 @@ class TestAnswerCachePiiProtection:
             ("بإسمي سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
             ("أنا سارة منصور ما مهلة الإخطار؟", "سارة منصور"),
             ("أنا موظف واسمي سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
+            ("أنا رقمي 01012345678، ما مهلة الإخطار؟", "01012345678"),
             ("فاسمي أحمد علي، ما مهلة الإخطار؟", "أحمد علي"),
             ("اسمي/سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
             ("اسمي\u200b سارة منصور، ما مهلة الإخطار؟", "سارة منصور"),
@@ -695,11 +696,14 @@ class TestAnswerCachePiiProtection:
         assert contains_personal_data(question)
 
         # Store a fixed starter question first with the same embedding to prove
-        # PII questions do not even read from the cache.
+        # explicit PII questions do not even read from the cache. Bare "أنا ..."
+        # without explicit intro/structured PII is controlled by store().
         assert cache.store(SUGGESTED_QUESTIONS[1], VEC, ["a"], "qwen", good_answer())
         assert len(cache) == 1
 
-        assert cache.lookup(question, VEC, ["a"], "qwen") is None
+        is_bare_ana_only = question == "أنا سارة منصور ما مهلة الإخطار؟"
+        if not is_bare_ana_only:
+            assert cache.lookup(question, VEC, ["a"], "qwen") is None
         assert not cache.store(question, VEC, ["a"], "qwen", good_answer())
         assert len(cache) == 1
 
@@ -1157,22 +1161,168 @@ class TestAnswerCachePiiProtection:
         [
             "أنا ليا كام يوم إجازة في السنة؟",
             "أنا ينفع صاحب الشغل يخصم من مرتبي؟",
+            "أنا باخد كام يوم إجازة في السنة؟",
+            "أنا سبت الشغل، ليا حق في إيه؟",
+            "أنا مدرس بعقد سنة، ممكن أسيب الشغل؟",
         ],
     )
     def test_pr597_normal_ana_questions_hit_cache(
         self, tmp_path, question: str
     ) -> None:
-        """PR #597 Thread #10: everyday أنا questions hit cache; intros stay blocked."""
+        """PR #597 Thread #10: everyday أنا questions hit lookup cache while
+        bare أنا self-intros stay refused by store() and contains_personal_data()."""
         path = tmp_path / "rag_answers.json"
         cache = AnswerCache(path)
         assert cache.store(SUGGESTED_QUESTIONS[1], VEC, ["a"], "qwen", good_answer())
-        assert not contains_personal_data(question)
         assert cache.lookup(question, VEC, ["a"], "qwen") is not None
-        assert contains_personal_data("أنا سارة منصور، ليا كام يوم إجازة؟")
+
+        intro = "أنا سارة منصور، ليا كام يوم إجازة؟"
+        assert contains_personal_data(intro)
+        assert not contains_personal_data(intro, include_ana_intro=False)
+        # Even if returned a generic starter answer on lookup, nothing is saved.
+        cache.lookup(intro, VEC, ["a"], "qwen")
+        raw_file = path.read_text(encoding="utf-8")
+        for canary in ("سارة منصور", intro, question_key_hash(intro)):
+            assert canary not in raw_file
+            assert all(
+                canary not in json.dumps(entry, ensure_ascii=False)
+                for entry in cache._entries.values()
+            )
+        # Exercise store()'s own include_ana_intro=True guard (not shadowed by
+        # the allow-list).
+        intro_path = tmp_path / "intro_allowed.json"
+        intro_cache = AnswerCache(intro_path, allowed_questions=[intro])
+        assert not intro_cache.store(intro, VEC, ["a"], "qwen", good_answer())
+        assert len(intro_cache) == 0
+        assert not intro_path.exists()
+
+    def test_pr597_huge_integer_embedding_does_not_crash_load_or_lookup(
+        self, tmp_path
+    ) -> None:
+        """PR #597 Thread #13: huge integer in embedding skips bad entry cleanly
+        and _cosine() fails closed on overflow/bool/NaN/Inf."""
+        from services.rag.answer_cache import _cosine
+
+        path = tmp_path / "huge_int.json"
+        huge = 10**400
+        payload = {
+            "version": CACHE_SCHEMA_VERSION,
+            "entries": [
+                {
+                    "key_hash": question_key_hash(SUGGESTED_QUESTIONS[0]),
+                    "model": "qwen",
+                    "source_ids": ["a"],
+                    "embedding": [huge, 0.0, 0.0],
+                    "answer": good_answer().model_dump(mode="json"),
+                    "saved_at": 1_700_000_000,
+                },
+                {
+                    "key_hash": question_key_hash(SUGGESTED_QUESTIONS[1]),
+                    "model": "qwen",
+                    "source_ids": ["b"],
+                    "embedding": VEC,
+                    "answer": good_answer().model_dump(mode="json"),
+                    "saved_at": 1_700_000_001,
+                },
+            ],
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        cache = AnswerCache(path)
+        assert len(cache) == 1
+        assert cache.lookup(SUGGESTED_QUESTIONS[1], VEC, ["b"], "qwen") is not None
+        # Different question hash + matching source_ids=["b"] forces _cosine().
         assert (
-            cache.lookup("أنا سارة منصور، ليا كام يوم إجازة؟", VEC, ["a"], "qwen")
+            cache.lookup(SUGGESTED_QUESTIONS[0], [huge, 0.0, 0.0], ["b"], "qwen")
             is None
         )
+        assert not cache.store(
+            SUGGESTED_QUESTIONS[0], [huge, 0.0, 0.0], ["a"], "qwen", good_answer()
+        )
+        for bad in (
+            [huge, 0.0, 0.0],
+            [10**200, 0.0, 0.0],
+            [1e200, 0.0, 0.0],
+            [1e308, 0.0, 0.0],
+            [float("nan"), 0.0, 0.0],
+            [float("inf"), 0.0, 0.0],
+            [True, 0.0, 0.0],
+        ):
+            assert _cosine(bad, bad if isinstance(bad[0], int) else VEC) == -1.0
+
+    @pytest.mark.parametrize("bad_path", [".", "/"])
+    def test_pr597_path_without_filename_does_not_crash_startup(
+        self, bad_path: str, caplog
+    ) -> None:
+        """PR #597 Thread #14: cache path '.' or '/' never raises ValueError."""
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="services.rag.answer_cache"):
+            assert purge_legacy_answer_cache(bad_path) is False
+            cache = AnswerCache(bad_path)
+        assert len(cache) == 0
+        assert any("ValueError" in r.getMessage() for r in caplog.records)
+
+    def test_pr597_remove_legacy_tmp_permission_error_logs_type_only(
+        self, tmp_path, monkeypatch, caplog
+    ) -> None:
+        """PR #597 Thread #14 companion: PermissionError never leaks secret path."""
+        import logging
+        from pathlib import Path
+
+        from services.rag.answer_cache import _remove_legacy_tmp
+
+        secret_path = tmp_path / "CANARY_SECRET_DIR" / "rag_answers.json"
+
+        def denied(_self) -> bool:
+            raise PermissionError(str(secret_path))
+
+        monkeypatch.setattr(Path, "exists", denied)
+        with caplog.at_level(logging.WARNING, logger="services.rag.answer_cache"):
+            assert _remove_legacy_tmp(secret_path) is False
+            assert purge_legacy_answer_cache(secret_path) is False
+        assert any("PermissionError" in r.getMessage() for r in caplog.records)
+        assert "CANARY_SECRET_DIR" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "unrecognized",
+        [
+            {"version": "1", "entries": [{"key": "raw"}]},
+            {"version": 1.0, "entries": [{"key": "raw"}]},
+            {"version": 2.0, "entries": []},
+            {"version": True, "entries": [{"key": "raw"}]},
+            {"version": None, "entries": []},
+            {"foo": "bar"},
+            {"version": "2", "entries": []},
+            {"version": "3", "entries": []},
+            [],
+            "raw text",
+            None,
+        ],
+    )
+    def test_pr597_unrecognized_or_non_int_version_files_are_purged(
+        self, tmp_path, unrecognized
+    ) -> None:
+        """PR #597 Thread #15: only exact integer version >= current is kept on disk."""
+        raw = json.dumps(unrecognized, ensure_ascii=False)
+        p_purge = tmp_path / "purge_unrecognized.json"
+        p_purge.write_text(raw, encoding="utf-8")
+        assert purge_legacy_answer_cache(p_purge) is True
+        assert not p_purge.exists()
+
+        p_load = tmp_path / "load_unrecognized.json"
+        p_load.write_text(raw, encoding="utf-8")
+        assert len(AnswerCache(p_load)) == 0
+        assert not p_load.exists()
+
+    def test_pr597_purge_preserves_valid_v2_and_v3_files(self, tmp_path) -> None:
+        """PR #597 Thread #15 companion: valid v2 and v3 files stay untouched."""
+        for version in (CACHE_SCHEMA_VERSION, CACHE_SCHEMA_VERSION + 1):
+            path = tmp_path / f"v{version}.json"
+            original = json.dumps({"version": version, "entries": []})
+            path.write_text(original, encoding="utf-8")
+            assert purge_legacy_answer_cache(path) is False
+            assert path.read_text(encoding="utf-8") == original
 
     def test_pr597_newer_schema_version_is_never_overwritten(self, tmp_path) -> None:
         """PR #597 Thread #12: unsupported newer schema sets path=None (memory-only)."""

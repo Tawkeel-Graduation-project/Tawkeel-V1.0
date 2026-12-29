@@ -8,9 +8,11 @@ and never saves any arbitrary user-typed question, embedding, or answer:
 1. ``store()`` accepts only questions whose normalized SHA-256 hash is in
    ``allowed_questions``, whose answer is fully supported, and whose text and
    answer claims contain no detected personal details.
-2. ``lookup()`` skips any question containing detected personal details
+2. ``lookup()`` skips questions containing detected personal details
    (stripping Unicode ``Cf`` format characters, Arabic diacritics/tatweel, and
-   matching explicit introductions alongside the redaction detector), then
+   matching explicit introductions alongside the redaction detector; bare
+   ``أنا`` checks apply only to ``store()`` so ordinary ``أنا`` questions still
+   hit pre-cached starter answers), then
    reuses a pre-cached answer only for the exact same retrieved articles,
    model, and prompt rules when the hash matches or the embedding similarity is
    at least ``similarity``.
@@ -20,9 +22,9 @@ Entries live in memory and, when ``path`` is set, in a versioned JSON file
 Neither memory nor the file stores raw question text or any user-typed
 question, embedding, or answer — only the SHA-256 hash of an allowed fixed
 question, its embedding, its law-grounded answer, and cache metadata (model,
-source IDs, save timestamp). Pre-SCRUM-691 (v1), damaged/unparseable cache
-files, and leftover legacy ``.tmp`` files are removed at server startup and
-when the cache is loaded.
+source IDs, save timestamp). Pre-SCRUM-691 (v1), damaged/unparseable,
+unrecognized, and leftover legacy ``.tmp`` files are removed at server startup
+and when the cache is loaded.
 """
 
 from __future__ import annotations
@@ -100,14 +102,17 @@ _EN_NON_NAME_FIRST = (
     r"a|an|the|not|asking|working|employed|fired|looking|trying|"
     r"having|writing|wondering|from|in|on|at|here|new|currently"
 )
-_SELF_INTRO_RE = re.compile(
+_SELF_INTRO_EXPLICIT_RE = re.compile(
     rf"(?<!\w)(?:"
     rf"(?:[وف]?ب?اسمي(?:\s+هو)?|my\s+name(?:\s+is|['’]s))[\s:،\-/–—]+{_NAME_TOKEN}"
     rf"|الاسم[\s:،\-/–—]+(?!التجاري|القانوني|الكامل|الاول){_NAME_TOKEN}"
     rf"|i(?:\s+am|['’]m)\s+(?!(?:{_EN_NON_NAME_FIRST})\b)[A-Za-z]{{2,}}(?:\s+[A-Za-z]{{2,}})?"
-    rf"|و?انا\s+(?!(?:{_AR_NON_NAME_FIRST})\b)[\u0621-\u064a]{{2,}}\s+"
-    rf"(?!(?:{_AR_NON_NAME_SECOND})\b)[\u0621-\u064a]{{2,}}"
     rf")",
+    re.IGNORECASE,
+)
+_SELF_INTRO_ANA_RE = re.compile(
+    rf"(?<!\w)و?انا\s+(?!(?:{_AR_NON_NAME_FIRST})\b)[\u0621-\u064a]{{2,}}\s+"
+    rf"(?!(?:{_AR_NON_NAME_SECOND})\b)[\u0621-\u064a]{{2,}}",
     re.IGNORECASE,
 )
 # Sentence-final-safe email check so trailing punctuation ("hala@example.com.")
@@ -139,11 +144,17 @@ def _strip_obfuscation(text: str) -> str:
     return cleaned.replace("\u0671", "ا")
 
 
+def _is_finite_number(value: Any) -> bool:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _valid_embedding(embedding: Sequence[Any]) -> bool:
-    return bool(embedding) and all(
-        isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-        for x in embedding
-    )
+    return bool(embedding) and all(_is_finite_number(x) for x in embedding)
 
 
 def _is_exact_int(value: Any) -> bool:
@@ -161,7 +172,12 @@ def _has_real_detector_hit(text: str, detector: Detector) -> bool:
     return bool(detector.detect(scrubbed))
 
 
-def contains_personal_data(text: str, detector: Detector | None = None) -> bool:
+def contains_personal_data(
+    text: str,
+    detector: Detector | None = None,
+    *,
+    include_ana_intro: bool = True,
+) -> bool:
     """True when the redaction detector or cache guard finds personal details."""
     if not text:
         return False
@@ -174,7 +190,9 @@ def contains_personal_data(text: str, detector: Detector | None = None) -> bool:
     if _CACHE_EMAIL_RE.search(cleaned):
         return True
     folded = normalize_for_embedding(cleaned)
-    return bool(_SELF_INTRO_RE.search(folded))
+    if _SELF_INTRO_EXPLICIT_RE.search(folded):
+        return True
+    return include_ana_intro and bool(_SELF_INTRO_ANA_RE.search(folded))
 
 
 def _has_structured_pii(text: str, detector: Detector) -> bool:
@@ -222,32 +240,34 @@ def _legacy_tmp_path(target: Path) -> Path:
     return target.with_suffix(target.suffix + ".tmp")
 
 
-def _is_legacy_payload(data: dict[str, Any]) -> bool:
+def _is_supported_or_future_payload(data: Any) -> bool:
+    """Only dict payloads with exact integer schema versions >= current are kept."""
+    if not isinstance(data, dict):
+        return False
     version = data.get("version")
-    if version is None and "entries" in data:
-        return True
-    return _is_exact_int(version) and version < CACHE_SCHEMA_VERSION
+    return _is_exact_int(version) and version >= CACHE_SCHEMA_VERSION
 
 
 def _remove_legacy_tmp(target: Path) -> bool:
     """Best-effort removal of the fixed-name v1 ``.tmp`` file (never raises)."""
-    legacy_tmp = _legacy_tmp_path(target)
     try:
+        legacy_tmp = _legacy_tmp_path(target)
         if legacy_tmp.exists():
             legacy_tmp.unlink(missing_ok=True)
             return True
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         logger.warning("Legacy answer cache temp purge skipped: %s", type(exc).__name__)
     return False
 
 
 def purge_legacy_answer_cache(path: str | Path | None) -> bool:
-    """Delete pre-SCRUM-691 (v1), damaged/unparseable cache files, and any
-    leftover fixed-name legacy ``.tmp`` file.
+    """Delete pre-SCRUM-691 (v1), damaged/unparseable, unrecognized cache files,
+    and any leftover fixed-name legacy ``.tmp`` file.
 
     Safe to call unconditionally on server startup even when caching is
-    disabled or the directory is unreadable (never raises ``OSError``).
-    Leaves valid current-version and future-version files untouched.
+    disabled, misconfigured, or unreadable (never raises ``OSError`` or
+    ``ValueError``). Leaves valid current-version and future-version files
+    untouched.
     """
     if not path:
         return False
@@ -277,7 +297,7 @@ def purge_legacy_answer_cache(path: str | Path | None) -> bool:
             )
         return removed or purged
 
-    if not isinstance(data, dict) or _is_legacy_payload(data):
+    if not isinstance(data, dict) or not _is_supported_or_future_payload(data):
         removed = _remove_file_quietly(target, "Legacy answer cache")
         if removed:
             logger.info("Answer cache cleared: legacy cache format ignored and removed")
@@ -288,9 +308,18 @@ def purge_legacy_answer_cache(path: str | Path | None) -> bool:
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     if len(a) != len(b) or not a:
         return -1.0
-    dot = sum(x * y for x, y in zip(a, b, strict=True))
-    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
-    return dot / norm if norm else -1.0
+    if any(
+        isinstance(x, bool) or isinstance(y, bool) for x, y in zip(a, b, strict=True)
+    ):
+        return -1.0
+    try:
+        dot = sum(x * y for x, y in zip(a, b, strict=True))
+        norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+        return (
+            dot / norm if norm and math.isfinite(dot) and math.isfinite(norm) else -1.0
+        )
+    except (OverflowError, TypeError, ValueError):
+        return -1.0
 
 
 def cacheable(answer: GroundedAnswer) -> bool:
@@ -364,7 +393,7 @@ class AnswerCache:
             _remove_file_quietly(self.path, "Damaged answer cache")
             return
 
-        if not isinstance(data, dict) or _is_legacy_payload(data):
+        if not isinstance(data, dict) or not _is_supported_or_future_payload(data):
             if _remove_file_quietly(self.path, "Legacy answer cache"):
                 logger.info(
                     "Answer cache cleared: legacy cache format ignored and removed"
@@ -373,7 +402,7 @@ class AnswerCache:
 
         version = data.get("version")
         if not (_is_exact_int(version) and version == CACHE_SCHEMA_VERSION):
-            # Do not delete or overwrite newer/unknown schema versions.
+            # Do not delete or overwrite newer integer schema versions.
             logger.warning("Answer cache ignored: unsupported cache version")
             self.path = None
             return
@@ -480,9 +509,11 @@ class AnswerCache:
     ) -> GroundedAnswer | None:
         """A saved answer for this question and these exact sources, or None.
 
-        Questions containing detected personal details are never looked up.
+        Questions containing detected personal details (excluding the bare
+        ``أنا`` heuristic, since the allow-list already controls storage) are
+        never looked up.
         """
-        if contains_personal_data(question, self._detector):
+        if contains_personal_data(question, self._detector, include_ana_intro=False):
             return None
         key_hash = question_key_hash(question)
         ids = [str(i) for i in source_ids]

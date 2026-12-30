@@ -12,14 +12,14 @@ export function CreditsExhausted({
 }: {
   isGuest: boolean;
   resetsAt: string | null;
-  /** Set after the server refused a question: opens the message box again. */
-  onRecheck?: () => void;
+  /** Opens the message box again: a question may have been given back since. */
+  onRecheck: () => void;
 }) {
-  const recheck = onRecheck ? (
+  const recheck = (
     <Button size="sm" variant="ghost" onClick={onRecheck}>
       إعادة المحاولة
     </Button>
-  ) : null;
+  );
   if (isGuest) {
     return (
       <Alert tone="warning" title="انتهت أسئلتك المجانية كزائر">
@@ -41,7 +41,7 @@ export function CreditsExhausted({
       <p>
         {resetsAt ? `تتجدد أسئلتك المجانية في ${renewalDate(resetsAt)}.` : "تتجدد أسئلتك المجانية في بداية الشهر القادم."}
       </p>
-      {recheck ? <div className="mt-2">{recheck}</div> : null}
+      <div className="mt-2">{recheck}</div>
     </Alert>
   );
 }

@@ -11,8 +11,6 @@ import { fetchCredits, type Credits } from "./credits";
  */
 export function useCredits(accountToken: string | null) {
   const [credits, setCredits] = useState<Credits | null>(null);
-  /** The server refused a question (402), rather than the count reaching zero. */
-  const [refused, setRefused] = useState(false);
   /** Counts the balances the chat brought, so a slower read never replaces a newer one. */
   const updates = useRef(0);
   const exhausted = credits !== null && credits.balance <= 0;
@@ -26,7 +24,6 @@ export function useCredits(accountToken: string | null) {
         .then((loaded) => {
           const newer = updates.current !== before;
           setCredits((now) => (newer && now && loaded ? { ...loaded, balance: now.balance } : loaded));
-          if (!newer) setRefused(false);
         })
         .catch(() => {});
     },
@@ -39,10 +36,9 @@ export function useCredits(accountToken: string | null) {
     return () => controller.abort();
   }, [refresh]);
 
-  // Out of questions: look again when the client comes back to the tab, since
-  // the month may have renewed or an admin may have added some.
+  // Look again whenever the client comes back to the tab: they may have asked
+  // in another one, the month may have renewed, or a question was given back.
   useEffect(() => {
-    if (!exhausted) return;
     const controller = new AbortController();
     const onVisible = () => {
       if (document.visibilityState === "visible") refresh(controller.signal);
@@ -52,32 +48,29 @@ export function useCredits(accountToken: string | null) {
       controller.abort();
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [exhausted, refresh]);
+  }, [refresh]);
 
   /** From the chat: null means unlimited, undefined means not told. */
   const setBalance = useCallback((balance: number | null | undefined) => {
     if (balance === undefined) return;
     updates.current += 1;
-    setRefused(false);
     setCredits((now) => (balance === null ? null : { balance, resetsAt: now?.resetsAt ?? null }));
   }, []);
 
   /** The server refused a question: none left. */
   const setExhausted = useCallback((resetsAt: string | null) => {
     updates.current += 1;
-    setRefused(true);
     setCredits({ balance: 0, resetsAt });
   }, []);
 
   /**
-   * After a refusal: let the user send again, and the server decides. A
-   * stopped question is given back a moment later, so a 402 can be out of date.
+   * At zero: let the user send again, and the server decides. A question can
+   * be given back after the screen's count reached zero, or after a 402.
    */
   const recheck = useCallback(() => {
-    setRefused(false);
     setCredits(null);
     refresh();
   }, [refresh]);
 
-  return { credits, exhausted, refused, setBalance, setExhausted, refresh, recheck };
+  return { credits, exhausted, setBalance, setExhausted, refresh, recheck };
 }

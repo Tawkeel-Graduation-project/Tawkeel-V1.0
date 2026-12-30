@@ -44,9 +44,9 @@ Errors (`detail`). The check order is: sign-in, consent, AI rate limit (429), bu
 
 **In the chat screen** (`frontend/src/lib/chat/credits.ts`, `use-credits.ts`, `components/chat/credits-exhausted.tsx`):
 
-- The counter sits above the message box. Clients see it when the chat opens (`GET /credits`), guests after their first question. Unlimited accounts have none.
+- The counter sits above the message box. Clients see it when the chat opens (`GET /credits`), guests after their first question. Unlimited accounts have none. Clients' balance is read again each time they return to the tab. The chat starts again when another account signs in from another tab.
 - When a question ends without a `reply` event, the screen works out the refund itself with the server's rule: an `error` event gives it back, a stop or lost connection only before the first `claim`. If the stream just ends, or after a 409, clients' balance is read again.
-- At zero, once the last answer is finished, guests get log-in and sign-up buttons instead of the message box. Clients get the renewal date (Cairo time); the balance is read again when they return to the tab. After a 402 both also get a "retry" that opens the box again, because a question stopped a moment ago may not have been given back yet.
+- At zero, once the last answer is finished, guests get log-in and sign-up buttons instead of the message box. Clients get the renewal date (Cairo time). Both also get a "retry" that opens the box again, because a question may have been given back since; if there is really nothing left, the server answers 402 and the card returns.
 - "Retry" resends the same key. After a 409 it sends a new one, and the message says it counts as a new question: no endpoint returns a conversation's messages, so the screen can't reload the first answer.
 
 ### `GET /credits` (any role, consent required)

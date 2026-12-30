@@ -75,7 +75,7 @@ export function ChatScreen({
   const router = useRouter();
   const { token: userToken } = useAuth();
   const token = guest ? guest.token : userToken;
-  const { credits, exhausted, refused, setBalance, setExhausted, refresh, recheck } = useCredits(
+  const { credits, exhausted, setBalance, setExhausted, refresh, recheck } = useCredits(
     guest ? null : userToken,
   );
 
@@ -578,7 +578,7 @@ export function ChatScreen({
           <CreditsExhausted
             isGuest={Boolean(guest)}
             resetsAt={credits.resetsAt}
-            onRecheck={refused ? recheck : undefined}
+            onRecheck={recheck}
           />
         ) : credits && credits.balance > 0 ? (
           <p aria-live="polite" className="mb-2 px-1 text-start text-xs text-muted">

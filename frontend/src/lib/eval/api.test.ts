@@ -92,11 +92,16 @@ describe("getEvalRun", () => {
 });
 
 describe("groupByKind", () => {
-  const run = (id: string, kind: EvalRunSummary["kind"], score: number): EvalRunSummary => ({
+  const run = (
+    id: string,
+    kind: EvalRunSummary["kind"],
+    score: number,
+    model: string | null = null,
+  ): EvalRunSummary => ({
     id,
     kind,
     label: id,
-    model: null,
+    model,
     ranAt: "2026-11-19T20:51:00Z",
     cases: 28,
     score,
@@ -117,6 +122,20 @@ describe("groupByKind", () => {
     expect(groups.security.map((r) => [r.id, r.change])).toEqual([
       ["security_strengthened", expect.closeTo(0.05)],
       ["security_defended", null],
+    ]);
+  });
+
+  it("SCRUM-486: change skips runs of another model", async () => {
+    const { groupByKind } = await load(undefined);
+    const groups = groupByKind([
+      run("7b-new", "rag_prompt", 0.8, "qwen2.5:7b"),
+      run("14b", "rag_prompt", 0.89, "qwen2.5:14b"),
+      run("7b-old", "rag_prompt", 0.79, "qwen2.5:7b"),
+    ]);
+    expect(groups.rag_prompt.map((r) => [r.id, r.change])).toEqual([
+      ["7b-new", expect.closeTo(0.01)],
+      ["14b", null],
+      ["7b-old", null],
     ]);
   });
 

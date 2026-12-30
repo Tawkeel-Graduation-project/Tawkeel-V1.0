@@ -92,6 +92,10 @@ def test_repealed_articles_say_so() -> None:
         first = by_id[str(block[0])]
         assert NOT_SEARCHABLE not in first["flags"]
         assert f"من {block[0]} إلى {block[-1]}" in first["text"]
+        # The loader drops ``source``, so the notice itself says it is unverified.
+        note = first["text"].split("\n")[-1]
+        assert note.startswith("(ملاحظة:") and note.endswith(")")
+        assert "الجريدة الرسمية" in note and "المصدر:" in note
 
 
 def test_every_gold_article_exists_in_the_civil_code() -> None:

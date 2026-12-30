@@ -105,7 +105,7 @@ def test_every_note_reaches_the_prompt_and_the_card_whole() -> None:
         card = card_excerpt(article.text)
         for note in notes:
             assert note in prompt and note in card, article
-    assert noted == 39
+    assert noted == 42
 
 
 def test_the_answer_of_each_question_survives_the_shortening() -> None:

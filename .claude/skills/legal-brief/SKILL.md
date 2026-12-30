@@ -1,12 +1,14 @@
 ---
 name: legal-brief
-description: Elephant step for Tawkeel's non-code legal tasks. Reads a Jira ticket plus the PRD and project context, writes a self-contained brief, sends it to the right lawyer goldfish agent (lawyer-labor, lawyer-contracts, lawyer-privacy), and checks the report. Use when a developer types /legal-brief SCRUM-<n>, or asks for a lawyer pre-review of eval questions, templates, clauses, terms or the privacy notice.
+description: 'Elephant step for Tawkeel''s non-code legal tasks. Reads a GitHub issue plus the PRD and project context, writes a self-contained brief, sends it to the right lawyer goldfish agent (lawyer-labor, lawyer-contracts, lawyer-privacy), and checks the report. Use when a developer types /legal-brief #<issue> or /legal-brief SCRUM-<n>, or asks for a lawyer pre-review of eval questions, templates, clauses, terms or the privacy notice.'
 disable-model-invocation: true
 ---
 
 # Legal brief (the elephant)
 
-`/legal-brief SCRUM-<n>` turns one non-code legal ticket into a pre-review that a real lawyer can check in one short session. A plain number means `SCRUM-<n>`.
+`/legal-brief #<issue>` turns one non-code legal ticket into a pre-review that a real lawyer can check in one short session. A plain number is a GitHub issue number. An old key still works: `/legal-brief SCRUM-<n>` finds the issue whose title starts with `SCRUM-<n>:`.
+
+**File names** use `<key>`: the old key when the issue title has one (`SCRUM-525`), otherwise `issue-<issue>`. That way new files sit next to the older ones for the same ticket.
 
 This follows the Elephant-Goldfish model. **You are the elephant:** you hold the context and write the brief, but you don't review the law yourself. **The goldfish** are the agents in `.claude/agents/lawyer-*.md`. Each starts empty, reads only the brief, writes one report and ends.
 
@@ -20,7 +22,16 @@ A goldfish report is a **pre-review**. It makes the real lawyer's session fast; 
 
 ## 1. Read the ticket and what it points to
 
-Use the Atlassian (Jira) MCP tools (site `nouramshousha.atlassian.net`, project `SCRUM`). Read the ticket, its parent story and epic, its links and comments, and the PRD section (`documents/Tawkeel PRD v0.4.md`). Then read the context the job needs (`context.md`, `docs/`).
+Tickets live only on GitHub (`Tawkeel-Graduation-project/Tawkeel-V1.0`); the team stopped using Jira. Use `gh`:
+
+```bash
+gh issue list --state all --search "SCRUM-<n> in:title" --json number,title --jq '.[] | select(.title | startswith("SCRUM-<n>:"))'   # old key to issue
+gh issue view <issue> --json number,title,body,assignees,labels,state,comments
+gh api repos/Tawkeel-Graduation-project/Tawkeel-V1.0/issues/<issue>/parent --jq '"#\(.number) \(.title)"'                     # 404 = no parent
+gh api repos/Tawkeel-Graduation-project/Tawkeel-V1.0/issues/<issue>/dependencies/blocked_by --jq '.[] | "#\(.number) \(.state) \(.title)"'
+```
+
+Read the ticket with its comments, its parent story and epic, the issues it links to, and the PRD section (`documents/Tawkeel PRD v0.4.md`). Then read the context the job needs (`context.md`, `docs/`).
 
 **Only change tickets assigned to the developer running this skill.** Comments on other people's tickets are fine.
 
@@ -38,12 +49,12 @@ If a job covers two areas, write **two briefs** and send them to two goldfish. D
 
 ## 3. Write the brief
 
-Path: `docs/legal/briefs/SCRUM-<n>[-<batch>].md`. The goldfish sees **nothing else**, so the brief must stand alone:
+Path: `docs/legal/briefs/<key>[-<batch>].md`. The goldfish sees **nothing else**, so the brief must stand alone:
 
 ```markdown
-# Brief: SCRUM-<n> — <title>
+# Brief: <key> — <title>
 Goldfish: lawyer-<area>
-Output: docs/legal/reviews/SCRUM-<n>[-<batch>]-<area>.md
+Output: docs/legal/reviews/<key>[-<batch>]-<area>.md
 
 ## The question
 <one paragraph: what the real lawyer needs to decide, in plain words>
@@ -80,6 +91,6 @@ If a report fails, write the problems into a short `## Fix` section at the end o
 
 ## 6. Hand over
 
-- Combine batch reports into one `docs/legal/reviews/SCRUM-<n>-summary.md`: all findings, and **one** numbered list of questions for the real lawyer, with duplicates removed.
-- If the ticket is the developer's own, comment on it with the summary path and the number of open lawyer questions. Leave its status as it is.
+- Combine batch reports into one `docs/legal/reviews/<key>-summary.md`: all findings, and **one** numbered list of questions for the real lawyer, with duplicates removed.
+- If the ticket is the developer's own, comment on the issue (`gh issue comment <issue>`) with the summary path and the number of open lawyer questions. Leave its status as it is.
 - Report to the developer in five lines at most: what was reviewed, the main problems, how many questions are waiting for the lawyer, the file paths, and which ticket the lawyer session belongs to (e.g. SCRUM-436, SCRUM-446).

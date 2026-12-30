@@ -892,7 +892,7 @@ def test_a_claim_during_a_new_chat_waits_and_moves_it(world) -> None:
     session_id, token, chats = world.guest()
     user = world.user()
 
-    (new_id, _), moved = _overlap(world, _asking(session_id), _claiming(token, user))
+    (new_id, _, _), moved = _overlap(world, _asking(session_id), _claiming(token, user))
     world.chats.append(new_id)
 
     assert set(moved) == {*chats, new_id}

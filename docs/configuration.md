@@ -64,6 +64,9 @@ Settings are loaded from environment variables or the root `.env` file:
 | `VERIFICATION_ENCRYPTION_KEY` | Required for ID verification storage | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Encrypts lawyer verification ID cards and selfies at rest |
 | `VERIFICATION_STORAGE_DIR` | `.verification_docs` | Directory outside web roots where encrypted lawyer verification documents are stored |
 | `VERIFICATION_REJECTED_RETENTION_DAYS` | `14` | 1–90. Days a rejected lawyer's images are kept so they can replace only the bad one; then `scripts.purge_verification_documents` deletes them (see `docs/verification.md`) |
+| `BACKUP_DIR` | unset (`/backups` in Compose) | An existing folder for the encrypted backups, best on another disk. Only the backup scripts read the `BACKUP_*` values (see `docs/backups.md`) |
+| `BACKUP_PUBLIC_KEY` | unset | The age **public** key (`age1...`) that backups are encrypted for. Not a secret. The private key never goes on the server or in `.env` |
+| `BACKUP_RETENTION_DAYS` | `14` | 1–365. Older backups are deleted, only after a new one succeeds |
 | `EVAL_RESULTS_DIR` | `backend/data/eval/results` (`/app/data/eval/results` in the image) | Saved evaluation runs (`*.json` from the eval scripts) shown on the admin evaluation screens. A missing folder shows no runs |
 | `EMBEDDING_PROVIDER` | `ollama` | `ollama`, or `openai` with `OPENAI_API_KEY` and `OPENAI_API_BASE` (the question is redacted first, so the redaction keys are required too). After changing it, run `load_corpus --replace` ([ai.md](ai.md#online-model-openai)) |
 | `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | With `EMBEDDING_PROVIDER=openai`. Must support the `dimensions` parameter: vectors are requested with 1024 values |

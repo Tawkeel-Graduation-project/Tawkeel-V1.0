@@ -20,6 +20,7 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "Private key block",
         re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PRIVATE )?PRIVATE KEY-----"),
     ),
+    ("age private key", re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{50,}")),
     ("AWS access key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("GitHub PAT", re.compile(r"\bghp_[A-Za-z0-9]{36}\b")),
 )

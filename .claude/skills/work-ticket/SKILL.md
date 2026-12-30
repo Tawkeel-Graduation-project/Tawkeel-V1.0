@@ -78,9 +78,11 @@ Use this for every new ticket, and to judge whether a ticket is ready. Don't cop
 A ticket describes **a result someone can check**, not a piece of code to build. It has one owner, takes 1–3 days and fits in one PR.
 
 - **Title:** a module code and number, then the result in plain words: "BOK2: Either side can cancel a meeting and get new times", not "Cancel endpoints". No "As a user…". If it needs "and", it is probably two tickets.
-- **Number:** the order inside the module. For a new ticket, take the module's highest number (open and closed) plus one. A sub-issue takes its parent's code plus a letter: BOK1a.
+- **Number:** the order inside the module. For a new ticket, take the module's highest number (open and closed) plus one.
+- **Side:** when two people build one feature, both tickets get the same number and the same title, plus the side: `BOK1-BE: Client books a meeting after the lawyer accepts` and `BOK1-FE: Client books a meeting after the lawyer accepts`. The FE ticket is a sub-issue of the BE one. Another kind of part names itself, such as `RAG2-TEST`. A ticket that changes only one side gets that side too. No side means one person changes both.
 - **Sub-issue:** only when a second person must do part of it. Smaller steps are a checklist inside the ticket.
-- **Never split by layer and stop there.** If the backend needs a screen to be useful, the ticket covers both, with a sub-issue for the other person.
+- **Never split by layer and stop there.** If the backend needs a screen to be useful, the ticket covers both, or it is a BE and FE pair with the same number. Each one has its own "Done when", its own PR, and closes by itself. The feature is finished when both are closed.
+- **Agree on the API first.** Before a pair starts, write the endpoints, what each one receives and what it returns in the BE ticket. The FE ticket can then be built with fake data in its tests and practice mode, and connected when the backend is merged. Until the API is written down, the FE ticket is blocked.
 
 | Code | Module | Code | Module |
 |---|---|---|---|
@@ -95,7 +97,12 @@ A ticket describes **a result someone can check**, not a piece of code to build.
 | OPS | Hosting and monitoring | SEC | Security |
 | DOC | Documents and scans | | |
 
-**One ticket per module at a time.** While a ticket in a module is In Progress or In Review, nobody starts another one in that module, so two people don't change the same files. Three exceptions: a sub-issue runs next to its parent, tickets combined in one PR (step 2b) count as one, and research and LAW tickets change no code, so they never block.
+**One open ticket per module, per side.** Open means In Progress or In Review. This keeps two people from changing the same files:
+
+- BE and FE tickets in one module can be open together. BOK2-BE can start when BOK1-BE is merged, even if BOK1-FE is still open.
+- A ticket with no side waits for both sides, and blocks both.
+- Tickets combined in one PR (step 2b) count as one.
+- Research, LAW and TEST tickets don't change the app, so they never block.
 
 | Kind (issue type) | Body |
 |---|---|
@@ -108,7 +115,7 @@ A ticket describes **a result someone can check**, not a piece of code to build.
 Show the developer the draft and create it only after they say yes:
 
 ```bash
-gh issue create --title "<CODE><number>: <result>" --body-file <file> --label <area>,<release> --assignee <login> --project "Tawkeel Board"
+gh issue create --title "<CODE><number>[-BE|-FE]: <result>" --body-file <file> --label <area>,<release> --assignee <login> --project "Tawkeel Board"
 ```
 
 Then set its issue type, parent, Status and Sprint. If you can't set one of them, tell the developer which.
@@ -158,7 +165,7 @@ In the older tickets, acceptance criteria may be called "Acceptance criteria" or
 - the issue is already closed;
 - it is not in the current sprint (ask whether to pull it in first);
 - it has a blocker that is still open;
-- another ticket with the same module code is In Progress or In Review (see the exceptions in "How a ticket is written"). Name it, its owner and its PR;
+- another ticket with the same module code and the same side (or no side) is In Progress or In Review (see the rules in "How a ticket is written"). Name it, its owner and its PR;
 - there is no "Done when" on the ticket, its story or in the PRD. Offer to draft one in the format above.
 
 **Waiting for someone.** When you stop for someone (a decision, a missing detail, a layer question):

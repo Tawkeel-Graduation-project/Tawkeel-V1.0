@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
 from app.db.models import Case, LawyerProfile, Request, User
@@ -14,7 +14,11 @@ from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.notifications.service import notify
 from services.notifications.types import NotificationType, TargetType
-from services.requests.states import RequestStatus, assert_transition
+from services.requests.states import (
+    InvalidRequestTransitionError,
+    RequestStatus,
+    assert_transition,
+)
 
 TRANSITION_ACTIONS: dict[RequestStatus, AuditAction] = {
     RequestStatus.ACCEPTED: AuditAction.REQUEST_ACCEPTED,
@@ -56,6 +60,21 @@ def _notify_parties(
             notify(db, user_id, kind, TargetType.REQUEST, request.id)
 
 
+def _hold_parties(db: Session, request: Request) -> None:
+    """Lock the lawyer's profile and the client's user row before the request.
+
+    Lock order, everywhere: lawyer profile, users, intake, requests. Deleting an
+    account takes the same rows FOR UPDATE, so it and a status change wait for
+    each other instead of deadlocking. KEY SHARE is what the notification's and
+    the audit event's foreign keys would take later anyway.
+    """
+    for row in (
+        select(LawyerProfile.id).where(LawyerProfile.id == request.lawyer_id),
+        select(User.id).where(User.id == request.client_id),
+    ):
+        db.execute(row.with_for_update(read=True, key_share=True))
+
+
 def transition_request(
     db: Session,
     request: Request,
@@ -75,9 +94,14 @@ def transition_request(
     client is told the lawyer is no longer available). The caller commits.
 
     Raises:
-        InvalidRequestTransitionError: the move is not allowed.
+        InvalidRequestTransitionError: the move is not allowed, or the request
+            is gone because its client just deleted their data ("deleted").
     """
-    db.refresh(request, with_for_update=True)
+    _hold_parties(db, request)
+    try:
+        db.refresh(request, with_for_update=True)
+    except InvalidRequestError as exc:  # no such row any more
+        raise InvalidRequestTransitionError("deleted", target) from exc
     current = request.status
     assert_transition(current, target)
 
@@ -135,14 +159,22 @@ def decline_sent_requests(
     lawyer, or to this one again once they are back. Accepted requests and
     cases are untouched. Audit ``request.declined`` with ``{"reason_given":
     false, "system": true}``, by ``actor_id`` (the admin, or the lawyer
-    deleting their data). The caller commits, in the same transaction."""
+    deleting their data). The caller holds the lawyer's profile FOR UPDATE, so
+    no request can be added meanwhile, and commits in the same transaction."""
+    sent = (
+        Request.lawyer_id == lawyer_id,
+        Request.status == RequestStatus.SENT.value,
+    )
+    # The clients before their requests: see _hold_parties.
+    db.execute(
+        select(User.id)
+        .where(User.id.in_(select(Request.client_id).where(*sent)))
+        .with_for_update(read=True, key_share=True)
+    )
     pending = list(
         db.scalars(
             select(Request)
-            .where(
-                Request.lawyer_id == lawyer_id,
-                Request.status == RequestStatus.SENT.value,
-            )
+            .where(*sent)
             .order_by(Request.created_at, Request.id)
             .with_for_update()
         )

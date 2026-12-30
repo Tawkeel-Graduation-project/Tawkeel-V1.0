@@ -70,11 +70,11 @@ Every notification is written in the **same transaction** as the change it repor
 | Lawyer accepts | `transition_request` → accepted | client | `request_accepted` | `/client/requests/{intake_id}` |
 | Lawyer declines | `transition_request` → declined | client | `request_declined` | `/client/requests/{intake_id}` |
 | Platform declines (lawyer unverified, or the lawyer deleted their data) | `decline_sent_requests` → `transition_request(by_system=True)` | client | `request_lawyer_unavailable` | `/client/requests/{intake_id}` |
-| Request expires (SCRUM-575, not built) | `transition_request` → expired | client and lawyer | `request_expired` | as above, per role |
-| Client cancels (SCRUM-575, not built) | `transition_request` → cancelled | lawyer | `request_cancelled` | `/lawyer/requests/{request_id}` |
+| Request expires (`scripts.expire_requests`, SCRUM-575) | `transition_request` → expired | client and lawyer | `request_expired` | as above, per role |
+| Client cancels (`POST /client/requests/{id}/cancel`, SCRUM-575) | `transition_request` → cancelled | lawyer | `request_cancelled` | `/lawyer/requests/{request_id}` |
 | Verification approved (queue approve or `/verify`) | `services.lawyers.profile.set_verified` | lawyer | `verification_approved` | `/lawyer/profile` |
 | Verification rejected | `services.lawyers.verification.reject` | lawyer | `verification_rejected` | `/lawyer/profile` |
 
-Every status change of a request goes through `services.requests.service.transition_request`, so the cancel and expiry flows will notify without more code. Unverifying a lawyer sends the lawyer nothing (only their clients hear, through `request_lawyer_unavailable`).
+Every status change of a request goes through `services.requests.service.transition_request`, so the cancel and expiry flows notify without code of their own. Unverifying a lawyer sends the lawyer nothing (only their clients hear, through `request_lawyer_unavailable`).
 
 **Booking (SCRUM-381, not built):** no booking code exists, so nothing is emitted. When it lands, add its types to `NotificationType` (the marked place in `services/notifications/types.py`), their templates and targets, a migration for the type CHECK, and call `notify` in the same transaction as each booking change, for the other party only.

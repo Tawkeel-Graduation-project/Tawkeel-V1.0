@@ -87,6 +87,17 @@ def _get_lawyer_profile(db: Session, user: User) -> LawyerProfile:
     return profile
 
 
+def _own_locked_profile(db: Session, user: User) -> LawyerProfile:
+    """The same, locked: for every route that changes it or their schedule."""
+    profile = own_profile_for_update(db, user.id)
+    if profile is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Lawyer profile not found for authenticated user",
+        )
+    return profile
+
+
 @router.get("/profile", response_model=LawyerProfileResponse)
 def get_own_profile(
     db: Session = Depends(get_db),
@@ -107,7 +118,7 @@ def update_own_profile(
     422 for an invalid value, an unknown field (``verified`` included), or
     ``fee_min`` above ``fee_max`` after the update.
     """
-    profile = _get_lawyer_profile(db, current_user)
+    profile = _own_locked_profile(db, current_user)
     try:
         update_profile(
             db, profile, current_user, payload.model_dump(exclude_unset=True)
@@ -172,7 +183,7 @@ def replace_own_slots(
     """Replace the whole weekly set in one transaction. 422 if any slot is
     invalid (start >= end, not on 15 minutes, overlap, more than 50); the old
     set is then left as it was."""
-    profile = _get_lawyer_profile(db, current_user)
+    profile = _own_locked_profile(db, current_user)
     try:
         slots = [s.to_slot() for s in payload.slots]
         availability.replace_slots(db, profile, slots, actor_id=current_user.id)
@@ -193,7 +204,7 @@ def create_own_block(
     current_user: User = Depends(require_lawyer),
 ) -> BlockResponse:
     """Add time off (end after start, at most a year ahead)."""
-    profile = _get_lawyer_profile(db, current_user)
+    profile = _own_locked_profile(db, current_user)
     try:
         block = availability.add_block(
             db,
@@ -218,7 +229,7 @@ def delete_own_block(
     current_user: User = Depends(require_lawyer),
 ) -> None:
     """Remove one of the lawyer's own blocks (404 unknown, 403 someone else's)."""
-    profile = _get_lawyer_profile(db, current_user)
+    profile = _own_locked_profile(db, current_user)
     try:
         availability.delete_block(db, profile, block_id, actor_id=current_user.id)
     except availability.BlockNotFoundError as exc:
@@ -502,16 +513,6 @@ async def document_body(request: HTTPRequest) -> bytes:
         if len(data) > MAX_VERIFICATION_DOC_BYTES:
             raise _too_large()
     return bytes(data)
-
-
-def _own_locked_profile(db: Session, user: User) -> LawyerProfile:
-    profile = own_profile_for_update(db, user.id)
-    if profile is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Lawyer profile not found for authenticated user",
-        )
-    return profile
 
 
 def _locked(exc: VerificationConflictError) -> HTTPException:

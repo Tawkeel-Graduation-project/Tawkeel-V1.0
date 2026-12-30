@@ -9,7 +9,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import Depends, Header
@@ -22,13 +22,18 @@ from services.credits.service import (
     refund_credit,
 )
 from services.rag.chat import _start as start_chat
+from services.security.deletion import PROFILE_CLEARED
+from services.security.verification_storage import EncryptedVerificationStore
 from sqlalchemy import create_engine, delete, event, func, select, text
 from sqlalchemy.orm import Session
 
+from app.account.router import get_verification_store
 from app.auth.dependencies import get_current_user
 from app.auth.security import hash_password
 from app.core.config import get_settings
 from app.db.models import (
+    AvailabilityBlock,
+    AvailabilitySlot,
     CreditAccount,
     CreditLedger,
     LawyerProfile,
@@ -726,3 +731,150 @@ def test_scrum_560_a_deletion_while_the_client_asks(calls, credits, step, hold) 
     assert deletion.status_code == 200, deletion.text
     assert _left_behind(calls) == []
     assert _ledger(calls, credits)[0] == before + change
+
+
+# --- What a lawyer saves about themselves while deleting their data (SCRUM-560) -------
+
+
+@pytest.fixture
+def lawyer(calls, tmp_path):
+    """An empty profile that may still be edited, and a store for the documents."""
+    store = EncryptedVerificationStore(tmp_path, secret="x" * 32)
+    app.dependency_overrides[get_verification_store] = lambda: store
+    calls.store = store
+    with Session(calls.engine) as db:
+        profile = db.get(LawyerProfile, calls.profile)
+        profile.verified = False
+        profile.verification_status = "not_submitted"
+        for name in PROFILE_CLEARED:
+            setattr(profile, name, None)
+        user = db.get(User, calls.lawyer)
+        user.full_name = user.phone = None
+        starts = db.scalar(select(func.now())).replace(tzinfo=None)
+        block = AvailabilityBlock(
+            lawyer_id=profile.id, starts_at=starts, ends_at=starts + timedelta(days=1)
+        )
+        db.add(block)
+        db.commit()
+        calls.block = block.id
+    return calls.lawyer
+
+
+JPEG = b"\xff\xd8\xff\xe0an ID card"
+
+
+def _time_off() -> dict:
+    now = datetime.now(UTC)
+    return {
+        "start_at": now.isoformat(),
+        "end_at": (now + timedelta(hours=1)).isoformat(),
+        "reason": SECRET,
+    }
+
+
+# name -> (method, path, body, the statement after which it holds its locks)
+LAWYER_WRITES = {
+    "profile": (
+        "PATCH",
+        "/lawyer/profile",
+        lambda: {
+            "json": {
+                "full_name": SECRET,
+                "bio": SECRET,
+                "city": "طنطا",
+                "bar_card_number": "12345",
+            }
+        },
+        ("UPDATE lawyer_profiles",),
+    ),
+    "account": (
+        "PATCH",
+        "/me/account",
+        lambda: {"json": {"full_name": SECRET, "phone": "01012345678"}},
+        ("UPDATE users", "phone"),
+    ),
+    "time off": (
+        "POST",
+        "/lawyer/availability/blocks",
+        lambda: {"json": _time_off()},
+        ("INSERT INTO availability_blocks",),
+    ),
+    "end time off": (
+        "DELETE",
+        "/lawyer/availability/blocks/{block}",
+        dict,
+        ("DELETE FROM availability_blocks",),
+    ),
+    "weekly hours": (
+        "PUT",
+        "/lawyer/availability/slots",
+        lambda: {"json": {"slots": [{"weekday": 0, "start": "09:00", "end": "10:00"}]}},
+        ("INSERT INTO availability_slots",),
+    ),
+    "ID document": (
+        "PUT",
+        "/lawyer/verification/documents/id_front",
+        lambda: {"content": JPEG, "headers": {"Content-Type": "image/jpeg"}},
+        ("FROM lawyer_profiles", "FOR UPDATE"),
+    ),
+}
+
+
+def _lawyer_write(calls, name):
+    """(the last part of its path, the call, the statement to stop it at)"""
+    method, path, body, at = LAWYER_WRITES[name]
+    path = path.format(block=calls.block)
+
+    def write():
+        kwargs = body()
+        headers = {"who": str(calls.lawyer), **kwargs.pop("headers", {})}
+        return calls.http.request(method, path, headers=headers, **kwargs)
+
+    return path.rsplit("/", 1)[1], write, at
+
+
+def _lawyer_left_behind(calls) -> list[str]:
+    with Session(calls.engine) as db:
+        user = db.get(User, calls.lawyer)
+        profile = db.get(LawyerProfile, calls.profile)
+        assert user.deleted_at is not None
+        left = [n for n in ("full_name", "phone") if getattr(user, n) is not None]
+        left += [n for n in PROFILE_CLEARED if getattr(profile, n) is not None]
+        for model in (AvailabilityBlock, AvailabilitySlot):
+            if db.scalar(select(model.id).where(model.lawyer_id == profile.id)):
+                left.append(model.__tablename__)
+    return left + [
+        k for k, there in calls.store.present(calls.profile).items() if there
+    ]
+
+
+@pytest.mark.parametrize("hold", [0, 1.3])
+@pytest.mark.parametrize("name", LAWYER_WRITES)
+def test_scrum_560_a_lawyer_writes_just_before_their_deletion(
+    calls, lawyer, name, hold
+) -> None:
+    path, write, at = _lawyer_write(calls, name)
+
+    _, deletion = calls.meet(
+        path, write, lambda: calls.delete(lawyer), at=at, hold=hold
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert _lawyer_left_behind(calls) == []
+
+
+@pytest.mark.parametrize("hold", [0, 1.3])
+@pytest.mark.parametrize("at", [LOCKS_USER, ("DELETE FROM availability_blocks",)])
+@pytest.mark.parametrize("name", LAWYER_WRITES)
+def test_scrum_560_a_lawyer_writes_during_their_deletion(
+    calls, lawyer, name, at, hold
+) -> None:
+    _, write, _ = _lawyer_write(calls, name)
+
+    deletion, written = calls.meet(
+        "delete-data", lambda: calls.delete(lawyer), write, at=at, hold=hold
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert _lawyer_left_behind(calls) == []
+    assert written.status_code == 401, written.text

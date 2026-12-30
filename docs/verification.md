@@ -140,7 +140,7 @@ Show the badge when it is `true`. `declined_by_system: true` (on client requests
 
 ## Data deletion
 
-Deleting a lawyer's data clears the bar card number, the review dates, the reason and the note, resets the status to `not_submitted`, and removes the image files.
+Deleting a lawyer's data clears the bar card number, the review dates, the reason and the note, resets the status to `not_submitted`, and removes the image files. Whatever the lawyer saves about themselves (profile, account, documents, schedule) locks their profile, then their user row, as the deletion does: saved first, it is deleted too; sent after, it gets the 401 of a deleted user.
 
 ## The purge job
 

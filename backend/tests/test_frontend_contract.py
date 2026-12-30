@@ -168,6 +168,7 @@ _LAWYER_CASE_READS = (
     "updated_at",
 )
 _CHAT_READS = (
+    "credits_remaining",
     "conversation_id",
     "reply.kind",
     "reply.claims.text",
@@ -317,6 +318,14 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "/client/chat/stream",
         200,
         sends=("question", "conversation_id"),
+    ),
+    # Free questions left (SCRUM-543).
+    Call(
+        "chat/credits.ts",
+        "GET",
+        "/credits",
+        200,
+        reads=("balance", "monthly_allowance", "resets_at", "unlimited"),
     ),
     # --- intake, summary, approval, send (lib/intake/api.ts) -----------------
     Call(

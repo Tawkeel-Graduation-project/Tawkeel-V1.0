@@ -5,10 +5,11 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.models import Case, Request
+from app.db.models import Case, LawyerProfile, Request, User
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.requests.states import RequestStatus, assert_transition
@@ -66,6 +67,62 @@ class CaseExistsError(Exception):
     """A case already exists for this request (HTTP 409)."""
 
 
+class LawyerNotVerifiedError(Exception):
+    """An unverified lawyer can't accept a request (HTTP 409); declining and
+    reading history still work (SCRUM-550)."""
+
+
+def _lawyer_is_verified(db: Session, lawyer_id: uuid.UUID) -> bool:
+    """Read under FOR SHARE: waits for an unverify in progress (which holds
+    the profile FOR UPDATE and declines the lawyer's sent requests)."""
+    return bool(
+        db.scalar(
+            select(LawyerProfile.verified)
+            .join(User, LawyerProfile.user_id == User.id)
+            .where(LawyerProfile.id == lawyer_id, User.deleted_at.is_(None))
+            .with_for_update(read=True, of=LawyerProfile)
+        )
+    )
+
+
+def decline_sent_requests(
+    db: Session, lawyer_id: uuid.UUID, *, actor_id: uuid.UUID
+) -> list[Request]:
+    """The lawyer is no longer available (unverified, or deleted their data):
+    every request still ``sent`` to them is declined by the system
+    (``declined_by_system``), so its client can send the intake to another
+    lawyer, or to this one again once they are back. Accepted requests and
+    cases are untouched. Audit ``request.declined`` with ``{"reason_given":
+    false, "system": true}``, by ``actor_id`` (the admin, or the lawyer
+    deleting their data). The caller commits, in the same transaction."""
+    pending = list(
+        db.scalars(
+            select(Request)
+            .where(
+                Request.lawyer_id == lawyer_id,
+                Request.status == RequestStatus.SENT.value,
+            )
+            .order_by(Request.created_at, Request.id)
+            .with_for_update()
+        )
+    )
+    now = datetime.now(UTC)
+    for request in pending:
+        transition_request(
+            db,
+            request,
+            RequestStatus.DECLINED,
+            actor_id,
+            details={"reason_given": False, "system": True},
+        )
+        request.responded_at = now
+        request.decline_reason = None
+        request.declined_by_system = True
+        # TODO(SCRUM-571): notify(db, request.client_id, "request_declined",
+        # "request", request.id) so the client knows to send it elsewhere.
+    return pending
+
+
 def accept_request(db: Session, request: Request, *, actor_id: uuid.UUID) -> Case:
     """The lawyer accepts a ``sent`` request, which opens its case (SCRUM-359).
 
@@ -77,9 +134,12 @@ def accept_request(db: Session, request: Request, *, actor_id: uuid.UUID) -> Cas
     acceptance rolls back with the case.
 
     Raises:
+        LawyerNotVerifiedError: the lawyer is no longer verified (SCRUM-550).
         InvalidRequestTransitionError: the request is no longer ``sent``.
         CaseExistsError: the request already has a case.
     """
+    if not _lawyer_is_verified(db, request.lawyer_id):
+        raise LawyerNotVerifiedError("Only a verified lawyer can accept requests")
     transition_request(db, request, RequestStatus.ACCEPTED, actor_id)
     request.responded_at = datetime.now(UTC)
     case = Case(

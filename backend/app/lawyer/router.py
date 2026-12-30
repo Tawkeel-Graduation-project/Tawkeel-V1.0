@@ -30,6 +30,7 @@ from services.requests.inbox import (
 )
 from services.requests.service import (
     CaseExistsError,
+    LawyerNotVerifiedError,
     accept_request,
     decline_request,
 )
@@ -288,11 +289,18 @@ def accept_lawyer_request(
 ) -> LawyerRequestResponse:
     """Accept a request sent to this lawyer and open its case (SCRUM-347/359).
 
-    409 unless it is sent, or if the request already has a case.
+    409 unless it is sent, or if the request already has a case; 409
+    ``lawyer_not_verified`` once the lawyer is no longer verified (SCRUM-550):
+    they can still read their requests and decline.
     """
     req = verify_request_ownership(db, request_id, current_user)
     try:
         case = accept_request(db, req, actor_id=current_user.id)
+    except LawyerNotVerifiedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "lawyer_not_verified", "message": str(exc)},
+        ) from exc
     except InvalidRequestTransitionError as exc:
         raise _not_sent(exc) from exc
     except CaseExistsError as exc:

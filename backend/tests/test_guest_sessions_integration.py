@@ -1,5 +1,6 @@
 """Guest sessions, guest chat and isolation against PostgreSQL (SCRUM-538)."""
 
+import json
 import os
 import uuid
 from datetime import timedelta
@@ -16,6 +17,7 @@ from services.legal.registry import (
     GUEST_NOTICE,
     get_text,
 )
+from services.llm import fallback
 from services.llm.redaction.scope import current_scope
 from services.rag import chat as chat_svc
 from services.rag.presenter import AssistantReply, ReplyClaim, ReplyKind
@@ -327,6 +329,28 @@ def test_guest_stream_uses_the_same_path(client, db) -> None:
     assert '"type": "reply"' in lines[-1]
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+def test_guest_is_told_when_the_local_model_answered(client, stream) -> None:
+    async def local_answer(*_args, **_kwargs):
+        fallback._mark_degraded()  # what FallbackProvider does (SCRUM-487)
+
+    token = _start(client)
+    _accept(client, token)
+    with (
+        patch.object(chat_svc, "answer_question", local_answer),
+        patch.object(chat_svc, "present_outcome", return_value=answered()),
+    ):
+        resp = client.post(
+            "/guest/chat/stream" if stream else "/guest/chat",
+            json={"question": QUESTION},
+            headers=_auth(token),
+        )
+    assert resp.status_code == 200, resp.text
+    body = json.loads(resp.text.strip().splitlines()[-1])
+    assert (body["degraded"], body["notice_ar"]) == (True, fallback.NOTICE_AR)
+    assert body["credits_remaining"] is None  # guests aren't charged yet
+
+
 def test_quota_hook_runs_before_the_question_is_saved(client, db) -> None:
     from fastapi import HTTPException
 
@@ -618,3 +642,46 @@ def test_delete_guest_session_data_removes_chats_and_mappings(client, db) -> Non
         )
     ).all()
     _expect_401(client, token)
+
+
+def test_an_answer_finished_after_the_next_question_stays_after_its_own(db) -> None:
+    """Review fix (SCRUM-542): the client stopped the stream after a sentence
+    and asked again; the first answer is saved later but reads in order."""
+    user = User(
+        email=f"u-{uuid.uuid4().hex[:8]}@example.com",
+        role="client",
+        password_hash=hash_password("Password123!"),
+    )
+    db.add(user)
+    db.flush()
+    conversation = Conversation(id=uuid.uuid4(), user_id=user.id, type="qa")
+    db.add(conversation)
+    db.flush()
+    asked_at = db.scalar(select(func.now()))
+    first, second = (
+        Message(
+            id=uuid.uuid4(),
+            conversation_id=conversation.id,
+            sender="user",
+            content=text,
+            created_at=asked_at + timedelta(seconds=n),
+        )
+        for n, text in ((0, "س1"), (1, "س2"))
+    )
+    db.add_all([first, second])
+    db.commit()
+
+    chat_svc._finish(db, conversation.id, second.id, answered())  # A2 first
+    chat_svc._finish(db, conversation.id, first.id, answered())
+
+    rows = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(Message.created_at)
+    ).all()
+    assert [(m.sender, m.content) for m in rows] == [
+        ("user", "س1"),
+        ("assistant", chat_svc.reply_text(answered())),
+        ("user", "س2"),
+        ("assistant", chat_svc.reply_text(answered())),
+    ]

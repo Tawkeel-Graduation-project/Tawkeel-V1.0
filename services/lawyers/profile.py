@@ -19,6 +19,7 @@ from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.intake.niches import SELECTABLE_NICHES
 from services.lawyers.verification_states import VerificationStatus
+from services.requests.service import decline_sent_requests
 from services.security.verification_storage import delete_verification_document_rows
 
 NICHE_KEYS: tuple[str, ...] = tuple(n.value for n in SELECTABLE_NICHES)
@@ -160,8 +161,10 @@ def set_verified(
 ) -> tuple[LawyerProfile, User]:
     """Verify or unverify a lawyer; a no-op (no audit) if already so.
 
-    Unverifying only hides the lawyer from clients and blocks new requests:
-    existing requests and cases are not touched. The review status follows
+    Unverifying hides the lawyer from clients and blocks new requests; the
+    requests still ``sent`` to them are declined in the same transaction
+    (SCRUM-550), so their clients can send elsewhere. Accepted requests and
+    cases are not touched. The review status follows
     (SCRUM-548): verified -> approved; unverified -> not_submitted, because the
     images were deleted at approval and an unverify has no reason to show.
     Raises SelfReviewError if ``actor_id`` owns the profile.
@@ -196,6 +199,7 @@ def set_verified(
     profile.rejection_reason_code = profile.rejection_note = None
     if not verified:
         profile.submitted_at = None
+        decline_sent_requests(db, profile.id, actor_id=actor_id)
     # The image files are removed by the caller after its commit (SCRUM-556).
     delete_verification_document_rows(db, user.id)
     log_event(

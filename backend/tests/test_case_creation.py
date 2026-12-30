@@ -129,7 +129,12 @@ def test_app_engine_hides_sql_parameters_from_errors() -> None:
     [
         (
             ClientCaseResponse,
-            Case(id=uuid.uuid4(), request_id=uuid.uuid4(), status="open"),
+            Case(
+                id=uuid.uuid4(),
+                request_id=uuid.uuid4(),
+                lawyer_id=uuid.uuid4(),
+                status="open",
+            ),
         ),
         (
             LawyerCaseResponse,

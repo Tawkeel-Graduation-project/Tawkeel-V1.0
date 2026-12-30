@@ -28,6 +28,8 @@ from app.db.models import (
     Case,
     Consent,
     Conversation,
+    CreditAccount,
+    CreditLedger,
     Document,
     EmailToken,
     GuestSession,
@@ -46,7 +48,7 @@ from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.guest.deletion import delete_guest_session_data
 from services.lawyers.verification_states import VerificationStatus
-from services.requests.service import decline_request
+from services.requests.service import decline_sent_requests
 from services.requests.states import RequestStatus
 from services.security.verification_storage import EncryptedVerificationStore
 
@@ -112,6 +114,15 @@ POLICY: dict[str, tuple[str, str]] = {
         "guest sessions whose chats the user moved into the account (SCRUM-544)",
     ),
     "llm_usage": (ANONYMIZE, "user_id set to null; kept for budget accounting"),
+    "credit_accounts": (
+        ANONYMIZE,
+        "user_id set to null; the balance stays for accounting (SCRUM-542)",
+    ),
+    "credit_ledger": (
+        ANONYMIZE,
+        "append-only; linked to the user only through credit_accounts (now "
+        "anonymized); admins' notes cleared",
+    ),
     "llm_budget_alerts": (KEEP, "team-level spend, not linked to a user"),
 }
 
@@ -215,12 +226,15 @@ def delete_user_personal_data(
         DeletionRefusedError: an admin, or a lawyer with an open case.
     """
     now = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None)
+    # The profile first: the lock order in services.requests.service.
+    profile = db.scalar(
+        select(LawyerProfile).where(LawyerProfile.user_id == user_id).with_for_update()
+    )
     user = db.get(User, user_id, with_for_update=True)
     if user is None:
         raise LookupError("No such user")
     if user.role == "admin":
         raise DeletionRefusedError(ADMIN_NOT_DELETABLE)
-    profile = db.scalar(select(LawyerProfile).where(LawyerProfile.user_id == user_id))
     if profile is not None and open_case_exists(db, profile.id):
         raise DeletionRefusedError(OPEN_CASES)
 
@@ -335,18 +349,25 @@ def delete_user_personal_data(
         "llm_usage_anonymized",
         update(LlmUsage).where(LlmUsage.user_id == user_id).values(user_id=None),
     )
+    accounts = select(CreditAccount.id).where(CreditAccount.user_id == user_id)
+    run(
+        "credit_notes_cleared",  # the only change the ledger trigger allows
+        update(CreditLedger)
+        .where(CreditLedger.account_id.in_(accounts), CreditLedger.note.is_not(None))
+        .values(note=None),
+    )
+    run(
+        "credit_accounts_anonymized",
+        update(CreditAccount)
+        .where(CreditAccount.user_id == user_id)
+        .values(user_id=None),
+    )
 
     # 5. A lawyer: pending requests declined (clients can send again),
     # schedule deleted, profile emptied. Their clients' history stays.
     if profile is not None:
-        pending = db.scalars(
-            select(Request).where(
-                Request.lawyer_id == profile.id,
-                Request.status == RequestStatus.SENT.value,
-            )
-        ).all()
-        for request in pending:
-            decline_request(db, request, None, actor_id=user_id)
+        # Declined by the system, as for an unverify (SCRUM-550).
+        pending = decline_sent_requests(db, profile.id, actor_id=user_id)
         counts["requests_declined"] = len(pending)
         run(
             "availability_slots",

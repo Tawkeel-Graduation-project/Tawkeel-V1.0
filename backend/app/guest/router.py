@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import datetime, timedelta
 
 from fastapi import (
@@ -35,6 +35,7 @@ from services.guest.sessions import (
 )
 from services.legal.registry import CURRENT, GUEST_NOTICE, StaleVersionError
 from services.llm.exceptions import BudgetExceededError
+from services.llm.fallback import degraded_fields, track_degraded
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, bind_usage, check_budget
 from services.rag.answer_cache import AnswerCache
@@ -346,27 +347,35 @@ async def ask_legal_assistant_as_guest(
     usage_id = str(session.id)
     check_budget(guest_session_id=usage_id, purpose=CHAT)
     try:
-        conversation_id, reply = await ask(
-            db,
-            guest_session_id=session.id,
-            conversation=conversation,
-            question=payload.question.strip(),
-            embedder=embedder,
-            provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
-            rag=_rag_settings(settings),
-            cache=cache,
-        )
+        with track_degraded() as degraded:  # SCRUM-487
+            conversation_id, reply = await ask(
+                db,
+                guest_session_id=session.id,
+                conversation=conversation,
+                question=payload.question.strip(),
+                embedder=embedder,
+                provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+                rag=_rag_settings(settings),
+                cache=cache,
+            )
     except GuestSessionEndedError as exc:  # claimed since get_guest_session
         raise guest_session_invalid() from exc
     except GuestSessionBusyError as exc:
         raise guest_session_busy() from exc
-    return ChatResponse(conversation_id=conversation_id, reply=reply)
+    return ChatResponse(
+        conversation_id=conversation_id,
+        reply=reply,
+        **degraded_fields(degraded.used),
+    )
 
 
-async def _with_first(first: dict, rest: AsyncIterator[dict]) -> AsyncIterator[dict]:
-    yield first
-    async for event in rest:
-        yield event
+async def _with_first(first: dict, rest: AsyncGenerator[dict]) -> AsyncIterator[dict]:
+    try:
+        yield first
+        async for event in rest:
+            yield event
+    finally:  # the client left: stop the answer now, as the response expects
+        await rest.aclose()
 
 
 @router.post("/chat/stream")
@@ -386,13 +395,14 @@ async def ask_legal_assistant_stream_as_guest(
         check_budget(guest_session_id=usage_id, purpose=CHAT)
     except BudgetExceededError as exc:
         return chat_stream_error(exc)
+    bound = bind_usage(provider, guest_session_id=usage_id, purpose=CHAT)
     events = ask_stream(
         db,
         guest_session_id=session.id,
         conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+        provider=bound,
         rag=_rag_settings(settings),
         cache=cache,
     )
@@ -407,7 +417,7 @@ async def ask_legal_assistant_stream_as_guest(
     except Exception as exc:
         logger.exception("Guest chat stream failed (%s)", type(exc).__name__)
         return chat_stream_error(exc)
-    return chat_stream_response(_with_first(first, events))
+    return chat_stream_response(_with_first(first, events), bound)
 
 
 @router.get("/conversations", response_model=list[GuestConversationResponse])

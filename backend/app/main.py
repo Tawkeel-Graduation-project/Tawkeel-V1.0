@@ -9,6 +9,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
+from services.llm.factory import get_llm_provider
+from services.llm.fallback import FallbackProvider, warn_if_unreachable
 from services.rag.answer_cache import purge_legacy_answer_cache
 
 from app.account.router import router as account_router
@@ -27,6 +29,7 @@ from app.core.versioning import (
     api_path,
 )
 from app.core.warmup import start_warmup
+from app.credits.router import router as credits_router
 from app.db.session import dispose_probe_engine
 from app.guest.router import router as guest_router
 from app.health import keep_readiness_fresh
@@ -46,6 +49,9 @@ register_redaction(settings)  # before the lifespan checks the LLM config
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     check_config(settings)
+    provider = get_llm_provider(settings)
+    if isinstance(provider, FallbackProvider):  # SCRUM-487: warn, never fail
+        warn_if_unreachable(provider.fallback)
     # SCRUM-691: clear pre-v2 answer cache files containing raw question text
     # at startup, even when RAG_ANSWER_CACHE is disabled.
     purge_legacy_answer_cache(settings.rag_answer_cache_path)
@@ -73,7 +79,12 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Guest-Token"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Idempotency-Key",
+        "X-Guest-Token",
+    ],
 )
 
 
@@ -138,6 +149,7 @@ async def sensitive_validation_exception_handler(
             "/admin/",
             "/me/",
             "/guest/",
+            "/credits",
         )
     ):
         return await request_validation_exception_handler(request, exc)
@@ -170,6 +182,7 @@ for router, prefix in (
     (tools_router, "tools"),
     (llm_router, "llm"),
     (admin_router, "admin"),
+    (credits_router, "credits"),
 ):
     api.include_router(
         router, prefix=f"/{prefix}", tags=[prefix], dependencies=CONSENTED

@@ -42,6 +42,7 @@ AREAS = {
     "audit",
     "auth",
     "client",
+    "credits",
     "guest",
     "lawyer",
     "legal",

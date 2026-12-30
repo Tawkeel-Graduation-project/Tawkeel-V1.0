@@ -6,6 +6,7 @@ stream, intake, case summary) gets it from ``get_llm_provider``; each attempt
 records its own usage row (the local one costs 0).
 
 Falls back on (``should_fall_back``): the provider unavailable / 5xx, a
+malformed or empty response, or one cut short, a
 timeout or the total deadline, OpenAI rate limiting (429), the team's monthly
 budget (``budget_exceeded``), the outbound filter blocking the call
 (redaction failed), and auth/configuration errors at call time (logged as
@@ -21,7 +22,9 @@ start, unless ``LLM_API_BASE`` passes ``is_private_base``.
 
 A stream falls back only if the primary fails before its first chunk; after
 that the error is raised as before, so one answer never mixes two models. The
-breaker still counts that failure, and a stream is a success only once it ends.
+breaker still counts that failure, and a stream is a success only once it ends:
+with ``[DONE]`` or a finish reason, since a dropped connection can look like a
+normal end. The chat then fails that answer and gives the credit back.
 
 Circuit breaker (in memory, one per process, shared by every request): after
 ``threshold`` consecutive primary failures within ``window`` seconds, the
@@ -53,9 +56,9 @@ from services.llm.exceptions import (
     BudgetExceededError,
     InvalidPromptError,
     LLMConfigurationError,
+    LLMProviderError,
     ModelNotFoundError,
     OutboundBlockedError,
-    ProviderUnavailableError,
 )
 from services.llm.models import (
     LLMMessage,
@@ -79,10 +82,11 @@ def should_fall_back(exc: BaseException) -> bool:
     return isinstance(
         exc,
         (
-            ProviderUnavailableError,  # 5xx, network, timeout, deadline, 429
+            # 5xx, network, timeout, deadline, 429, 404, and a malformed or
+            # empty response body
+            LLMProviderError,
             OutboundBlockedError,
             LLMConfigurationError,  # auth (401/403), no price, ...
-            ModelNotFoundError,
         ),
     )
 

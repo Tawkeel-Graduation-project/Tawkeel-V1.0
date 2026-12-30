@@ -90,4 +90,4 @@ docs/       Setup, configuration and design documents, evaluation reports
 
 ## Status
 
-Graduation project, in development. Known limitations: the law corpus is Labour Law No. 12 of 2003, which was replaced by Law No. 14 of 2025; on a CPU-only machine an answer takes 25–30 seconds; uploaded documents are not stored yet. See [docs/ai-features.md](docs/ai-features.md).
+Graduation project, in development. Known limitations: the assistant answers from one law only by default, Labour Law No. 14 of 2025, and no lawyer has checked its text or the answers; on a CPU-only machine an answer takes 25–30 seconds; uploaded documents are not stored yet. See [docs/ai-features.md](docs/ai-features.md).

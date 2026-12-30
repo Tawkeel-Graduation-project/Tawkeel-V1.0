@@ -201,15 +201,16 @@ What this shows:
 - **These laws don't hurt the others.** No labour, consumer, personal data or Civil Code question lost its article. In 5 labour questions a personal status article took one of the chat's 3 places, but never the right article's.
 - **The chat answers too few personal status questions.** Of its 11 misses:
   - **7 are refused**, because the best score is below 0.40. In 4 of them the right article was already in the top 3 (ps07, ps09, ps15, ps16). The questions are in dialect («جوزي اتجوز عليا») and the articles in formal Arabic.
-  - **4 are not refused, but other articles come first** (ps03, ps17, ps19, ps20). The subject is spread over five laws, and Hit@k only looks inside the right one.
+  - **4 are not refused, but other articles come first.** In ps03, ps17 and ps19 they come mostly from other laws, because the subject is spread over five laws. In ps20 they are neighbours of the right article (73, 74 and 75 before 72).
 - **Raising `RETRIEVAL_MIN_SCORE` to 0.43 (#567) would make it slightly worse:** 9 refused and 14/26. That value was measured on labour questions only.
-- **Hit@5 is the best case:** it assumes the chat already knows which law to search.
+- **Hit@k looks inside the right law only,** so it is higher than what the chat gets. It is not an upper limit either: it filters a limited list of nearest articles from all laws, so some questions had fewer than 5 to score (ps16 had 2). A search inside one law could do better.
 
 Full output: `backend/data/eval/results/retrieval_*_8laws.json` and `retrieval_*_9laws.json`.
 
 ### Limits
 
 - **Don't load for users yet:** 58% is low, and the bill may replace the laws.
+- **3 مكررة of 25/1920 may not be in force.** Law 25/1929 doesn't list it among the repealed articles, but its art. 18 covers the same subject. The record says both; keeping it is our reading.
 - **The list of amendments and rulings may be incomplete.** It comes from web searches and manshurat's pages, not an official register.
 - **Marriage and divorce rules here are for Muslims.** Law 1/2000 (issuing art. 3) sends non-Muslim couples of the same sect to their own rules. Those are not included, and the chat would not know to say so.
 - **Not included:** wills (71/1946), guardianship of property (119/1952) and ministers' decisions.

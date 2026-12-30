@@ -69,14 +69,16 @@ from app.client.schemas import ChatRequest, ChatResponse
 from app.core.config import Settings, get_settings
 from app.core.error_tracking import report_error
 from app.core.timestamps import UTCDateTime
+from app.credits.charging import QuestionCharge
 from app.db.models import Conversation, GuestSession, User
 from app.db.session import get_db
 from app.guest.dependencies import (
     get_guest_session,
     guest_session_busy,
     guest_session_invalid,
+    require_guest_notice,
 )
-from app.guest.quota import enforce_guest_question_quota
+from app.guest.quota import get_guest_question_charge
 
 logger = logging.getLogger(__name__)
 
@@ -337,16 +339,19 @@ def _chat_conversation(
 async def ask_legal_assistant_as_guest(
     payload: ChatRequest,
     db: Session = Depends(get_db),
-    session: GuestSession = Depends(enforce_guest_question_quota),
+    session: GuestSession = Depends(require_guest_notice),
     settings: Settings = Depends(get_settings),
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_guest_question_charge),
 ) -> ChatResponse:
-    """Same as ``POST /client/chat``, for a guest who accepted the notice."""
+    """Same as ``POST /client/chat``, for a guest who accepted the notice. Costs
+    one of the session's free questions (SCRUM-542)."""
     conversation = _chat_conversation(db, session, payload)
     usage_id = str(session.id)
     check_budget(guest_session_id=usage_id, purpose=CHAT)
+    credit.charge(conversation.id if conversation else None)
     try:
         with track_degraded() as degraded:  # SCRUM-487
             conversation_id, reply = await ask(
@@ -359,13 +364,17 @@ async def ask_legal_assistant_as_guest(
                 rag=_rag_settings(settings),
                 cache=cache,
             )
-    except GuestSessionEndedError as exc:  # claimed since get_guest_session
-        raise guest_session_invalid() from exc
-    except GuestSessionBusyError as exc:
-        raise guest_session_busy() from exc
+    except BaseException as exc:
+        credit.settle(None)
+        if isinstance(exc, GuestSessionEndedError):  # claimed since get_guest_session
+            raise guest_session_invalid() from exc
+        if isinstance(exc, GuestSessionBusyError):
+            raise guest_session_busy() from exc
+        raise
     return ChatResponse(
         conversation_id=conversation_id,
         reply=reply,
+        credits_remaining=credit.settle(reply.kind, conversation_id),
         **degraded_fields(degraded.used),
     )
 
@@ -383,11 +392,12 @@ async def _with_first(first: dict, rest: AsyncGenerator[dict]) -> AsyncIterator[
 async def ask_legal_assistant_stream_as_guest(
     payload: ChatRequest,
     db: Session = Depends(get_db),
-    session: GuestSession = Depends(enforce_guest_question_quota),
+    session: GuestSession = Depends(require_guest_notice),
     settings: Settings = Depends(get_settings),
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_guest_question_charge),
 ):
     """Same as ``POST /client/chat/stream``, for a guest who accepted the notice."""
     conversation = _chat_conversation(db, session, payload)
@@ -396,6 +406,8 @@ async def ask_legal_assistant_stream_as_guest(
         check_budget(guest_session_id=usage_id, purpose=CHAT)
     except BudgetExceededError as exc:
         return chat_stream_error(exc)
+    # Before the stream starts, so a refusal is plain JSON with its status.
+    remaining = credit.charge(conversation.id if conversation else None)
     bound = bind_usage(provider, guest_session_id=usage_id, purpose=CHAT)
     events = ask_stream(
         db,
@@ -406,21 +418,25 @@ async def ask_legal_assistant_stream_as_guest(
         provider=bound,
         rag=_rag_settings(settings),
         cache=cache,
+        on_left=credit.settle,
     )
     # The question is saved before the first event. Wait for that here, while the
     # response can still be a 401: once streaming starts the status is 200.
     try:
         first = await anext(events)
-    except GuestSessionEndedError as exc:  # claimed since get_guest_session
-        raise guest_session_invalid() from exc
-    except GuestSessionBusyError as exc:
-        raise guest_session_busy() from exc
-    except Exception as exc:
+    except BaseException as exc:
+        credit.settle(None)  # no response yet, so nothing else gives it back
+        if isinstance(exc, GuestSessionEndedError):  # claimed since get_guest_session
+            raise guest_session_invalid() from exc
+        if isinstance(exc, GuestSessionBusyError):
+            raise guest_session_busy() from exc
+        if not isinstance(exc, Exception):  # cancelled
+            raise
         logger.exception("Guest chat stream failed (%s)", type(exc).__name__)
         if not isinstance(exc, LLMError):  # as in chat_stream_response
             report_error(exc)
         return chat_stream_error(exc)
-    return chat_stream_response(_with_first(first, events), bound)
+    return chat_stream_response(_with_first(first, events), bound, credit, remaining)
 
 
 @router.get("/conversations", response_model=list[GuestConversationResponse])

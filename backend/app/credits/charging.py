@@ -8,8 +8,8 @@ refuses with 402 ``credits_exhausted`` or 409 ``duplicate_request``.
 else (a failure, an exception, a disconnect, a clarification question)
 gives it back. If the server stops before ``settle()``, or settling fails,
 the charge stays open and is given back later (``STALE_AFTER`` in
-services.credits.service). Guest chat will use the same class with
-``Subject.guest(...)``; see docs/credits.md.
+services.credits.service). Guest chat uses the same class with
+``Subject.guest(...)`` (app.guest.quota); see docs/credits.md.
 """
 
 import logging

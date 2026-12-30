@@ -408,9 +408,7 @@ _STORED_CASE_SCAN_RE = re.compile(
     rf"|{_CASE_NUM_PART}{_CASE_SLASH_SEP}(?:{_DIGIT}){{2,4}}(?!{_DIGIT})"
     rf"|(?:{_DIGIT}){{4}}{_CASE_SLASH_SEP}{_CASE_DIGIT_CORE}(?!{_DIGIT}))"
 )
-_COORD_CASE_MEMBER_PAT = (
-    rf"\d{{1,7}}(?:\s*/\s*\d{{1,7}})?{_CASE_MID_COURT_OPT}"
-)
+_COORD_CASE_MEMBER_PAT = rf"\d{{1,7}}(?:\s*/\s*\d{{1,7}})?{_CASE_MID_COURT_OPT}"
 _COORD_CASE_SPLIT_RE = re.compile(
     rf"^({_COORD_CASE_MEMBER_PAT}(?:\s*(?:،\s*و|و|،)\s*{_COORD_CASE_MEMBER_PAT})+)"
     rf"\s*((?:ل{_MARKS})?(?:س{_MARKS}ن{_MARKS}[ةه]|ع{_MARKS}ا{_MARKS}م)"
@@ -456,9 +454,7 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
     if not norm:
         return None
     if entity_type in _DIGIT_ONLY and norm.isdigit():
-        body = rf"[ \t\u00a0{INVIS_BIDI_CHARS}\-]*".join(
-            _digit_class(d) for d in norm
-        )
+        body = rf"[ \t\u00a0{INVIS_BIDI_CHARS}\-]*".join(_digit_class(d) for d in norm)
         return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
     if entity_type is EntityType.IBAN:
         body = _IBAN_VALUE_SEP.join(_char_pattern(ch) for ch in norm)
@@ -955,9 +951,7 @@ _CASE_KEY_COURT_RE = re.compile(
     r"^(\d+(?:/\d+)?) (?:(?!و(?:\s|$))[\u0621-\u064a0-9]+\s)+لسنه (\d{2,4})( ق)?$"
 )
 _CASE_KEY_RTL_RE = re.compile(r"^((?:19|20)\d{2})[/\-\u2013\\]0*([1-9]\d{0,6})$")
-_CASE_KEY_YR_YR_RE = re.compile(
-    r"^((?:19|20)\d{2})[/\-\u2013\\]((?:19|20)\d{2})$"
-)
+_CASE_KEY_YR_YR_RE = re.compile(r"^((?:19|20)\d{2})[/\-\u2013\\]((?:19|20)\d{2})$")
 
 
 def _bare_case_key(canon_key: str) -> str | None:

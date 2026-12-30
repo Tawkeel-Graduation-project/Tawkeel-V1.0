@@ -155,27 +155,165 @@ _ISO_IBAN_LENGTHS: dict[str, int] = {
     "YE": 30,
 }
 
-_INTL_IBAN_PREFIX_RE = re.compile(
-    rf"([A-Za-z]{{2}}){_IBAN_SEP}(\d){_IBAN_SEP}(\d)"
-)
+_INTL_IBAN_PREFIX_RE = re.compile(rf"([A-Za-z]{{2}}){_IBAN_SEP}(\d){_IBAN_SEP}(\d)")
 _ISO_CURRENCY_SUFFIXES = frozenset(
     {
-        "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
-        "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL",
-        "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP", "CNY",
-        "COP", "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD", "EGP",
-        "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD",
-        "GNF", "GTQ", "GYD", "HKD", "HNL", "HRK", "HTG", "HUF", "IDR", "ILS",
-        "INR", "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR",
-        "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD",
-        "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU",
-        "MUR", "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK",
-        "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG",
-        "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK",
-        "SGD", "SHP", "SLE", "SLL", "SOS", "SRD", "SSP", "STN", "SYP", "SZL",
-        "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH",
-        "UGX", "USD", "UYU", "UZS", "VES", "VND", "VUV", "WST", "XAF", "XCD",
-        "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWL",
+        "AED",
+        "AFN",
+        "ALL",
+        "AMD",
+        "ANG",
+        "AOA",
+        "ARS",
+        "AUD",
+        "AWG",
+        "AZN",
+        "BAM",
+        "BBD",
+        "BDT",
+        "BGN",
+        "BHD",
+        "BIF",
+        "BMD",
+        "BND",
+        "BOB",
+        "BRL",
+        "BSD",
+        "BTN",
+        "BWP",
+        "BYN",
+        "BZD",
+        "CAD",
+        "CDF",
+        "CHF",
+        "CLP",
+        "CNY",
+        "COP",
+        "CRC",
+        "CUP",
+        "CVE",
+        "CZK",
+        "DJF",
+        "DKK",
+        "DOP",
+        "DZD",
+        "EGP",
+        "ERN",
+        "ETB",
+        "EUR",
+        "FJD",
+        "FKP",
+        "GBP",
+        "GEL",
+        "GHS",
+        "GIP",
+        "GMD",
+        "GNF",
+        "GTQ",
+        "GYD",
+        "HKD",
+        "HNL",
+        "HRK",
+        "HTG",
+        "HUF",
+        "IDR",
+        "ILS",
+        "INR",
+        "IQD",
+        "IRR",
+        "ISK",
+        "JMD",
+        "JOD",
+        "JPY",
+        "KES",
+        "KGS",
+        "KHR",
+        "KMF",
+        "KPW",
+        "KRW",
+        "KWD",
+        "KYD",
+        "KZT",
+        "LAK",
+        "LBP",
+        "LKR",
+        "LRD",
+        "LSL",
+        "LYD",
+        "MAD",
+        "MDL",
+        "MGA",
+        "MKD",
+        "MMK",
+        "MNT",
+        "MOP",
+        "MRU",
+        "MUR",
+        "MVR",
+        "MWK",
+        "MXN",
+        "MYR",
+        "MZN",
+        "NAD",
+        "NGN",
+        "NIO",
+        "NOK",
+        "NPR",
+        "NZD",
+        "OMR",
+        "PAB",
+        "PEN",
+        "PGK",
+        "PHP",
+        "PKR",
+        "PLN",
+        "PYG",
+        "QAR",
+        "RON",
+        "RSD",
+        "RUB",
+        "RWF",
+        "SAR",
+        "SBD",
+        "SCR",
+        "SDG",
+        "SEK",
+        "SGD",
+        "SHP",
+        "SLE",
+        "SLL",
+        "SOS",
+        "SRD",
+        "SSP",
+        "STN",
+        "SYP",
+        "SZL",
+        "THB",
+        "TJS",
+        "TMT",
+        "TND",
+        "TOP",
+        "TRY",
+        "TTD",
+        "TWD",
+        "TZS",
+        "UAH",
+        "UGX",
+        "USD",
+        "UYU",
+        "UZS",
+        "VES",
+        "VND",
+        "VUV",
+        "WST",
+        "XAF",
+        "XCD",
+        "XOF",
+        "XPF",
+        "YER",
+        "ZAR",
+        "ZMW",
+        "ZWL",
     }
 )
 
@@ -885,9 +1023,9 @@ def _find_intl_ibans(norm: str, text: str, eg_index: _IntervalIndex) -> list[Spa
         has_attached_iban_prefix = m.start() >= 4 and (
             norm[m.start() - 4 : m.start()].upper() == "IBAN"
         )
-        if (
-            has_attached_iban_prefix or has_attached_currency_suffix
-        ) and _iban_mod97(compact) != 1:
+        if (has_attached_iban_prefix or has_attached_currency_suffix) and _iban_mod97(
+            compact
+        ) != 1:
             continue
         if _iban_mod97(compact) != 1 and not _has_iban_cue_before(norm, m.start()):
             continue
@@ -1555,10 +1693,9 @@ def is_stored_case_number_allowed(
             raw_slash_cue
         )
         if m_nc is not None:
-            if (
-                not _STORED_COURT_SUFFIX_RE.match(after_window)
-                and not _CASE_FOLLOWUP_TAIL_RE.match(after_window)
-            ):
+            if not _STORED_COURT_SUFFIX_RE.match(
+                after_window
+            ) and not _CASE_FOLLOWUP_TAIL_RE.match(after_window):
                 return False
         is_yr_range = _is_date_or_year_range_slash(folded_norm, start, end)
         is_day_mo = _is_plausible_day_month_slash(folded_norm, start, end)
@@ -1600,9 +1737,7 @@ def is_stored_case_number_allowed(
             after_window
         ):
             return False
-    if _has_latin_law_without_case_override(
-        folded_norm, start, end, is_slash=is_slash
-    ):
+    if _has_latin_law_without_case_override(folded_norm, start, end, is_slash=is_slash):
         return False
     if not any(ch.isalpha() for ch in fast_pre):
         return True
@@ -1632,13 +1767,10 @@ def is_stored_case_number_allowed(
                 stored_mode=True,
             )
         )
-        allows_cross_comma = (
-            is_law_list_item
-            or (
-                re.fullmatch(r"ب?رقم", after_comma.strip()) is not None
-                and re.search(r"\d\s*$", before_comma) is None
-                and _CASE_CTX_RE.search(before_comma) is None
-            )
+        allows_cross_comma = is_law_list_item or (
+            re.fullmatch(r"ب?رقم", after_comma.strip()) is not None
+            and re.search(r"\d\s*$", before_comma) is None
+            and _CASE_CTX_RE.search(before_comma) is None
         )
         if not allows_cross_comma:
             return True

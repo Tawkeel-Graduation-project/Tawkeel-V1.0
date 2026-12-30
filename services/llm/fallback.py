@@ -22,7 +22,9 @@ start, unless ``LLM_API_BASE`` passes ``is_private_base``.
 
 A stream falls back only if the primary fails before its first chunk; after
 that the error is raised as before, so one answer never mixes two models. The
-breaker still counts that failure, and a stream is a success only once it ends.
+breaker still counts that failure, and a stream is a success only once it ends:
+with ``[DONE]`` or a finish reason, since a dropped connection can look like a
+normal end. The chat then fails that answer and gives the credit back.
 
 Circuit breaker (in memory, one per process, shared by every request): after
 ``threshold`` consecutive primary failures within ``window`` seconds, the

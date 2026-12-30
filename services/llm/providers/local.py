@@ -42,6 +42,9 @@ from services.llm.provider import BaseLLMProvider
 # A longer list is cut, so it no longer parses and the health check says no.
 MAX_MODELS_BYTES = 1_000_000
 
+# Server-sent event lines that carry no data (":" starts a comment).
+SSE_OTHER_FIELDS = (":", "event:", "id:", "retry:")
+
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
@@ -325,40 +328,52 @@ class LocalLLMProvider(BaseLLMProvider):
 
         finish_reason: str | None = None
         usage: TokenUsage | None = None
+        answered = done = False
 
         with resp:
             for raw_line in self._lines(resp):
-                line = raw_line.decode("utf-8").strip()
-                if not line or line.startswith(":"):
-                    continue
-                if line.startswith("data: "):
-                    data_str = line[6:].strip()
-                else:
-                    data_str = line
-
-                if data_str == "[DONE]":
-                    break
-
                 try:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line or line.startswith(SSE_OTHER_FIELDS):
+                        continue
+                    data_str = line.removeprefix("data:").strip()
+                    if data_str == "[DONE]":
+                        done = True
+                        break
                     chunk_json = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
+                    error = chunk_json.get("error")
+                    choices = chunk_json.get("choices") or []
+                    choice = choices[0] if choices else {}
+                    content = (choice.get("delta") or {}).get("content")
+                    chunk = LLMStreamChunk(delta=content or "", is_complete=False)
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    usage_data = chunk_json.get("usage")
+                    if usage_data:
+                        usage = TokenUsage(
+                            prompt_tokens=usage_data.get("prompt_tokens", 0),
+                            completion_tokens=usage_data.get("completion_tokens", 0),
+                            total_tokens=usage_data.get("total_tokens", 0),
+                        )
+                except (ValueError, TypeError, AttributeError, LookupError) as exc:
+                    # Skipping it would lose text without anyone knowing.
+                    raise ProviderUnavailableError(
+                        f"{self._label} sent a malformed stream event"
+                    ) from exc
 
-                choices = chunk_json.get("choices", [])
-                if choices:
-                    delta_content = choices[0].get("delta", {}).get("content", "")
-                    if delta_content:
-                        yield LLMStreamChunk(delta=delta_content, is_complete=False)
-                    if choices[0].get("finish_reason"):
-                        finish_reason = choices[0].get("finish_reason")
-
-                usage_data = chunk_json.get("usage")
-                if usage_data:
-                    usage = TokenUsage(
-                        prompt_tokens=usage_data.get("prompt_tokens", 0),
-                        completion_tokens=usage_data.get("completion_tokens", 0),
-                        total_tokens=usage_data.get("total_tokens", 0),
+                if error is not None:  # Ollama still sends [DONE] after one
+                    raise ProviderUnavailableError(
+                        f"{self._label} reported an error in the stream"
                     )
+                answered = answered or bool(choices)
+                if chunk.delta:
+                    yield chunk
+
+        # A dropped connection can look like a normal end of the body, so only
+        # the server's own end marker makes the answer a complete one.
+        if not answered:
+            raise ProviderUnavailableError(f"No choices streamed from {self._label}")
+        if not done and finish_reason is None:
+            raise ProviderUnavailableError(f"{self._label} stream ended early")
 
         yield LLMStreamChunk(
             delta="",

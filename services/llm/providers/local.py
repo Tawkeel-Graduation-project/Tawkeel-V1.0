@@ -10,6 +10,7 @@ exponential backoff (or the server's ``Retry-After``) up to ``max_attempts``
 import asyncio
 import contextvars
 import email.utils
+import http.client
 import json
 import logging
 import threading
@@ -38,6 +39,12 @@ from services.llm.models import (
 )
 from services.llm.provider import BaseLLMProvider
 
+# A longer list is cut, so it no longer parses and the health check says no.
+MAX_MODELS_BYTES = 1_000_000
+
+# Server-sent event lines that carry no data (":" starts a comment).
+SSE_OTHER_FIELDS = (":", "event:", "id:", "retry:")
+
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
@@ -46,6 +53,15 @@ def _is_timeout(exc: BaseException) -> bool:
     return isinstance(exc, TimeoutError) or isinstance(
         getattr(exc, "reason", None), TimeoutError
     )
+
+
+def _http_errors_as_resets(call: Callable[[], T]) -> T:
+    """``http.client`` errors (IncompleteRead, BadStatusLine) aren't OSErrors:
+    a body cut short is retried and reported like a reset connection."""
+    try:
+        return call()
+    except http.client.HTTPException as exc:
+        raise ConnectionResetError(type(exc).__name__) from exc
 
 
 def _is_retryable(exc: OSError) -> bool:
@@ -108,10 +124,13 @@ class LocalLLMProvider(BaseLLMProvider):
     def model_name(self) -> str:
         return self._model_name
 
+    def _api_url(self, path: str) -> str:
+        """``path`` under ``/v1``; the configured base may already end with it."""
+        base = self.api_base
+        return f"{base}/{path}" if base.endswith("/v1") else f"{base}/v1/{path}"
+
     def _chat_url(self) -> str:
-        if self.api_base.endswith("/v1"):
-            return f"{self.api_base}/chat/completions"
-        return f"{self.api_base}/v1/chat/completions"
+        return self._api_url("chat/completions")
 
     def _auth_headers(self) -> dict[str, str]:
         headers = {"User-Agent": "Tawkeel-LLM-Local/1.0"}
@@ -179,7 +198,7 @@ class LocalLLMProvider(BaseLLMProvider):
         attempt = 1
         while True:
             try:
-                return call()
+                return _http_errors_as_resets(call)
             except OSError as exc:  # HTTPError, URLError, timeouts, resets
                 error = self._map_error(exc)
                 if attempt >= self.max_attempts or not _is_retryable(exc):
@@ -309,40 +328,52 @@ class LocalLLMProvider(BaseLLMProvider):
 
         finish_reason: str | None = None
         usage: TokenUsage | None = None
+        answered = done = False
 
         with resp:
             for raw_line in self._lines(resp):
-                line = raw_line.decode("utf-8").strip()
-                if not line or line.startswith(":"):
-                    continue
-                if line.startswith("data: "):
-                    data_str = line[6:].strip()
-                else:
-                    data_str = line
-
-                if data_str == "[DONE]":
-                    break
-
                 try:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line or line.startswith(SSE_OTHER_FIELDS):
+                        continue
+                    data_str = line.removeprefix("data:").strip()
+                    if data_str == "[DONE]":
+                        done = True
+                        break
                     chunk_json = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
+                    error = chunk_json.get("error")
+                    choices = chunk_json.get("choices") or []
+                    choice = choices[0] if choices else {}
+                    content = (choice.get("delta") or {}).get("content")
+                    chunk = LLMStreamChunk(delta=content or "", is_complete=False)
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    usage_data = chunk_json.get("usage")
+                    if usage_data:
+                        usage = TokenUsage(
+                            prompt_tokens=usage_data.get("prompt_tokens", 0),
+                            completion_tokens=usage_data.get("completion_tokens", 0),
+                            total_tokens=usage_data.get("total_tokens", 0),
+                        )
+                except (ValueError, TypeError, AttributeError, LookupError) as exc:
+                    # Skipping it would lose text without anyone knowing.
+                    raise ProviderUnavailableError(
+                        f"{self._label} sent a malformed stream event"
+                    ) from exc
 
-                choices = chunk_json.get("choices", [])
-                if choices:
-                    delta_content = choices[0].get("delta", {}).get("content", "")
-                    if delta_content:
-                        yield LLMStreamChunk(delta=delta_content, is_complete=False)
-                    if choices[0].get("finish_reason"):
-                        finish_reason = choices[0].get("finish_reason")
-
-                usage_data = chunk_json.get("usage")
-                if usage_data:
-                    usage = TokenUsage(
-                        prompt_tokens=usage_data.get("prompt_tokens", 0),
-                        completion_tokens=usage_data.get("completion_tokens", 0),
-                        total_tokens=usage_data.get("total_tokens", 0),
+                if error is not None:  # Ollama still sends [DONE] after one
+                    raise ProviderUnavailableError(
+                        f"{self._label} reported an error in the stream"
                     )
+                answered = answered or bool(choices)
+                if chunk.delta:
+                    yield chunk
+
+        # A dropped connection can look like a normal end of the body, so only
+        # the server's own end marker makes the answer a complete one.
+        if not answered:
+            raise ProviderUnavailableError(f"No choices streamed from {self._label}")
+        if not done and finish_reason is None:
+            raise ProviderUnavailableError(f"{self._label} stream ended early")
 
         yield LLMStreamChunk(
             delta="",
@@ -357,6 +388,10 @@ class LocalLLMProvider(BaseLLMProvider):
             yield from resp
         except OSError as exc:
             raise self._map_error(exc) from exc
+        except http.client.HTTPException as exc:  # e.g. IncompleteRead
+            raise ProviderUnavailableError(
+                f"{self._label} stream was cut short ({type(exc).__name__})"
+            ) from exc
 
     async def astream(
         self,
@@ -402,20 +437,20 @@ class LocalLLMProvider(BaseLLMProvider):
             await worker_task
 
     async def health_check(self) -> bool:
+        """The server lists the configured model. A server that is up without it
+        can't answer, so there is no fallback to the bare URL."""
+
         def _check() -> bool:
             try:
-                url = f"{self.api_base}/v1/models"
-                req = urllib.request.Request(url, headers=self._auth_headers())
-                with urllib.request.urlopen(req, timeout=3.0) as resp:
-                    return resp.status in (200, 204)
+                req = urllib.request.Request(
+                    self._api_url("models"), headers=self._auth_headers()
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    answer = json.loads(resp.read(MAX_MODELS_BYTES))
+                listed = {model["id"] for model in answer["data"]}
             except Exception:
-                try:
-                    req = urllib.request.Request(
-                        self.api_base, headers={"User-Agent": "Tawkeel-LLM/1.0"}
-                    )
-                    with urllib.request.urlopen(req, timeout=3.0) as resp:
-                        return resp.status in (200, 204)
-                except Exception:
-                    return False
+                return False
+            # Ollama lists "qwen2.5" as "qwen2.5:latest".
+            return bool(listed & {self._model_name, f"{self._model_name}:latest"})
 
         return await asyncio.to_thread(_check)

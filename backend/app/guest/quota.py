@@ -1,25 +1,29 @@
-"""Free-question quota hook for guests (SCRUM-538 -> SCRUM-490).
+"""The guest's free-question quota (SCRUM-542, story SCRUM-490).
 
-SCRUM-490 (free-question quota and credits ledger) plugs in here. Both guest
-chat endpoints (``POST /guest/chat`` and ``/guest/chat/stream``) call this
-after the session, rate-limit and notice checks and BEFORE the question is
-saved or any model is called. Raise an ``HTTPException`` (for example 402 or
-429 with ``{"code", "message_ar", "retryable"}``) to refuse the question.
+Both guest chat endpoints (``POST /guest/chat`` and ``/guest/chat/stream``)
+depend on this after the session, rate-limit and notice checks. The route then
+charges after its budget check and BEFORE the question is saved or any model is
+called: 402 ``credits_exhausted`` with ``login_required: true`` when the
+session's ``CREDITS_GUEST_GRANT`` questions are used up. See docs/credits.md.
 """
 
 from __future__ import annotations
 
 from fastapi import Depends
+from services.credits.service import Subject
 from sqlalchemy.orm import Session
 
+from app.credits.charging import QuestionCharge, idempotency_key
 from app.db.models import GuestSession
 from app.db.session import get_db
 from app.guest.dependencies import require_guest_notice
 
 
-def enforce_guest_question_quota(
+def get_guest_question_charge(
     session: GuestSession = Depends(require_guest_notice),
     db: Session = Depends(get_db),
-) -> GuestSession:
-    """No quota yet: every question is allowed (SCRUM-490 replaces this)."""
-    return session
+    key: str = Depends(idempotency_key),
+) -> QuestionCharge:
+    """This session's charge for one question, not charged yet. The subject is
+    the id ``llm_usage.guest_session_id`` stores too."""
+    return QuestionCharge(db, Subject.guest(str(session.id)), key)

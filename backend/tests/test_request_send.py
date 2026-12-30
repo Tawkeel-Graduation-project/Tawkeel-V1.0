@@ -69,6 +69,7 @@ def _send(db: Mock, run: Workflow, lawyer, history=()):
     with (
         patch("services.requests.send.get_run", return_value=run),
         patch("services.requests.send.intake_requests", return_value=list(history)),
+        patch("services.requests.send._check_limits"),  # needs a real database
         patch("services.requests.send.log_event") as log,
     ):
         return send_request(db, run.id, lawyer_id, actor_id=ACTOR), log

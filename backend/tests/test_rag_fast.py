@@ -400,6 +400,30 @@ class TestChainWithCache:
         assert len(provider.recorded_calls) == 1  # the model was not asked again
         assert [c.text for c in seen] == ["مهلة الإخطار شهران."]
 
+    @pytest.mark.parametrize("speed", [{"max_claims": 4}, {}], ids=["fast", "full"])
+    async def test_a_fallback_answer_is_not_saved(self, speed) -> None:
+        """SCRUM-487 review: the local model's answer must not be cached under
+        the primary's key; the request's own tracker still sees it."""
+        from services.llm import fallback
+
+        class AnsweredByFallback(MockLLMProvider):
+            def generate(self, *args, **kwargs):
+                fallback._mark_degraded()
+                return super().generate(*args, **kwargs)
+
+            def stream(self, *args, **kwargs):
+                fallback._mark_degraded()
+                return super().stream(*args, **kwargs)
+
+        cache = AnswerCache()
+        provider = AnsweredByFallback(
+            response_sequence=[answer_json(("مهلة الإخطار شهران.", ["S1"]))] * 2
+        )
+        with fallback.track_degraded() as request:
+            outcome = await self._ask(provider, cache, **speed)
+        assert outcome.ok and len(cache) == 0
+        assert request.used  # the route still marks the reply degraded
+
     async def test_without_speed_options_the_evaluated_chain_runs(self) -> None:
         provider = MockLLMProvider(
             response_sequence=[answer_json(("مهلة الإخطار شهران.", ["S1"]))]
@@ -598,6 +622,39 @@ def test_prompt_version_changes_with_the_rules() -> None:
     assert prompt_version(3, 1000) == prompt_version(3, 1000)
     assert prompt_version(3, 1000) != prompt_version(4, 1000)
     assert prompt_version(3, 1000) != prompt_version(3, 600)
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_retrieval_waits_for_its_thread(monkeypatch):
+    """Review fix (SCRUM-542): the thread still uses the session after a
+    cancel, so the credit refund must not run on it until the thread is done."""
+    import threading
+
+    from services.rag import retrieval
+
+    started, release, finished = threading.Event(), threading.Event(), []
+
+    def search(session, embedding, *, limit):
+        started.set()
+        release.wait(5)
+        finished.append(True)
+        return []
+
+    monkeypatch.setattr(retrieval, "search_legal_chunks", search)
+    task = asyncio.ensure_future(
+        retrieval.PgVectorRetriever(object()).retrieve([0.0], limit=1)
+    )
+    while not started.is_set():
+        await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    task.cancel()  # cancelled twice: still waits
+    await asyncio.sleep(0.05)
+    assert not task.done()  # the thread is still using the session
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished == [True]
 
 
 # --- answer cache PII protection (SCRUM-691) -------------------------------------
@@ -1572,9 +1629,11 @@ def test_scrum_691_client_and_guest_http_endpoints_skip_pii_cache(
     from app.auth.dependencies import get_current_user
     from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
     from app.core.config import get_settings
+    from app.credits.charging import QuestionCharge, get_question_charge
     from app.db.models import GuestSession, User
     from app.db.session import get_db
-    from app.guest.quota import enforce_guest_question_quota
+    from app.guest.dependencies import require_guest_notice
+    from app.guest.quota import get_guest_question_charge
     from app.legal.dependencies import require_consent
     from app.main import app
 
@@ -1658,9 +1717,12 @@ def test_scrum_691_client_and_guest_http_endpoints_skip_pii_cache(
     app.dependency_overrides[get_db] = lambda: Mock(spec=Session)
     app.dependency_overrides[get_current_user] = lambda: client_user
     app.dependency_overrides[require_consent] = lambda: None
-    app.dependency_overrides[enforce_guest_question_quota] = lambda: guest_session
+    app.dependency_overrides[require_guest_notice] = lambda: guest_session
     app.dependency_overrides[get_settings] = lambda: deterministic_settings
     app.dependency_overrides[get_chat_provider] = lambda: provider
+    # The DB is a Mock here: charge nothing (SCRUM-542 credits are tested elsewhere).
+    for charge in (get_question_charge, get_guest_question_charge):
+        app.dependency_overrides[charge] = lambda: QuestionCharge(None, None, "")
     app.dependency_overrides[get_chat_embedder] = lambda: embedder
     app.dependency_overrides[get_answer_cache] = lambda: cache
     try:

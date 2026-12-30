@@ -10,6 +10,12 @@ from services.accounts.demo import DEMO_EMAIL_DOMAIN
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.audit.timeline import request_timeline
+from services.credits.service import (
+    Policy,
+    Subject,
+    balance_of,
+    consume_credit,
+)
 from services.guest.claim import claim_guest_session
 from services.guest.sessions import TOKEN_PREFIX, hash_value
 from services.intake.agent import new_intake_state
@@ -242,9 +248,15 @@ def _play(
             Document(owner_id=client_id, type="upload"),
             Document(owner_id=lawyer_user, case_id=case.id, type="case_prep"),
             Meeting(request_id=request.id, starts_at=start, ends_at=start),
-            Notification(user_id=client_id, type="x", message="x"),
             Notification(
-                user_id=lawyer_user, request_id=request.id, type="x", message="x"
+                user_id=client_id, type="request_accepted", target_type="request"
+            ),
+            Notification(
+                user_id=lawyer_user,
+                request_id=request.id,
+                type="request_received",
+                target_type="request",
+                target_id=request.id,
             ),
             EmailToken(
                 user_id=client_id,
@@ -540,6 +552,25 @@ def test_reset_removes_everything_the_demo_produced(demo) -> None:
     assert _count(demo, Consent) == consent_rows
     assert request_timeline(demo, request_id) == []
     assert SECRET_NOTE not in repr(_snapshot(demo)["audit_events"])
+
+
+def test_reset_gives_the_demo_client_its_credits_back(demo) -> None:
+    """SCRUM-542: the account stays linked (analytics leaves it out by its user)
+    and the append-only ledger gets one row."""
+    policy, now = Policy(monthly=30, guest=3), datetime.now(UTC)
+    demo_client = Subject.user(CLIENT.user_id)
+    real = Subject.user(_real_user(demo, "client").id)
+    for subject in (demo_client, demo_client, real):
+        consume_credit(demo, subject, str(uuid.uuid4()), now=now, policy=policy)
+    demo.commit()
+
+    result = reset_demo(demo, PASSWORD)
+    demo.commit()
+
+    assert result.counts["credits given back"] == 2
+    assert balance_of(demo, demo_client, now=now, policy=policy) == 30
+    assert balance_of(demo, real, now=now, policy=policy) == 29
+    assert reset_demo(demo, PASSWORD).counts["credits given back"] == 0
 
 
 def test_reset_ends_every_demo_session_and_no_other(demo) -> None:

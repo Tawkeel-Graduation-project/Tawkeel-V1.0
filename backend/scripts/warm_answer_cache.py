@@ -19,6 +19,7 @@ import sys
 import time
 
 from services.llm.factory import get_llm_provider
+from services.llm.fallback import primary_of
 from services.llm.outbound import register_outbound_filter
 from services.llm.redaction.outbound_filter import build_default_outbound_filter
 from services.llm.redaction.store import InMemoryPlaceholderStore
@@ -64,7 +65,7 @@ async def warm(questions: list[str]) -> None:
         build_default_outbound_filter(store=InMemoryPlaceholderStore())
     )
     configure_meter(build_meter(settings))
-    provider = get_llm_provider(settings)
+    provider = primary_of(get_llm_provider(settings))  # never the fallback (SCRUM-487)
     embedder = build_embedder(settings)
     engine = create_engine(settings.sqlalchemy_database_url)
     try:

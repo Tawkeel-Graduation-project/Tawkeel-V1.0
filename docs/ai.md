@@ -49,6 +49,7 @@ With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`
 | OpenAI failure | Falls back? |
 |---|---|
 | Unavailable, HTTP 5xx, network error | yes |
+| A response that isn't JSON, has no answer, or was cut short | yes |
 | Timeout, or the total deadline (`OPENAI_TOTAL_DEADLINE_SECONDS`) | yes |
 | Rate limited (HTTP 429) | yes |
 | The team's monthly budget is used up (`budget_exceeded`) | yes |
@@ -58,7 +59,7 @@ With `LLM_PROVIDER=openai` and `LLM_FALLBACK_PROVIDER=local`, the local model (`
 | No credits left (`credits_exhausted`) | no, 402 before any model call |
 | Invalid request (HTTP 400/422), our own validation of the answer | no |
 
-The local model gets the client's original text: redaction happens inside the OpenAI provider, so placeholders never reach it. A streamed answer falls back only if OpenAI fails before its first piece; after that it ends with the error event as before, never mixing two models. That failure still counts against OpenAI in the circuit breaker, and a streamed answer counts as a success only once it ends, so an OpenAI that keeps dropping answers partway still hands the next ones to the local model. Each attempt has its own `llm_usage` row (OpenAI's failure, then the local call at cost 0). The monthly cap doesn't refuse a request up front when the fallback is on; the user's daily limit still does.
+The local model gets the client's original text: redaction happens inside the OpenAI provider, so placeholders never reach it. A streamed answer falls back only if OpenAI fails before its first piece; after that the answer fails, never mixing two models: the final `reply` is `temporarily_unavailable` and replaces any sentences already shown, nothing of them is saved or cached, and the credit is given back. A stream is complete only if it ends with `[DONE]` or a finish reason (OpenAI and Ollama send both); one that just stops, holds an error, or has a line that can't be read is a failure. That failure still counts against OpenAI in the circuit breaker, and a streamed answer counts as a success only once it ends, so an OpenAI that keeps dropping answers partway still hands the next ones to the local model. Each attempt has its own `llm_usage` row (OpenAI's failure, then the local call at cost 0). The monthly cap doesn't refuse a request up front when the fallback is on; the user's daily limit still does.
 
 **Circuit breaker** (in memory, one per backend process; restarting resets it): after `LLM_FALLBACK_FAILURE_THRESHOLD` (3) consecutive OpenAI failures within `LLM_FALLBACK_FAILURE_WINDOW_SECONDS` (60 s), OpenAI is skipped for `LLM_FALLBACK_COOLDOWN_SECONDS` (60 s); then one call probes it (the rest keep using the local model). A success closes the breaker, a failure opens it again. `budget_exceeded` opens it at once; each probe is refused by the spending guard before anything is sent, so it stays open until the Cairo month ends or the budget is raised. Each fallback and each breaker change is logged (no user text).
 

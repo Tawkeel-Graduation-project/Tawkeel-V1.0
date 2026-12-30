@@ -68,6 +68,14 @@ if not test_db_url or _pg_dump_major() != 17:
         pytest.fail(reason, pytrace=False)
     pytest.skip(reason, allow_module_level=True)
 
+from test_analytics_integration import (  # noqa: E402
+    JOURNEY,
+    counts,
+    delete_guest,
+    journey,
+    serve,
+)
+
 BACKEND = Path(__file__).resolve().parents[1]
 SECRET_TEXT = "client admitted to forging the contract"
 CLIENT_EMAIL = "backup-client@example.com"
@@ -857,6 +865,23 @@ def test_deleted_data_does_not_come_back(live, target, keys, ids) -> None:
             str(ids["rejected"]),
         }
     assert list(target.images.rglob("*.enc")) == []
+
+
+def test_the_analytics_counts_survive_a_restore(live, target, keys) -> None:
+    """SCRUM-603: the same counts after a backup, deletions and a restore."""
+    with serve(live.engine, live.images) as api:
+        guest, client, _ = journey(api)
+        before = counts(live.engine)
+        # The seeded accounts and request are counted too.
+        assert all(before[key] >= times for key, times in JOURNEY.items())
+        backup = _backup(live)
+        api.delete_my_data(client)
+    _save_list(live)
+
+    assert _restore(target, backup, keys)["users_deleted"] == 1
+    assert counts(target.engine) == before
+    delete_guest(target.engine, guest)  # the cleanup, once it runs again
+    assert counts(target.engine) == before
 
 
 def test_a_deleted_lawyers_images_go_too(live, target, keys, ids) -> None:

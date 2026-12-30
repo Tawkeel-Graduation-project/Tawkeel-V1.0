@@ -33,7 +33,7 @@ Always run code review and a security review on the diff before opening the PR.
 
 ## Tracking: GitHub only
 
-GitHub is the only place tickets live. The team stopped using Jira, so never read from it or write to it. Issues moved from Jira keep their old key in the title (`SCRUM-<n>: …`) for history. New issues have no key.
+GitHub is the only place tickets live. The team stopped using Jira, so never read from it or write to it. Issues moved from Jira keep their old key in the title (`SCRUM-<n>: …`) for history. New issues start with a module code instead (see "How a ticket is written").
 
 - Repo `Tawkeel-Graduation-project/Tawkeel-V1.0`, org Project **#1 "Tawkeel Board"**. Use `gh`. Run `gh auth status` first; if the `project` scope is missing: `gh auth refresh -s project`.
 - Issue types: Epic, Story, Task, Bug, Subtask.
@@ -77,9 +77,25 @@ Use this for every new ticket, and to judge whether a ticket is ready. Don't cop
 
 A ticket describes **a result someone can check**, not a piece of code to build. It has one owner, takes 1–3 days and fits in one PR.
 
-- **Title:** the result, in plain words. "Client can reset a forgotten password", not "Reset endpoints". No key, no "As a user…". If it needs "and", it is probably two tickets.
+- **Title:** a module code and number, then the result in plain words: "BOK2: Either side can cancel a meeting and get new times", not "Cancel endpoints". No "As a user…". If it needs "and", it is probably two tickets.
+- **Number:** the order inside the module. For a new ticket, take the module's highest number (open and closed) plus one. A sub-issue takes its parent's code plus a letter: BOK1a.
 - **Sub-issue:** only when a second person must do part of it. Smaller steps are a checklist inside the ticket.
 - **Never split by layer and stop there.** If the backend needs a screen to be useful, the ticket covers both, with a sub-issue for the other person.
+
+| Code | Module | Code | Module |
+|---|---|---|---|
+| RAG | Legal assistant and chat | TST | Automatic tests |
+| GUE | Guests and free questions | UI | Changes across many screens |
+| INT | Intake agent and case summary | EVA | Measuring AI quality |
+| REQ | Finding a lawyer and requests | DEM | Demo |
+| BOK | Booking | LAW | Needs a lawyer |
+| WRK | Lawyer workspace | AUT | Accounts and login |
+| PRE | Case preparation | VER | Lawyer verification |
+| CON | Contracts and drafting | RED | Redaction and server model |
+| OPS | Hosting and monitoring | SEC | Security |
+| DOC | Documents and scans | | |
+
+**One ticket per module at a time.** While a ticket in a module is In Progress or In Review, nobody starts another one in that module, so two people don't change the same files. Three exceptions: a sub-issue runs next to its parent, tickets combined in one PR (step 2b) count as one, and research and LAW tickets change no code, so they never block.
 
 | Kind (issue type) | Body |
 |---|---|
@@ -92,7 +108,7 @@ A ticket describes **a result someone can check**, not a piece of code to build.
 Show the developer the draft and create it only after they say yes:
 
 ```bash
-gh issue create --title "<result>" --body-file <file> --label <area>,<release> --assignee <login> --project "Tawkeel Board"
+gh issue create --title "<CODE><number>: <result>" --body-file <file> --label <area>,<release> --assignee <login> --project "Tawkeel Board"
 ```
 
 Then set its issue type, parent, Status and Sprint. If you can't set one of them, tell the developer which.
@@ -142,6 +158,7 @@ In the older tickets, acceptance criteria may be called "Acceptance criteria" or
 - the issue is already closed;
 - it is not in the current sprint (ask whether to pull it in first);
 - it has a blocker that is still open;
+- another ticket with the same module code is In Progress or In Review (see the exceptions in "How a ticket is written"). Name it, its owner and its PR;
 - there is no "Done when" on the ticket, its story or in the PRD. Offer to draft one in the format above.
 
 **Waiting for someone.** When you stop for someone (a decision, a missing detail, a layer question):

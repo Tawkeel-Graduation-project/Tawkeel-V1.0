@@ -8,7 +8,9 @@ body:
     attributes:
       value: |
         **Never paste real client data, passwords or keys**, in text or in screenshots.
-        **Title:** what goes wrong, in plain words. Set the owner and the area label on the right.
+        **Title:** module code, then what goes wrong in plain words: "RAG1: Legal chat says a repealed law is in force".
+        The code is the module and the number is its order in the module. The list of codes is in `.claude/skills/work-ticket/SKILL.md`.
+        Set the owner and the area label on the right.
   - type: textarea
     id: actual
     attributes:

@@ -6,7 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Title:** the result, in plain words. "Client can reset a forgotten password", not "Reset endpoints".
+        **Title:** module code, then the result in plain words. "BOK2: Either side can cancel a meeting", not "Cancel endpoints".
+        The code is the module and the number is its order in the module. The list of codes is in `.claude/skills/work-ticket/SKILL.md`.
         One owner, 1 to 3 days, one PR. If the title needs "and", it is probably two tickets.
         Set the owner and the area label on the right.
   - type: textarea

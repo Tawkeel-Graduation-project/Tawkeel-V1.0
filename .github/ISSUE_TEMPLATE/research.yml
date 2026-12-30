@@ -3,6 +3,11 @@ description: A question to answer before a decision, with a time limit.
 type: Task
 projects: ["Tawkeel-Graduation-project/1"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **Title:** module code, then the question: "OPS1: Which Egyptian host do we use?"
+        The code is the module and the number is its order in the module. The list of codes is in `.claude/skills/work-ticket/SKILL.md`.
   - type: textarea
     id: question
     attributes:

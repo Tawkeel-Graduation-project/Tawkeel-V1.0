@@ -241,6 +241,9 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         200,
         sends=("token", "new_password"),
     ),
+    # --- guest chat into an account (lib/guest/session.ts, #393). No body and
+    # no field read; the guest token goes in X-Guest-Token.
+    Call("guest/session.ts", "POST", "/guest/claim", 200),
     # --- legal texts and consents (lib/legal/api.ts, SCRUM-559) -------------
     Call(
         "legal/api.ts",

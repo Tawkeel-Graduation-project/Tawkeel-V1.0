@@ -5,6 +5,8 @@
  *                                                 403 captcha_failed, 429 rate_limited
  *   GET  {API}/guest/session  (guest token)       { ..., notice }     401 guest_session_invalid
  *   POST {API}/guest/notice   { version }         { ..., notice }     409 stale_version
+ *   POST {API}/guest/claim    (user token + X-Guest-Token)
+ *                                                 { conversations_moved }   401, 403, 429, 503
  *
  * The guest token (`gst_…`) is kept in sessionStorage: it lasts for this tab,
  * survives a reload, and is sent only to /guest routes. The device id is a
@@ -40,6 +42,9 @@ export type GuestErrorCode =
   | "captcha_failed"
   | "session_invalid"
   | "stale_version"
+  // Claim only (#393): about the user's own token, not the guest's.
+  | "login_required"
+  | "not_client"
   | "unknown";
 
 export class GuestError extends Error {
@@ -205,6 +210,46 @@ async function resolveSession(): Promise<GuestSessionResult> {
 export async function acceptGuestNotice(token: string, version: string): Promise<void> {
   if (!apiUrl()) return practice.accept();
   await send("/guest/notice", { method: "POST", body: JSON.stringify({ version }) }, token);
+}
+
+/**
+ * The guest opened the log-in dialog (#393): asking for the session counts as
+ * activity, so it doesn't go idle while they fill in the form. False only when
+ * the session has already ended.
+ */
+export async function refreshGuestSession(token: string): Promise<boolean> {
+  if (!apiUrl()) return true;
+  try {
+    await send("/guest/session", { method: "GET" }, token);
+    return true;
+  } catch (err) {
+    return !(err instanceof GuestError && err.code === "session_invalid");
+  }
+}
+
+/**
+ * Move the guest's chats into the signed-in client's account (SCRUM-544).
+ * Two tokens are involved, so a 401 is about the guest session only when the
+ * backend says so. The guest token is never dropped here: the caller decides.
+ */
+export async function claimGuestChat(guestToken: string, userToken: string): Promise<void> {
+  if (!apiUrl()) return;
+  let res: Response;
+  try {
+    res = await fetch(`${apiUrl()}/guest/claim`, {
+      method: "POST",
+      cache: "no-store",
+      headers: { Authorization: `Bearer ${userToken}`, "X-Guest-Token": guestToken },
+    });
+  } catch {
+    throw new GuestError("network");
+  }
+  if (res.ok) return;
+  const { code, message_ar } = await detailOf(res);
+  const messageAr = typeof message_ar === "string" && message_ar.trim() ? message_ar : undefined;
+  if (res.status === 401) throw new GuestError(code === "guest_session_invalid" ? "session_invalid" : "login_required");
+  if (res.status === 403) throw new GuestError("not_client");
+  throw new GuestError(res.status === 429 ? "rate_limited" : "unknown", messageAr);
 }
 
 // --- practice mode ----------------------------------------------------------------

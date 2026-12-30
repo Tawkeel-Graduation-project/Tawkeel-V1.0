@@ -6,7 +6,7 @@ import { BookOpenCheck, FileCheck2, Scale } from "lucide-react";
 import { LoadingState } from "@/components/ui";
 import { Brand } from "@/components/shell/brand";
 import { useAuth } from "@/lib/auth/auth-context";
-import { roleHome } from "@/lib/auth/types";
+import { pathAfterSignIn } from "@/lib/guest/lawyer-request";
 
 /** What Tawkeel does, said once on the brand panel. Kept to claims the product makes good on. */
 const points = [
@@ -19,9 +19,10 @@ const points = [
  * Frame shared by the login and register screens: the form on plain white on
  * the start side, and a solid teal brand panel on the end side that says what
  * Tawkeel is. The panel is hidden on small screens, where the logo sits above
- * the form instead. Signed-in users are sent straight to their role's home,
- * unless `allowSignedIn` is set (the emailed-link pages: a signed-in user who
- * opens a verify or reset link must still reach the page).
+ * the form instead. Signed-in users are sent straight to their role's home (or
+ * to the lawyer request they started as a guest, #393), unless `allowSignedIn`
+ * is set (the emailed-link pages: a signed-in user who opens a verify or reset
+ * link must still reach the page).
  */
 export function AuthLayout({
   title,
@@ -40,7 +41,7 @@ export function AuthLayout({
   const router = useRouter();
 
   useEffect(() => {
-    if (!allowSignedIn && status === "authenticated" && user) router.replace(roleHome[user.role]);
+    if (!allowSignedIn && status === "authenticated" && user) router.replace(pathAfterSignIn(user));
   }, [allowSignedIn, status, user, router]);
 
   if (status === "loading" || (status === "authenticated" && !allowSignedIn)) {

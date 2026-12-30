@@ -21,6 +21,10 @@ A live run also scores what the chat reads (SCRUM-510): its top
 below ``RETRIEVAL_MIN_SCORE``. With several laws loaded, this shows when
 another law takes the chat's places, which the per-law Hit@k hides.
 
+The chat shortens long articles (``focus_text``), so finding the article is not
+enough. A question may give ``answer_text``: words of its article that hold the
+answer. Then the chat view also says whether they are in the shortened text.
+
 Usage (from backend/):
     uv run python scripts/eval_retrieval.py
     uv run python scripts/eval_retrieval.py \
@@ -201,13 +205,15 @@ async def evaluate_retrieval(
     chat_top_k: int | None = None,
     chat_min_score: float = 0.0,
     chat_max_distance: float | None = None,
+    chat_source_chars: int | None = None,
 ) -> dict[str, Any]:
     """Evaluate retrieval metrics over questions with injectable retriever.
 
     With ``chat_top_k``, each question is also scored as the chat reads it:
     the first ``chat_top_k`` chunks of any law, refused when the best score
     (1 - cosine distance) is below ``chat_min_score``; chunks farther than
-    ``chat_max_distance`` are dropped, as the chat drops them.
+    ``chat_max_distance`` are dropped, as the chat drops them. For questions
+    with ``answer_text``, the articles are shortened to ``chat_source_chars``.
     """
     total_in_set = len(questions)
     target_questions = [
@@ -234,6 +240,7 @@ async def evaluate_retrieval(
     chat_hits = 0
     chat_refused = 0
     chat_other_law = 0
+    chat_answers: list[bool] = []
     details = []
 
     for item in target_questions:
@@ -262,6 +269,16 @@ async def evaluate_retrieval(
             if chat_top_k is not None
             else None
         )
+        if chat is not None and (answer := item.get("answer_text")):
+            chat["answer_in_prompt"] = chat["hit"] and answer_in_prompt(
+                results[:chat_top_k],
+                expected,
+                own_law,
+                q_text,
+                answer,
+                chat_source_chars,
+            )
+            chat_answers.append(chat["answer_in_prompt"])
         results = [c for c in results if is_from_law(c, own_law)][:top_k]
         retrieved_articles = [
             extract_article_from_chunk(chunk, law) for chunk in results
@@ -320,6 +337,10 @@ async def evaluate_retrieval(
             "refused": chat_refused,
             "questions_with_other_law_sources": chat_other_law,
         }
+        if chat_answers:
+            report["chat"]["source_chars"] = chat_source_chars
+            report["chat"]["answer_in_prompt"] = sum(chat_answers)
+            report["chat"]["questions_with_answer_text"] = len(chat_answers)
     return report
 
 
@@ -374,6 +395,29 @@ def chat_view(
     }
 
 
+def answer_in_prompt(
+    chunks: Sequence[Any],
+    expected: Sequence[Any],
+    law: str,
+    question: str,
+    answer: str,
+    source_chars: int | None,
+) -> bool:
+    """Whether ``answer`` is still in a right article after the chat shortens it."""
+    from services.rag.fast import focus_text
+
+    for item in chunks:
+        chunk = item[0] if isinstance(item, tuple) else item
+        if not calculate_hit_at_k([extract_article_from_chunk(item, law)], expected, 1):
+            continue
+        text = chunk.text
+        if source_chars is not None:
+            text = focus_text(text, question, source_chars)
+        if answer in text:
+            return True
+    return False
+
+
 def format_console_report(report: dict[str, Any]) -> str:
     """Build clean ASCII summary of evaluation results."""
     lines = [
@@ -402,6 +446,17 @@ def format_console_report(report: dict[str, Any]) -> str:
                 )
             ]
             if "chat" in report
+            else []
+        ),
+        *(
+            [
+                (
+                    "  Chat, answer still in the shortened article: "
+                    f"{report['chat']['answer_in_prompt']} of "
+                    f"{report['chat']['questions_with_answer_text']}"
+                )
+            ]
+            if "answer_in_prompt" in report.get("chat", {})
             else []
         ),
         "=" * 72,
@@ -529,6 +584,7 @@ async def run_live_evaluation(
                 chat_top_k=settings.rag_chat_top_k,
                 chat_min_score=settings.retrieval_min_score,
                 chat_max_distance=settings.rag_max_distance,
+                chat_source_chars=settings.rag_chat_source_chars,
             )
     except RuntimeError:
         raise

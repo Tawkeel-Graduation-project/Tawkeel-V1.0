@@ -177,10 +177,18 @@ Five laws, 203 records, one per article, with the wording in force:
   - 25/1929 art. 18 مكررا ثالثا, on housing the children ([case 5/8, 1996](https://manshurat.org/node/21740))
   - 25/1929 art. 20, on grandparents' visits ([case 37/33, 2013](https://www.mohamah.net/law/?p=17534))
 
+- **Where Law 10/2004 moved the case to the family court**, the article has a note that says so: 11 مكررا ثانيا of 25/1929, and issuing art. 1 and arts 3, 6, 9, 10, 11, 24, 56, 62 and 63 of 1/2000.
+
 ### Code changes
 
+- **Notes are never cut** (`services/rag/notes.py`). The prompt keeps every «(ملاحظة: …)» whole, on top of `RAG_CHAT_SOURCE_CHARS`, and the citation card shows the notes before its excerpt. Before this, the chat could present a rule that a court struck down as current law.
+- **A list stays with the line that introduces it** in the shortened article, such as the order of custody in art. 20. Of a numbered list, the first item stays with that line.
+- **The citation check** (`services/rag/citations.py`):
+  - «18 مكررا ثالثا» is its own article, not article 18.
+  - An article of another law is accepted when the claim names that law and the cited text points to the same article, as the notes do («المادة 14 من القانون رقم 10 لسنة 2004»). «المادة 14» alone is still marked unsupported.
 - `load_corpus.py` drops the heading line of «مكررا» articles too, as it does for the others.
 - `eval_retrieval.py` scored «18 مكررا» as article 18. Now each «مكررا» article is its own article. The other question sets have none, so their numbers don't change.
+- `eval_retrieval.py` also reports how often the answer is still in the shortened article. Each question's `answer_text` holds the words that answer it.
 
 ### Results (2026-12-30)
 
@@ -205,15 +213,25 @@ What this shows:
 - **Raising `RETRIEVAL_MIN_SCORE` to 0.43 (#567) would make it slightly worse:** 9 refused and 14/26. That value was measured on labour questions only.
 - **Hit@k looks inside the right law only,** so it is higher than what the chat gets. It is not an upper limit either: it filters a limited list of nearest articles from all laws, so some questions had fewer than 5 to score (ps16 had 2). A search inside one law could do better.
 
+- **When the chat finds the article, the answer reaches the model:** in all 15 found questions (8 laws). Before lists were kept with their lead-in, ps02 (who has custody after the mother) lost its list.
+
+These numbers are from the re-run after the family court notes were added. No score changed.
+
 Full output: `backend/data/eval/results/retrieval_*_8laws.json` and `retrieval_*_9laws.json`.
 
 ### Limits
 
-- **Don't load for users yet:** 58% is low, and the bill may replace the laws.
+- **Don't load for users yet:** 58% is low, the model can state a struck-down rule (below), and the bill may replace the laws.
 - **3 مكررة of 25/1920 may not be in force.** Law 25/1929 doesn't list it among the repealed articles, but its art. 18 covers the same subject. The record says both; keeping it is our reading.
 - **The list of amendments and rulings may be incomplete.** It comes from web searches and manshurat's pages, not an official register.
 - **Marriage and divorce rules here are for Muslims.** Law 1/2000 (issuing art. 3) sends non-Muslim couples of the same sect to their own rules. Those are not included, and the chat would not know to say so.
 - **Not included:** wills (71/1946), guardianship of property (119/1952) and ministers' decisions.
-- **The citation check doesn't tell «18» from «18 مكررا».** It compares only the number, so an answer that cites one for the other passes.
+- **The model can still state a rule that a court struck down.** The ruling is now in the prompt and on the citation card, but the local models ignore it. In a small check (30-12-2026, the right article given, no search):
+  - Grandparents' visits (art. 20): `qwen2.5:7b` still gave the struck-down limit. `qwen2.5:3b` answered about custody instead.
+  - Proving an oral divorce (1/2000 art. 21): `qwen2.5:3b` still gave the struck-down rule.
+  - With `qwen2.5:3b`, putting the notes first and adding a rule to the prompt didn't fix it, so neither was kept.
+
+  The safe fix is for the app itself to show the ruling next to the answer. That is not built.
+- **Two articles of 1/2000 still name the old courts with no note:** art. 34 (the judge who permits entering a home) and art. 53 (deadlines that differ by court). Law 10/2004 doesn't say how they apply in the family court.
 - `ret-ps19` is worded badly («طليقي معاه حكم نفقة» should say the wife holds the judgment). It was left as it is, because the results were already in.
 - Not checked by a lawyer.

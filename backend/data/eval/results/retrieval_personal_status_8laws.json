@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-30T00:47:28.034319+00:00",
+  "timestamp": "2026-12-30T12:57:19.281339+00:00",
   "total_in_dataset": 26,
   "evaluated_count": 26,
   "verified_only": false,
@@ -36,7 +36,8 @@
         "best_score": 0.4935,
         "refused": false,
         "other_law_sources": 1,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -51,8 +52,8 @@
         "20",
         "18 مكرر ثالث",
         "18 مكرر ثاني",
-        "22",
-        "11 مكرر ثاني"
+        "11 مكرر ثاني",
+        "22"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -67,7 +68,8 @@
         "best_score": 0.6163,
         "refused": false,
         "other_law_sources": 1,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -97,7 +99,8 @@
         "best_score": 0.4103,
         "refused": false,
         "other_law_sources": 3,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -128,7 +131,8 @@
         "best_score": 0.4021,
         "refused": false,
         "other_law_sources": 0,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -157,7 +161,8 @@
         "best_score": 0.5677,
         "refused": false,
         "other_law_sources": 2,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -188,7 +193,8 @@
         "best_score": 0.5237,
         "refused": false,
         "other_law_sources": 0,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -219,7 +225,8 @@
         "best_score": 0.3949,
         "refused": true,
         "other_law_sources": 2,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -250,7 +257,8 @@
         "best_score": 0.3238,
         "refused": true,
         "other_law_sources": 2,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -281,7 +289,8 @@
         "best_score": 0.3395,
         "refused": true,
         "other_law_sources": 1,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -310,7 +319,8 @@
         "best_score": 0.4533,
         "refused": false,
         "other_law_sources": 2,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -341,7 +351,8 @@
         "best_score": 0.6553,
         "refused": false,
         "other_law_sources": 1,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -370,7 +381,8 @@
         "best_score": 0.4891,
         "refused": false,
         "other_law_sources": 2,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -401,7 +413,8 @@
         "best_score": 0.5725,
         "refused": false,
         "other_law_sources": 1,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -431,7 +444,8 @@
         "best_score": 0.3886,
         "refused": true,
         "other_law_sources": 2,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -462,7 +476,8 @@
         "best_score": 0.2721,
         "refused": true,
         "other_law_sources": 2,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -490,7 +505,8 @@
         "best_score": 0.3932,
         "refused": true,
         "other_law_sources": 2,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -521,7 +537,8 @@
         "best_score": 0.4484,
         "refused": false,
         "other_law_sources": 3,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -552,7 +569,8 @@
         "best_score": 0.5681,
         "refused": false,
         "other_law_sources": 2,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -583,7 +601,8 @@
         "best_score": 0.5195,
         "refused": false,
         "other_law_sources": 2,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -614,7 +633,8 @@
         "best_score": 0.6273,
         "refused": false,
         "other_law_sources": 0,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -646,7 +666,8 @@
         "best_score": 0.6549,
         "refused": false,
         "other_law_sources": 0,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -677,7 +698,8 @@
         "best_score": 0.6604,
         "refused": false,
         "other_law_sources": 0,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -708,7 +730,8 @@
         "best_score": 0.3221,
         "refused": true,
         "other_law_sources": 0,
-        "hit": false
+        "hit": false,
+        "answer_in_prompt": false
       }
     },
     {
@@ -739,7 +762,8 @@
         "best_score": 0.5959,
         "refused": false,
         "other_law_sources": 0,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -770,7 +794,8 @@
         "best_score": 0.5424,
         "refused": false,
         "other_law_sources": 1,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     },
     {
@@ -801,7 +826,8 @@
         "best_score": 0.7076,
         "refused": false,
         "other_law_sources": 0,
-        "hit": true
+        "hit": true,
+        "answer_in_prompt": true
       }
     }
   ],
@@ -811,6 +837,9 @@
     "max_distance": null,
     "hit": 0.5769,
     "refused": 7,
-    "questions_with_other_law_sources": 18
+    "questions_with_other_law_sources": 18,
+    "source_chars": 1000,
+    "answer_in_prompt": 15,
+    "questions_with_answer_text": 26
   }
 }

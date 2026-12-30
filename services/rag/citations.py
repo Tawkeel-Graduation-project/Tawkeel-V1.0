@@ -10,8 +10,11 @@ Two steps run after the model answers:
 
 A claim is unsupported when it cites no known source, or when it names an
 article ("مادة 69", "المادة ١١١", "للمادة (47)") whose number is not the
-``article_number`` of any source it cites. Only the singular forms مادة/ماده are
-recognised; dual and plural forms (المادتين، المواد) are not checked.
+``article_number`` of any source it cites. «18 مكررا ثالثا» is an article of its
+own, not article 18. An article of another law ("المادة 14 من القانون رقم 10 لسنة
+2004") is also accepted when a cited source's text names that same article of
+that same law. Only the singular forms مادة/ماده are recognised; dual and plural
+forms (المادتين، المواد) are not checked.
 
 The validator also rejects claim text and ``clarification_question`` that are
 not Arabic (see ``language_problem``), since that text is shown to the user.
@@ -24,6 +27,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 
+from services.rag.notes import split_notes
 from services.rag.schemas import (
     AnswerStatus,
     Citation,
@@ -43,8 +47,17 @@ ELLIPSIS = "…"
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 # Harakat, superscript alef, and tatweel, which can sit between letters.
 _DIACRITICS_RE = re.compile(r"[ً-ْٰـ]")
-_ARTICLE_RE = re.compile(r"ماد[ةه]\s*(?:رقم\s*)?[(\[]?\s*(\d+)")
-_LEADING_NUMBER_RE = re.compile(r"\d+")
+# «18», «18 مكررا», «18 مكررا ثالثا», «(18) مكرر»; the tanween is already removed.
+_NUMBER = (
+    r"(?P<number>\d+)"
+    r"(?:\s*[)\]]?\s*(?P<bis>مكرر[اةه]?)\b(?:\s+(?P<nth>ثاني|ثالث|رابع|خامس)[اةه]?\b)?)?"
+)
+_ARTICLE_RE = re.compile(rf"ماد[ةه]\s*(?:رقم\s*)?[(\[]?\s*{_NUMBER}")
+_SOURCE_ARTICLE_RE = re.compile(_NUMBER)
+# After an article: "من القانون رقم 10 لسنة 2004" (the law's number and year).
+_OF_LAW_RE = re.compile(
+    r"\s*[)\]]?\s*من\s+(?!هذا|ذات|نفس)[^\d.،؛:\n]{0,80}?(\d+)\s*(?:لسنة|/)\s*(\d{4})"
+)
 
 # Of all letters in a text, at least this share must be Arabic. Latin letters
 # are allowed only for short tokens such as source labels ("S1") or law names;
@@ -87,22 +100,54 @@ def normalize_digits(text: str) -> str:
     return text.translate(_DIGITS)
 
 
-def _article_key(number: str) -> str:
-    """Compare article numbers without leading zeros ("069" == "69")."""
-    return number.lstrip("0") or "0"
+def _clean(text: str) -> str:
+    return normalize_digits(_DIACRITICS_RE.sub("", text))
+
+
+def _article_key(match: re.Match[str]) -> str:
+    """One spelling per article: "069" is "69", «18 مكرراً ثالثاً» is "18 مكرر ثالث"."""
+    key = match["number"].lstrip("0") or "0"
+    if match["bis"]:
+        key += " مكرر" + (f" {match['nth']}" if match["nth"] else "")
+    return key
+
+
+def _named_articles(text: str) -> set[tuple[str, str | None]]:
+    """(article, law) for each مادة/المادة in a text; the law is "10/2004" or None."""
+    cleaned = _clean(text)
+    named: set[tuple[str, str | None]] = set()
+    for match in _ARTICLE_RE.finditer(cleaned):
+        law = _OF_LAW_RE.match(cleaned, match.end())
+        named.add(
+            (_article_key(match), f"{int(law[1])}/{law[2]}" if law else None),
+        )
+    return named
 
 
 def mentioned_articles(text: str) -> set[str]:
     """Article numbers a claim names with مادة/المادة, digits normalized."""
-    cleaned = normalize_digits(_DIACRITICS_RE.sub("", text))
-    return {_article_key(m.group(1)) for m in _ARTICLE_RE.finditer(cleaned)}
+    return {article for article, _law in _named_articles(text)}
 
 
 def _source_article(chunk: SourceChunk) -> str | None:
     if chunk.article_number is None:
         return None
-    match = _LEADING_NUMBER_RE.search(normalize_digits(chunk.article_number))
-    return _article_key(match.group(0)) if match else None
+    match = _SOURCE_ARTICLE_RE.search(_clean(chunk.article_number))
+    return _article_key(match) if match else None
+
+
+def _names_wrong_article(text: str, chunks: list[SourceChunk]) -> bool:
+    """Whether a claim names an article that its cited sources don't back.
+
+    An article that is not a cited source's own is accepted only with its law,
+    when a cited text names the same article of the same law.
+    """
+    own = {_source_article(chunk) for chunk in chunks}
+    others = {named for named in _named_articles(text) if named[0] not in own}
+    if not others:
+        return False
+    in_sources = {named for chunk in chunks for named in _named_articles(chunk.text)}
+    return any(law is None or (a, law) not in in_sources for a, law in others)
 
 
 def make_source_validator(
@@ -162,6 +207,16 @@ def make_excerpt(text: str, max_chars: int = EXCERPT_MAX_CHARS) -> str:
     return cut.rstrip() + ELLIPSIS
 
 
+def card_excerpt(text: str) -> str:
+    """What the citation card shows: the notes whole, then the excerpt.
+
+    A note can say that a court struck the rule down, and it comes after the
+    article, so an excerpt of the start alone would show the rule as in force.
+    """
+    body, notes = split_notes(text)
+    return "\n".join([*notes, make_excerpt(body)])
+
+
 def _citation(label: str, chunk: SourceChunk) -> Citation:
     return Citation(
         label=label,
@@ -171,7 +226,7 @@ def _citation(label: str, chunk: SourceChunk) -> Citation:
         article_number=chunk.article_number,
         source_date=chunk.source_date,
         url=chunk.url,
-        excerpt=make_excerpt(chunk.text),
+        excerpt=card_excerpt(chunk.text),
     )
 
 
@@ -186,8 +241,7 @@ def _ground_claim(
             supported=False,
             unsupported_reason=UnsupportedReason.NO_SOURCE_CITED,
         )
-    cited_articles = {_source_article(context.get(sid)) for sid in known}
-    if not mentioned_articles(text) <= cited_articles:
+    if _names_wrong_article(text, [context.get(sid) for sid in known]):
         return GroundedClaim(
             text=text,
             source_ids=known,

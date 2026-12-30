@@ -11,7 +11,7 @@ Nine Egyptian laws, one JSON object per article. The first three were read from 
 | `personal-status-25-1920.jsonl` | Law 25/1920, maintenance | الوقائع المصرية 61, 15 Jul 1920 | 14 (3 repealed) | 5 |
 | `personal-status-25-1929.jsonl` | Decree-law 25/1929, divorce and custody | الوقائع المصرية 27, 25 Mar 1929 | 32 | 19 |
 | `personal-status-77-1943.jsonl` | Law 77/1943, inheritance | الوقائع المصرية 92, 12 Aug 1943 | 51 (2 issuing + 49) | 7 |
-| `personal-status-1-2000.jsonl` | Law 1/2000, personal status procedure | 4 bis, 29 Jan 2000 | 86 (6 issuing + 80) | 8 |
+| `personal-status-1-2000.jsonl` | Law 1/2000, personal status procedure | 4 bis, 29 Jan 2000 | 86 (6 issuing + 80) | 14 |
 | `personal-status-10-2004.jsonl` | Law 10/2004, family courts | 12 continued (أ), 18 Mar 2004 | 20 (5 issuing + 15) | 1 |
 
 **The Civil Code file is different:** it is not OCR output. It is WIPO Lex's compiled text (amended to 1970), corrected from a scan of the 1948 Gazette (every article was read by Claude, not by a person), plus three changes the copy lacks (articles 377, 502 and 874) with an Arabic note inside the text. Its `status` is `compiled_to_1970_plus_3_amendments`, not `as_published`. Details and limits: [`docs/more-laws.md`](../../../docs/more-laws.md#civil-code-scrum-510-part-2).

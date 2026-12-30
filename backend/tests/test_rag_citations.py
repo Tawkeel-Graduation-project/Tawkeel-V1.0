@@ -26,6 +26,7 @@ from services.rag import (
     make_source_validator,
     mentioned_articles,
 )
+from services.rag.citations import card_excerpt
 
 LAW = "Egyptian Labor Law 12-2003"
 
@@ -281,6 +282,51 @@ def test_source_article_number_digits_are_normalized() -> None:
     grounded = ground_answer(_answer(("وفقاً للمادة 47.", ["S1"])), context)
 
     assert grounded.claims[0].supported
+
+
+@pytest.mark.parametrize(
+    ("text", "supported"),
+    [
+        ("وفقاً للمادة 18 مكررا ثالثا.", True),
+        ("وفقاً للمادة ١٨ مكرراً ثالثاً.", True),
+        ("وفقاً للمادة (18) مكرر ثالثا.", True),
+        ("وفقاً للمادة 18.", False),
+        ("وفقاً للمادة 18 مكررا.", False),
+        ("وفقاً للمادة 18 مكررا ثانيا.", False),
+    ],
+)
+def test_bis_articles_are_told_apart(text: str, supported: bool) -> None:
+    context = SourceContext.from_chunks([_chunk("18 مكررا ثالثا")])
+
+    claim = ground_answer(_answer(("أ", ["S1"]), (text, ["S1"])), context).claims[1]
+
+    assert claim.supported is supported
+
+
+@pytest.mark.parametrize(
+    ("text", "supported"),
+    [
+        ("لا نقض طبقاً للمادة 14 من القانون رقم 10 لسنة 2004.", True),
+        ("لا نقض طبقاً للمادة (١٤) من قانون محاكم الأسرة رقم ١٠ لسنة ٢٠٠٤.", True),
+        ("لا نقض طبقاً للمادة 14.", False),
+        ("لا نقض طبقاً للمادة 14 من القانون رقم 1 لسنة 2000.", False),
+        ("لا نقض طبقاً للمادة 15 من القانون رقم 10 لسنة 2004.", False),
+        ("يراجع المادة 250 من قانون المرافعات.", False),
+    ],
+)
+def test_another_laws_article_needs_its_law(text: str, supported: bool) -> None:
+    """An article that the cited text itself points to, as in a note."""
+    source = _chunk("62").model_copy(
+        update={
+            "text": "مواعيد النقض. (ملاحظة: لا نقض، مع مراعاة المادة 250 من قانون "
+            "المرافعات. المصدر: المادة 14 من القانون رقم 10 لسنة 2004، الجريدة)"
+        }
+    )
+    context = SourceContext.from_chunks([source])
+
+    claim = ground_answer(_answer(("أ", ["S1"]), (text, ["S1"])), context).claims[1]
+
+    assert claim.supported is supported
 
 
 def test_multiple_sources_one_matching_article_is_supported(
@@ -571,3 +617,11 @@ async def test_non_arabic_output_twice_falls_back_to_answer_failed(
     reply = present_outcome(outcome)
     assert reply.kind == ReplyKind.ANSWER_FAILED
     assert "中" not in reply.model_dump_json()
+
+
+def test_card_shows_the_notes_whole_before_the_excerpt() -> None:
+    note = "(ملاحظة: قضت المحكمة الدستورية العليا بعدم دستورية هذه المادة)"
+    body = "كلمة " * 200
+
+    assert card_excerpt(f"{body}\n{note}") == f"{note}\n{make_excerpt(body)}"
+    assert card_excerpt(body) == make_excerpt(body)

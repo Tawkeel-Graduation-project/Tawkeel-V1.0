@@ -1,0 +1,48 @@
+name: Bug
+description: Something works differently from how it should.
+type: Bug
+labels: ["bug"]
+projects: ["Tawkeel-Graduation-project/1"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste real client data, passwords or keys**, in text or in screenshots.
+        **Title:** what goes wrong, in plain words. Set the owner and the area label on the right.
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happens now?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What should happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1. 
+        2. 
+    validations:
+      required: true
+  - type: textarea
+    id: cause
+    attributes:
+      label: Cause
+      description: Only if you know it. Name the file.
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      value: |
+        - [ ] 
+        - [ ] A test covers it
+    validations:
+      required: true

@@ -1,0 +1,34 @@
+name: Research
+description: A question to answer before a decision, with a time limit.
+type: Task
+projects: ["Tawkeel-Graduation-project/1"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      placeholder: Is the Qwen API good enough in Arabic for our legal answers?
+    validations:
+      required: true
+  - type: input
+    id: time-limit
+    attributes:
+      label: Time limit
+      description: When it runs out, write down what you know and decide.
+      placeholder: 1 day
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Decision it leads to
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      value: |
+        - [ ] The answer and the decision are written in 
+    validations:
+      required: true

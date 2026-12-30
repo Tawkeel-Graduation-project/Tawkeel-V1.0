@@ -42,6 +42,13 @@ Errors (`detail`). The check order is: sign-in, consent, AI rate limit (429), bu
 | 409 | `{"code": "duplicate_request", "message_ar": "…", "retryable": false}`: this `Idempotency-Key` was already charged and not given back (answered, or still being answered). Reload the conversation; if there is no reply, the server stopped during the answer: 15 minutes after the question the credit is back and the same key works again |
 | 422 | `{"code": "invalid_idempotency_key", "message_ar": "…", "retryable": false}`: the header isn't a UUID |
 
+**In the chat screen** (`frontend/src/lib/chat/credits.ts`, `use-credits.ts`, `components/chat/credits-exhausted.tsx`):
+
+- The counter sits above the message box. Clients see it when the chat opens (`GET /credits`), guests after their first question. Unlimited accounts have none.
+- When a question ends without a `reply` event, the screen works out the refund itself with the server's rule: an `error` event gives it back, a stop or lost connection only before the first `claim`. If the stream just ends, or after a 409, clients' balance is read again.
+- At zero, once the last answer is finished, guests get log-in and sign-up buttons instead of the message box. Clients get the renewal date (Cairo time); the balance is read again when they return to the tab. After a 402 both also get a "retry" that opens the box again, because a question stopped a moment ago may not have been given back yet.
+- "Retry" resends the same key. After a 409 it sends a new one, and the message says it counts as a new question: no endpoint returns a conversation's messages, so the screen can't reload the first answer.
+
 ### `GET /credits` (any role, consent required)
 
 ```json

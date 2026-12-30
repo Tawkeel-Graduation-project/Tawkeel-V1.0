@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import uuid
 from datetime import timedelta
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -32,10 +34,24 @@ MAX_TOKEN_LENGTH = 128
 # last_active_at is written at most this often per session, so a burst of
 # requests is not a burst of writes. SCRUM-541's idle limit is in minutes.
 ACTIVITY_WRITE_INTERVAL = timedelta(seconds=60)
+LOCK_NOT_AVAILABLE = "55P03"  # PostgreSQL's SQLSTATE for a lock_timeout
+
+
+class GuestSessionEndedError(Exception):
+    """The guest session was claimed or deleted after the request's check."""
+
+
+class GuestSessionBusyError(Exception):
+    """Another transaction kept the guest session locked for too long."""
 
 
 def generate_token() -> str:
     return TOKEN_PREFIX + secrets.token_urlsafe(TOKEN_BYTES)
+
+
+def is_token(value: str) -> bool:
+    """True if ``value`` has the shape of a guest token."""
+    return value.startswith(TOKEN_PREFIX) and len(value) <= MAX_TOKEN_LENGTH
 
 
 def hash_value(value: str) -> str:
@@ -76,14 +92,44 @@ def find_active_session(
     *,
     idle: timedelta,
 ) -> GuestSession | None:
-    """The session for a bearer token, or None if unknown, expired or idle."""
-    if not raw_token.startswith(TOKEN_PREFIX) or len(raw_token) > MAX_TOKEN_LENGTH:
+    """The session for a bearer token, or None if unknown, expired, idle or
+    already claimed by an account (SCRUM-544)."""
+    if not is_token(raw_token):
         return None
     return db.scalar(
         select(GuestSession).where(
-            GuestSession.token_hash == hash_value(raw_token), is_active(idle)
+            GuestSession.token_hash == hash_value(raw_token),
+            is_active(idle),
+            GuestSession.claimed_at.is_(None),
         )
     )
+
+
+def lock_open_session(db: Session, session_id: uuid.UUID) -> None:
+    """Lock the session until the caller commits, before it adds a conversation.
+
+    Waits for a claim (SCRUM-544) or a deletion in progress; raises
+    GuestSessionEndedError if one of them finished first. Without this, a chat
+    created right after the claim would belong to a session nobody can use.
+    Same lock order as both: guest session, then conversations.
+
+    Waits at most 3 seconds, then raises GuestSessionBusyError. After either
+    error the caller must roll back: a refused row can still be locked. Call it
+    from a worker thread, never on the event loop.
+    """
+    db.execute(text("SET LOCAL lock_timeout = '3s'"))
+    try:
+        found = db.scalar(
+            select(GuestSession.id)
+            .where(GuestSession.id == session_id, GuestSession.claimed_at.is_(None))
+            .with_for_update()
+        )
+    except OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
+            raise
+        raise GuestSessionBusyError from exc
+    if found is None:
+        raise GuestSessionEndedError
 
 
 def touch(db: Session, session: GuestSession) -> bool:
@@ -117,9 +163,9 @@ def notice_accepted(session: GuestSession) -> bool:
 
 def accept_notice(db: Session, session: GuestSession, version: str) -> GuestSession:
     """Record acceptance of the current notice (StaleVersionError if older)."""
-    text = check_current(GUEST_NOTICE, version)
-    session.notice_version = text.version
-    session.notice_sha256 = text.sha256
+    notice = check_current(GUEST_NOTICE, version)
+    session.notice_version = notice.version
+    session.notice_sha256 = notice.sha256
     session.notice_accepted_at = func.now()
     db.commit()
     return session

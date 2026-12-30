@@ -1,9 +1,10 @@
 """Guest sessions, guest chat and isolation against PostgreSQL (SCRUM-538)."""
 
+import json
 import os
 import uuid
 from datetime import timedelta
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from api_routes import MOUNTS, api_operations
@@ -16,6 +17,7 @@ from services.legal.registry import (
     GUEST_NOTICE,
     get_text,
 )
+from services.llm import fallback
 from services.llm.redaction.scope import current_scope
 from services.rag import chat as chat_svc
 from services.rag.presenter import AssistantReply, ReplyClaim, ReplyKind
@@ -29,6 +31,8 @@ from app.auth.security import create_access_token, hash_password
 from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
 from app.db.models import (
     Conversation,
+    CreditAccount,
+    CreditLedger,
     GuestSession,
     LlmUsage,
     Message,
@@ -327,31 +331,116 @@ def test_guest_stream_uses_the_same_path(client, db) -> None:
     assert '"type": "reply"' in lines[-1]
 
 
-def test_quota_hook_runs_before_the_question_is_saved(client, db) -> None:
-    from fastapi import HTTPException
-
-    from app.guest.quota import enforce_guest_question_quota
-
-    def no_more(session=None, db=None):
-        raise HTTPException(status_code=402, detail={"code": "quota_exhausted"})
+@pytest.mark.parametrize("stream", [False, True], ids=["chat", "stream"])
+def test_guest_is_told_when_the_local_model_answered(client, stream) -> None:
+    async def local_answer(*_args, **_kwargs):
+        fallback._mark_degraded()  # what FallbackProvider does (SCRUM-487)
 
     token = _start(client)
     _accept(client, token)
-    app.dependency_overrides[enforce_guest_question_quota] = no_more
-    try:
-        with patch.object(chat_svc, "answer_question") as answer:
-            resp = client.post(
-                "/guest/chat", json={"question": QUESTION}, headers=_auth(token)
-            )
-    finally:
-        app.dependency_overrides.pop(enforce_guest_question_quota, None)
-    assert resp.status_code == 402
-    answer.assert_not_called()
-    assert not db.scalars(
-        select(Conversation).where(
-            Conversation.guest_session_id == _session(db, token).id
+    with (
+        patch.object(chat_svc, "answer_question", local_answer),
+        patch.object(chat_svc, "present_outcome", return_value=answered()),
+    ):
+        resp = client.post(
+            "/guest/chat/stream" if stream else "/guest/chat",
+            json={"question": QUESTION},
+            headers=_auth(token),
         )
-    ).all()
+    assert resp.status_code == 200, resp.text
+    body = json.loads(resp.text.strip().splitlines()[-1])
+    assert (body["degraded"], body["notice_ar"]) == (True, fallback.NOTICE_AR)
+    assert body["credits_remaining"] == 2  # a degraded answer is an answer
+
+
+# --- free questions (SCRUM-542) -----
+
+CHAT_PATHS = ("/guest/chat", "/guest/chat/stream")
+
+
+def _question(client, token, path="/guest/chat", reply=None, key=None, **body):
+    """Ask with the model step faked; ``reply`` is what it answers."""
+    headers = _auth(token) | ({"Idempotency-Key": key} if key else {})
+    with (
+        patch.object(chat_svc, "answer_question", new_callable=AsyncMock) as model,
+        patch.object(chat_svc, "present_outcome", return_value=reply or answered()),
+    ):
+        resp = client.post(path, json={"question": QUESTION, **body}, headers=headers)
+    return resp, model
+
+
+def _left(resp) -> int | None:
+    return json.loads(resp.text.strip().splitlines()[-1])["credits_remaining"]
+
+
+def _reasons(db: Session, token: str) -> list[str]:
+    return sorted(
+        db.scalars(
+            select(CreditLedger.reason)
+            .join(CreditAccount)
+            .where(CreditAccount.guest_session_id == str(_session(db, token).id))
+        )
+    )
+
+
+@pytest.mark.parametrize("path", CHAT_PATHS)
+def test_a_guest_runs_out_after_three_and_must_log_in(client, db, path) -> None:
+    token, other = _start(client), _start(client)
+    for t in (token, other):
+        _accept(client, t)
+    for left in (2, 1, 0):
+        resp, _ = _question(client, token, path)
+        assert resp.status_code == 200, resp.text
+        assert _left(resp) == left
+    saved = len(client.get("/guest/conversations", headers=_auth(token)).json())
+
+    resp, model = _question(client, token, path)
+    assert resp.status_code == 402
+    assert resp.headers["content-type"] == "application/json"  # not a stream
+    detail = resp.json()["detail"]
+    assert detail["code"] == "credits_exhausted"
+    assert (detail["login_required"], detail["resets_at"]) == (True, None)
+    # Refused before the model, and the question is not saved.
+    model.assert_not_called()
+    conversations = client.get("/guest/conversations", headers=_auth(token)).json()
+    assert len(conversations) == saved == 3
+    assert _reasons(db, token) == ["guest_grant"] + ["question"] * 3
+    # Another guest has their own three.
+    assert _left(_question(client, other, path)[0]) == 2
+
+
+@pytest.mark.parametrize("path", CHAT_PATHS)
+def test_a_guest_question_without_an_answer_is_given_back(client, db, path) -> None:
+    token = _start(client)
+    _accept(client, token)
+    failed = AssistantReply(kind=ReplyKind.ANSWER_FAILED, claims=[], citations=[])
+    resp, _ = _question(client, token, path, reply=failed)
+    assert resp.status_code == 200, resp.text
+    assert _left(resp) == 3
+    assert _reasons(db, token) == ["guest_grant", "question", "refund"]
+
+
+def test_a_guest_replay_is_charged_once(client, db) -> None:
+    token, key = _start(client), str(uuid.uuid4())
+    _accept(client, token)
+    assert _question(client, token, key=key)[0].status_code == 200
+    resp, model = _question(client, token, key=key)
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["code"] == "duplicate_request"
+    model.assert_not_called()
+    assert _reasons(db, token) == ["guest_grant", "question"]
+
+
+def test_a_refused_guest_question_costs_nothing(client, db) -> None:
+    """No notice yet, or another session's conversation: no charge."""
+    token, other = _start(client), _start(client)
+    assert _question(client, token)[0].status_code == 403
+    for t in (token, other):
+        _accept(client, t)
+    theirs = _question(client, other)[0].json()["conversation_id"]
+    resp, _ = _question(client, token, conversation_id=theirs)
+    assert resp.status_code == 404
+    assert _reasons(db, token) == []
 
 
 # --- isolation -----
@@ -401,6 +490,8 @@ PUBLIC = {
     ("GET", "/legal/{doc}"),
     ("GET", "/legal/{doc}/{version}"),
     ("GET", "/health"),
+    ("GET", "/health/ready"),
+    ("HEAD", "/health/ready"),
     ("POST", "/guest/session"),
 }
 
@@ -508,29 +599,6 @@ def test_a_conversation_has_exactly_one_owner(db) -> None:
     db.rollback()
 
 
-def test_moving_a_guest_chat_to_an_account_is_an_ownership_change(client, db) -> None:
-    """SCRUM-544 will do this; the model only has to allow it."""
-    token = _start(client)
-    _accept(client, token)
-    conversation_id = _ask(client, token).json()["conversation_id"]
-    user = User(
-        email=f"u-{uuid.uuid4().hex[:8]}@example.com",
-        role="client",
-        password_hash=hash_password("Password123!"),
-    )
-    db.add(user)
-    db.flush()
-    conversation = db.get(Conversation, uuid.UUID(conversation_id))
-    conversation.user_id, conversation.guest_session_id = user.id, None
-    db.commit()
-
-    listed = client.get(
-        "/client/conversations", headers=_auth(create_access_token(str(user.id)))
-    ).json()
-    assert [c["id"] for c in listed] == [conversation_id]
-    assert client.get("/guest/conversations", headers=_auth(token)).json() == []
-
-
 # --- expiry and activity -----
 
 
@@ -610,6 +678,11 @@ def test_delete_guest_session_data_removes_chats_and_mappings(client, db) -> Non
     )
     db.add(usage)
     db.commit()
+    account_id = db.scalar(
+        select(CreditAccount.id).where(
+            CreditAccount.guest_session_id == str(session.id)
+        )
+    )
 
     counts = delete_guest_session_data(session.id, db)
     db.commit()
@@ -618,6 +691,7 @@ def test_delete_guest_session_data_removes_chats_and_mappings(client, db) -> Non
     assert counts["conversations"] == 1
     assert counts["redaction_placeholders"] == 1
     assert counts["llm_usage_unlinked"] == 1
+    assert counts["credit_accounts_unlinked"] == 1
     assert db.get(GuestSession, session.id) is None
     assert db.get(Conversation, conversation_id) is None
     assert not db.scalars(
@@ -630,6 +704,11 @@ def test_delete_guest_session_data_removes_chats_and_mappings(client, db) -> Non
     ).all()
     db.refresh(usage)
     assert usage.guest_session_id is None and usage.total_tokens == 15
+    # Credits stay for accounting, unlinked from the session (SCRUM-542).
+    account = db.get(CreditAccount, account_id)
+    assert (account.guest_session_id, account.balance) == (None, 2)
+    ledger = select(CreditLedger.id).where(CreditLedger.account_id == account_id)
+    assert len(db.scalars(ledger).all()) == 2
     # The other guest is untouched.
     assert db.get(GuestSession, other_session.id) is not None
     assert db.get(Conversation, other_conversation) is not None
@@ -639,3 +718,46 @@ def test_delete_guest_session_data_removes_chats_and_mappings(client, db) -> Non
         )
     ).all()
     _expect_401(client, token)
+
+
+def test_an_answer_finished_after_the_next_question_stays_after_its_own(db) -> None:
+    """Review fix (SCRUM-542): the client stopped the stream after a sentence
+    and asked again; the first answer is saved later but reads in order."""
+    user = User(
+        email=f"u-{uuid.uuid4().hex[:8]}@example.com",
+        role="client",
+        password_hash=hash_password("Password123!"),
+    )
+    db.add(user)
+    db.flush()
+    conversation = Conversation(id=uuid.uuid4(), user_id=user.id, type="qa")
+    db.add(conversation)
+    db.flush()
+    asked_at = db.scalar(select(func.now()))
+    first, second = (
+        Message(
+            id=uuid.uuid4(),
+            conversation_id=conversation.id,
+            sender="user",
+            content=text,
+            created_at=asked_at + timedelta(seconds=n),
+        )
+        for n, text in ((0, "س1"), (1, "س2"))
+    )
+    db.add_all([first, second])
+    db.commit()
+
+    chat_svc._finish(db, conversation.id, second.id, answered())  # A2 first
+    chat_svc._finish(db, conversation.id, first.id, answered())
+
+    rows = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(Message.created_at)
+    ).all()
+    assert [(m.sender, m.content) for m in rows] == [
+        ("user", "س1"),
+        ("assistant", chat_svc.reply_text(answered())),
+        ("user", "س2"),
+        ("assistant", chat_svc.reply_text(answered())),
+    ]

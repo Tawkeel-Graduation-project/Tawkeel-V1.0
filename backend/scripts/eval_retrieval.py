@@ -16,6 +16,11 @@ the top 5. Before a live run, the law's own articles (not only its issuing
 articles) must be in the database, or the run stops. The Law 14/2025 set
 needs the loader from SCRUM-582 (#540), which stores those law names.
 
+A live run also scores what the chat reads (SCRUM-510): its top
+``RAG_CHAT_TOP_K`` chunks from every loaded law, refused when the best score is
+below ``RETRIEVAL_MIN_SCORE``. With several laws loaded, this shows when
+another law takes the chat's places, which the per-law Hit@k hides.
+
 Usage (from backend/):
     uv run python scripts/eval_retrieval.py
     uv run python scripts/eval_retrieval.py \
@@ -29,6 +34,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import re
 import sys
 from datetime import UTC, datetime
@@ -186,8 +192,17 @@ async def evaluate_retrieval(
     *,
     top_k: int = 5,
     verified_only: bool = False,
+    chat_top_k: int | None = None,
+    chat_min_score: float = 0.0,
+    chat_max_distance: float | None = None,
 ) -> dict[str, Any]:
-    """Evaluate retrieval metrics over questions with injectable retriever."""
+    """Evaluate retrieval metrics over questions with injectable retriever.
+
+    With ``chat_top_k``, each question is also scored as the chat reads it:
+    the first ``chat_top_k`` chunks of any law, refused when the best score
+    (1 - cosine distance) is below ``chat_min_score``; chunks farther than
+    ``chat_max_distance`` are dropped, as the chat drops them.
+    """
     total_in_set = len(questions)
     target_questions = [
         q for q in questions if not verified_only or q.get("lawyer_verified") is True
@@ -210,6 +225,9 @@ async def evaluate_retrieval(
     hits_3 = 0
     hits_5 = 0
     sum_rr = 0.0
+    chat_hits = 0
+    chat_refused = 0
+    chat_other_law = 0
     details = []
 
     for item in target_questions:
@@ -226,6 +244,18 @@ async def evaluate_retrieval(
 
         law = item.get("law")
         own_law = law or DEFAULT_LAW
+        chat = (
+            chat_view(
+                results,
+                expected,
+                own_law,
+                chat_top_k,
+                chat_min_score,
+                chat_max_distance,
+            )
+            if chat_top_k is not None
+            else None
+        )
         results = [c for c in results if is_from_law(c, own_law)][:top_k]
         retrieved_articles = [
             extract_article_from_chunk(chunk, law) for chunk in results
@@ -243,6 +273,10 @@ async def evaluate_retrieval(
         if h5:
             hits_5 += 1
         sum_rr += rr
+        if chat is not None:
+            chat_hits += chat["hit"]
+            chat_refused += chat["refused"]
+            chat_other_law += chat["other_law_sources"] > 0
 
         details.append(
             {
@@ -256,10 +290,11 @@ async def evaluate_retrieval(
                 "hit_at_3": h3,
                 "hit_at_5": h5,
                 "reciprocal_rank": round(rr, 4),
+                **({"chat": chat} if chat is not None else {}),
             }
         )
 
-    return {
+    report = {
         "timestamp": datetime.now(UTC).isoformat(),
         "total_in_dataset": total_in_set,
         "evaluated_count": evaluated_count,
@@ -269,6 +304,67 @@ async def evaluate_retrieval(
         "hit_at_5": round(hits_5 / evaluated_count, 4),
         "mrr": round(sum_rr / evaluated_count, 4),
         "per_question": details,
+    }
+    if chat_top_k is not None:
+        report["chat"] = {
+            "top_k": chat_top_k,
+            "min_score": chat_min_score,
+            "max_distance": chat_max_distance,
+            "hit": round(chat_hits / evaluated_count, 4),
+            "refused": chat_refused,
+            "questions_with_other_law_sources": chat_other_law,
+        }
+    return report
+
+
+def _distance(item: Any) -> float | None:
+    """The item's cosine distance if it is a real, finite number, else None."""
+    if not (isinstance(item, tuple) and len(item) > 1):
+        return None
+    d = item[1]
+    if isinstance(d, bool) or not isinstance(d, (int, float)):
+        return None
+    return float(d) if math.isfinite(d) else None
+
+
+def chat_view(
+    results: Sequence[Any],
+    expected: Sequence[Any],
+    law: str,
+    top_k: int,
+    min_score: float,
+    max_distance: float | None = None,
+) -> dict[str, Any]:
+    """The question as the chat reads it: its first ``top_k`` chunks, any law.
+
+    As ``answer_from_sources`` does: refused (no hit) when there is no score,
+    or when the best one (1 - the nearest cosine distance) is below
+    ``min_score``; then chunks farther than ``max_distance`` are dropped
+    (``_within_distance``), so the model never sees them.
+    """
+    top = list(results)[:top_k]
+    # Like the chain: NaN, infinite or non-numeric distances are ignored.
+    distances = [d for d in (_distance(item) for item in top) if d is not None]
+    best = 1.0 - min(distances) if distances else None
+    refused = best is None or best < min_score
+    if max_distance is not None:
+        top = [
+            item
+            for item in top
+            if (d := _distance(item)) is not None and d <= max_distance
+        ]
+        refused = refused or not top
+    articles = [extract_article_from_chunk(chunk, law) for chunk in top]
+    other = sum(1 for chunk in top if not is_from_law(chunk, law))
+    return {
+        "sources": [
+            f"{chunk_source(c) or ''}|{extract_article_from_chunk(c) or ''}"
+            for c in top
+        ],
+        "best_score": None if best is None else round(best, 4),
+        "refused": refused,
+        "other_law_sources": other,
+        "hit": not refused and calculate_hit_at_k(articles, expected, top_k),
     }
 
 
@@ -288,6 +384,20 @@ def format_console_report(report: dict[str, Any]) -> str:
         f"  Hit@3:  {report['hit_at_3'] * 100:6.2f}%",
         f"  Hit@5:  {report['hit_at_5'] * 100:6.2f}%",
         f"  MRR:    {report['mrr']:8.4f}",
+        *(
+            [
+                (
+                    f"  Chat (top {report['chat']['top_k']}, any law, min score "
+                    f"{report['chat']['min_score']}): "
+                    f"{report['chat']['hit'] * 100:6.2f}% found, "
+                    f"{report['chat']['refused']} refused, "
+                    f"{report['chat']['questions_with_other_law_sources']} with "
+                    "another law's chunks"
+                )
+            ]
+            if "chat" in report
+            else []
+        ),
         "=" * 72,
         (
             f"{'ID':<10} | {'Verified':<8} | {'Expected':<10} | "
@@ -410,6 +520,9 @@ async def run_live_evaluation(
                 PgVectorRetriever(session),
                 live_embedder,
                 verified_only=verified_only,
+                chat_top_k=settings.rag_chat_top_k,
+                chat_min_score=settings.retrieval_min_score,
+                chat_max_distance=settings.rag_max_distance,
             )
     except RuntimeError:
         raise

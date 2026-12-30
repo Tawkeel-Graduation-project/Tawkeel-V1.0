@@ -4,19 +4,38 @@
 token. With it a guest accepts the guest notice once per session and asks the
 legal assistant through the same code as clients (``services.rag.chat``,
 including redaction). Guests only ever see their own session's
-conversations; every user route rejects the guest token.
+conversations; every user route rejects the guest token. ``POST /guest/claim``
+moves them into the account the guest signed up for or logged into (SCRUM-544).
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
+from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    status,
+)
 from pydantic import BaseModel, ConfigDict, Field
-from services.guest.sessions import accept_notice, create_session, notice_accepted
+from services.guest.claim import claim_guest_session
+from services.guest.sessions import (
+    GuestSessionBusyError,
+    GuestSessionEndedError,
+    accept_notice,
+    create_session,
+    notice_accepted,
+)
 from services.legal.registry import CURRENT, GUEST_NOTICE, StaleVersionError
-from services.llm.exceptions import BudgetExceededError
+from services.llm.exceptions import BudgetExceededError, LLMError
+from services.llm.fallback import degraded_fields, track_degraded
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, bind_usage, check_budget
 from services.rag.answer_cache import AnswerCache
@@ -30,7 +49,14 @@ from services.security.captcha import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
+from app.auth.ai_rate_limit import AIRateLimiter
+from app.auth.dependencies import require_client
+from app.auth.guest_abuse import (
+    GUEST_RATE_LIMIT_MESSAGE_AR,
+    GuestAbuseLimiter,
+    get_claim_failure_limiter,
+    get_guest_abuse_limiter,
+)
 from app.client.router import (
     _rag_settings,
     chat_stream_error,
@@ -41,11 +67,20 @@ from app.client.router import (
 )
 from app.client.schemas import ChatRequest, ChatResponse
 from app.core.config import Settings, get_settings
+from app.core.error_tracking import report_error
 from app.core.timestamps import UTCDateTime
-from app.db.models import Conversation, GuestSession
+from app.credits.charging import QuestionCharge
+from app.db.models import Conversation, GuestSession, User
 from app.db.session import get_db
-from app.guest.dependencies import get_guest_session
-from app.guest.quota import enforce_guest_question_quota
+from app.guest.dependencies import (
+    get_guest_session,
+    guest_session_busy,
+    guest_session_invalid,
+    require_guest_notice,
+)
+from app.guest.quota import get_guest_question_charge
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -85,6 +120,10 @@ class AcceptGuestNoticeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: str = Field(min_length=1, max_length=64)
+
+
+class GuestClaimResponse(BaseModel):
+    conversations_moved: int
 
 
 class GuestConversationResponse(BaseModel):
@@ -217,6 +256,53 @@ def accept_guest_notice(
     return _session_response(session, settings)
 
 
+@router.post("/claim", response_model=GuestClaimResponse)
+def claim_guest_chats(
+    x_guest_token: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+    settings: Settings = Depends(get_settings),
+    failures: AIRateLimiter = Depends(get_claim_failure_limiter),
+) -> GuestClaimResponse:
+    """Move the guest's conversations into the signed-in client's account and
+    end the guest session (SCRUM-544). Needs both credentials: the user's JWT
+    in ``Authorization`` and the guest token in ``X-Guest-Token``.
+
+    Safe to repeat. One 401 ``guest_session_invalid`` for a guest token that is
+    missing, unknown, expired, idle or claimed by another user. Works before
+    the user accepts updated terms, so the guest session can't expire meanwhile.
+
+    429 after too many of those from one user, whatever the token: a 401 would
+    tell the frontend to throw away a guest session that may still be good.
+    Counted per user, so nobody can block others behind the same IP.
+    """
+    user_key = f"guest-claim-user:{current_user.id}"
+    retry_after = failures.retry_after(user_key)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "rate_limited",
+                "message_ar": GUEST_RATE_LIMIT_MESSAGE_AR,
+                "retryable": True,
+            },
+            headers={"Retry-After": str(retry_after)},
+        )
+    moved = claim_guest_session(
+        db,
+        x_guest_token or "",
+        user_id=current_user.id,
+        idle=timedelta(minutes=settings.guest_session_idle_minutes),
+    )
+    if moved is None:
+        # Release the session row now: the 401 is sent before get_db closes.
+        db.rollback()
+        failures.check(user_key)  # only failed claims count
+        raise guest_session_invalid()
+    db.commit()
+    return GuestClaimResponse(conversations_moved=len(moved))
+
+
 def _own_conversation(
     db: Session, session: GuestSession, conversation_id: uuid.UUID
 ) -> Conversation:
@@ -253,38 +339,65 @@ def _chat_conversation(
 async def ask_legal_assistant_as_guest(
     payload: ChatRequest,
     db: Session = Depends(get_db),
-    session: GuestSession = Depends(enforce_guest_question_quota),
+    session: GuestSession = Depends(require_guest_notice),
     settings: Settings = Depends(get_settings),
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_guest_question_charge),
 ) -> ChatResponse:
-    """Same as ``POST /client/chat``, for a guest who accepted the notice."""
+    """Same as ``POST /client/chat``, for a guest who accepted the notice. Costs
+    one of the session's free questions (SCRUM-542)."""
     conversation = _chat_conversation(db, session, payload)
     usage_id = str(session.id)
     check_budget(guest_session_id=usage_id, purpose=CHAT)
-    conversation_id, reply = await ask(
-        db,
-        guest_session_id=session.id,
-        conversation=conversation,
-        question=payload.question.strip(),
-        embedder=embedder,
-        provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
-        rag=_rag_settings(settings),
-        cache=cache,
+    credit.charge(conversation.id if conversation else None)
+    try:
+        with track_degraded() as degraded:  # SCRUM-487
+            conversation_id, reply = await ask(
+                db,
+                guest_session_id=session.id,
+                conversation=conversation,
+                question=payload.question.strip(),
+                embedder=embedder,
+                provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+                rag=_rag_settings(settings),
+                cache=cache,
+            )
+    except BaseException as exc:
+        credit.settle(None)
+        if isinstance(exc, GuestSessionEndedError):  # claimed since get_guest_session
+            raise guest_session_invalid() from exc
+        if isinstance(exc, GuestSessionBusyError):
+            raise guest_session_busy() from exc
+        raise
+    return ChatResponse(
+        conversation_id=conversation_id,
+        reply=reply,
+        credits_remaining=credit.settle(reply.kind, conversation_id),
+        **degraded_fields(degraded.used),
     )
-    return ChatResponse(conversation_id=conversation_id, reply=reply)
+
+
+async def _with_first(first: dict, rest: AsyncGenerator[dict]) -> AsyncIterator[dict]:
+    try:
+        yield first
+        async for event in rest:
+            yield event
+    finally:  # the client left: stop the answer now, as the response expects
+        await rest.aclose()
 
 
 @router.post("/chat/stream")
 async def ask_legal_assistant_stream_as_guest(
     payload: ChatRequest,
     db: Session = Depends(get_db),
-    session: GuestSession = Depends(enforce_guest_question_quota),
+    session: GuestSession = Depends(require_guest_notice),
     settings: Settings = Depends(get_settings),
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_guest_question_charge),
 ):
     """Same as ``POST /client/chat/stream``, for a guest who accepted the notice."""
     conversation = _chat_conversation(db, session, payload)
@@ -293,17 +406,37 @@ async def ask_legal_assistant_stream_as_guest(
         check_budget(guest_session_id=usage_id, purpose=CHAT)
     except BudgetExceededError as exc:
         return chat_stream_error(exc)
+    # Before the stream starts, so a refusal is plain JSON with its status.
+    remaining = credit.charge(conversation.id if conversation else None)
+    bound = bind_usage(provider, guest_session_id=usage_id, purpose=CHAT)
     events = ask_stream(
         db,
         guest_session_id=session.id,
         conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=bind_usage(provider, guest_session_id=usage_id, purpose=CHAT),
+        provider=bound,
         rag=_rag_settings(settings),
         cache=cache,
+        on_left=credit.settle,
     )
-    return chat_stream_response(events)
+    # The question is saved before the first event. Wait for that here, while the
+    # response can still be a 401: once streaming starts the status is 200.
+    try:
+        first = await anext(events)
+    except BaseException as exc:
+        credit.settle(None)  # no response yet, so nothing else gives it back
+        if isinstance(exc, GuestSessionEndedError):  # claimed since get_guest_session
+            raise guest_session_invalid() from exc
+        if isinstance(exc, GuestSessionBusyError):
+            raise guest_session_busy() from exc
+        if not isinstance(exc, Exception):  # cancelled
+            raise
+        logger.exception("Guest chat stream failed (%s)", type(exc).__name__)
+        if not isinstance(exc, LLMError):  # as in chat_stream_response
+            report_error(exc)
+        return chat_stream_error(exc)
+    return chat_stream_response(_with_first(first, events), bound, credit, remaining)
 
 
 @router.get("/conversations", response_model=list[GuestConversationResponse])

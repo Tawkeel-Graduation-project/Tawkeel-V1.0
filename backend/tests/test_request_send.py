@@ -69,6 +69,7 @@ def _send(db: Mock, run: Workflow, lawyer, history=()):
     with (
         patch("services.requests.send.get_run", return_value=run),
         patch("services.requests.send.intake_requests", return_value=list(history)),
+        patch("services.requests.send._check_limits"),  # needs a real database
         patch("services.requests.send.log_event") as log,
     ):
         return send_request(db, run.id, lawyer_id, actor_id=ACTOR), log
@@ -181,7 +182,7 @@ def test_other_integrity_errors_are_not_hidden(db: Mock) -> None:
 def test_lawyers_list_only_selects_verified_lawyers() -> None:
     db = Mock(spec=Session)
     db.execute.return_value.all.return_value = []
-    assert list_verified_lawyers(db) == []
+    assert list_verified_lawyers(db, ACTOR) == []
     stmt = db.execute.call_args.args[0]
     sql = str(stmt.compile(dialect=postgresql.dialect()))
     assert "lawyer_profiles.verified IS true" in sql

@@ -3,6 +3,8 @@ from datetime import date, datetime, time
 
 from pgvector.sqlalchemy import Vector
 from services.accounts.phone import PHONE_CHECK
+from services.credits.types import REASON_CHECK as CREDIT_REASON_CHECK
+from services.credits.types import SUBJECT_CHECK as CREDIT_SUBJECT_CHECK
 from services.lawyers.verification_states import (
     REJECTED_HAS_REASON_CHECK,
     REJECTION_NOTE_CHECK,
@@ -10,6 +12,10 @@ from services.lawyers.verification_states import (
     VERIFICATION_STATUS_CHECK,
     VERIFIED_MATCHES_STATUS_CHECK,
     VerificationStatus,
+)
+from services.notifications.types import (
+    NOTIFICATION_TARGET_TYPE_CHECK,
+    NOTIFICATION_TYPE_CHECK,
 )
 from services.requests.states import RequestStatus
 from sqlalchemy import (
@@ -260,6 +266,11 @@ class Request(Base):
         default=RequestStatus.SENT.value, server_default=RequestStatus.SENT.value
     )
     decline_reason: Mapped[str | None] = mapped_column(Text)
+    # SCRUM-550: the platform declined it (the lawyer is no longer available),
+    # not the lawyer: it doesn't stop the client sending to them again later.
+    declined_by_system: Mapped[bool] = mapped_column(
+        default=False, server_default=text("false")
+    )
     # When the lawyer accepted or declined (set by SCRUM-347).
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     client_confirmed_at: Mapped[datetime | None]
@@ -293,6 +304,15 @@ class GuestSession(Base):
     """
 
     __tablename__ = "guest_sessions"
+    __table_args__ = (
+        # Account deletion looks up the sessions a user claimed, and the foreign
+        # key does the same; most sessions are never claimed.
+        Index(
+            "ix_guest_sessions_claimed_by_user_id",
+            "claimed_by_user_id",
+            postgresql_where=text("claimed_by_user_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
@@ -308,6 +328,17 @@ class GuestSession(Base):
     notice_version: Mapped[str | None] = mapped_column(String(64))
     notice_sha256: Mapped[str | None] = mapped_column(String(64))
     notice_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when an account took over this session's chats (SCRUM-544,
+    # services.guest.claim): the token stops working. The row stays until the
+    # cleanup job, so the same user can safely repeat the claim.
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(
+            "users.id",
+            ondelete="SET NULL",
+            name="fk_guest_sessions_claimed_by_user_id",
+        )
+    )
 
 
 class Conversation(Base):
@@ -423,14 +454,48 @@ class Consent(Base):
 
 
 class Notification(Base):
+    """One in-app notification (SCRUM-570). Written only by
+    ``services.notifications.service.notify``. No text is stored: the message
+    is rendered when read, from ``type`` and the current names, so deleting a
+    user's data also removes their name from other users' notifications."""
+
     __tablename__ = "notifications"
+    __table_args__ = (
+        CheckConstraint(NOTIFICATION_TYPE_CHECK, name="ck_notifications_type"),
+        CheckConstraint(
+            NOTIFICATION_TARGET_TYPE_CHECK, name="ck_notifications_target_type"
+        ),
+        CheckConstraint(
+            "jsonb_typeof(params) = 'object'", name="ck_notifications_params"
+        ),
+        # The list, newest first, with (created_at, id) as the cursor.
+        Index(
+            "ix_notifications_user_id_created_at",
+            "user_id",
+            text("created_at DESC"),
+            text("id DESC"),
+        ),
+        # The bell's unread count.
+        Index(
+            "ix_notifications_user_id_unread",
+            "user_id",
+            postgresql_where=text("read_at IS NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    # Set when the target is a request, so deleting a request's data finds it.
     request_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("requests.id"))
-    type: Mapped[str]
-    message: Mapped[str] = mapped_column(Text)
-    is_read: Mapped[bool] = mapped_column(default=False)
+    type: Mapped[str] = mapped_column(String(32))
+    target_type: Mapped[str] = mapped_column(String(16))
+    target_id: Mapped[uuid.UUID | None]
+    # Ids and statuses only (services.notifications.templates validates them).
+    params: Mapped[dict] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    # None = unread. Replaces the old is_read flag (SCRUM-570).
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -549,3 +614,75 @@ class RedactionPlaceholder(Base):
     # SHA-256 hex of the normalised value (services.llm.redaction.normalize).
     lookup_key: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class CreditAccount(Base):
+    """One per subject: a user, or a guest session (SCRUM-542). The balance is
+    only changed with the row locked, together with a ``credit_ledger`` row
+    (services.credits.service)."""
+
+    __tablename__ = "credit_accounts"
+    __table_args__ = (
+        CheckConstraint("balance >= 0", name="ck_credit_accounts_balance"),
+        CheckConstraint(CREDIT_SUBJECT_CHECK, name="ck_credit_accounts_subject"),
+        UniqueConstraint("user_id", name="uq_credit_accounts_user_id"),
+        UniqueConstraint(
+            "guest_session_id", name="uq_credit_accounts_guest_session_id"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # Null after the user deleted their data; the rows stay for accounting.
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    guest_session_id: Mapped[str | None] = mapped_column(String(64))
+    balance: Mapped[int] = mapped_column(default=0, server_default="0")
+    period: Mapped[str | None] = mapped_column(String(7))
+    # Questions charged and not settled yet: ledger key -> when (UTC, ISO). One
+    # left here by a restart is given back at the account's next use.
+    open_charges: Mapped[dict[str, str]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class CreditLedger(Base):
+    """Append-only (a trigger refuses UPDATE and DELETE, except clearing
+    ``note`` on delete-my-data): every change of a credit balance."""
+
+    __tablename__ = "credit_ledger"
+    __table_args__ = (
+        CheckConstraint("delta <> 0", name="ck_credit_ledger_delta"),
+        CheckConstraint("balance_after >= 0", name="ck_credit_ledger_balance"),
+        CheckConstraint(CREDIT_REASON_CHECK, name="ck_credit_ledger_reason"),
+        CheckConstraint(
+            "note IS NULL OR char_length(note) <= 500", name="ck_credit_ledger_note"
+        ),
+        UniqueConstraint(
+            "account_id", "idempotency_key", name="uq_credit_ledger_account_key"
+        ),
+        Index(
+            "ix_credit_ledger_account_id_created_at",
+            "account_id",
+            text("created_at DESC"),
+            text("id DESC"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("credit_accounts.id", ondelete="RESTRICT")
+    )
+    delta: Mapped[int]
+    reason: Mapped[str] = mapped_column(String(16))
+    balance_after: Mapped[int]
+    ref_type: Mapped[str | None] = mapped_column(String(32))
+    ref_id: Mapped[uuid.UUID | None]
+    idempotency_key: Mapped[str] = mapped_column(String(80))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("clock_timestamp()")
+    )

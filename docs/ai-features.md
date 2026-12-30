@@ -34,7 +34,7 @@ flowchart TD
 - **Retrieval:** vector search only, one chunk per article.
 - **Citations:** the code, not the model, checks that each sentence cites an article that was found. A sentence that fails is marked «غير موثّقة».
 - **Refusal:** it happens in two places. The code refuses below the score threshold, and the model may also answer "no source" or ask one clarifying question.
-- **Answer cache:** an answer is saved only if every sentence is supported. It is reused only for the same articles, model and prompt rules, when the question is the same or its embedding is at least 0.95 similar.
+- **Answer cache:** caches answers only for our fixed starter questions (`SUGGESTED_QUESTIONS`), never arbitrary user-typed questions, embeddings, or answers (SCRUM-691). Entries store a SHA-256 hash of the normalized starter question (never raw question text) and are reused for non-personal questions with the same articles, model, and prompt rules when the hash matches or the embedding is at least 0.95 similar. Startup purges legacy, damaged, or unrecognized files only at the active `RAG_ANSWER_CACHE_PATH`; if a server previously used a different path, delete old cache files manually.
 
 ### Code and settings
 
@@ -74,7 +74,6 @@ Reports: [retrieval-baseline-report.md](retrieval-baseline-report.md), [prompt-e
 - **Embeddings depend on the provider.** Vectors from two models can't be compared: changing the embedding model means re-embedding the whole law and measuring the threshold again. In `main`, embeddings work only through an Ollama server. OpenAI embeddings and `load_corpus --replace` are **pending merge** (SCRUM-688, #588).
 - **The mock model can't answer.** `LLM_PROVIDER=mock` is the default and is for tests. With an embedding server a close question ends in "could not answer", and without one the assistant is "temporarily unavailable".
 - **`gpt-4o-mini` shuts down on 14 January 2027** ([OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)). `OPENAI_MODEL` has no default in `main`, but `.env.example` still shows `gpt-4o-mini` in its price example. A current default is **pending merge** (#588), and nothing has been run against the real OpenAI API yet.
-- **The cache file holds the question's text,** normalized but not redacted or encrypted, and deleting a user's data does not clear it. A client who writes a name in a question leaves it there.
 - **Small models refuse too much:** `qwen2.5:3b` sometimes says "no source" when the articles do answer.
 - **Speed:** 25–30 seconds per answer on a CPU.
 

@@ -333,8 +333,12 @@ def test_scrum_354_database_scenario(case: dict, db) -> None:
     so other lawyers can't push them out of the list."""
     from services.matching.service import match_intake
 
+    from app.db.models import Conversation
+
     names = {_store_lawyer(db, n).id: n for n in case["lawyers"]}
-    result = match_intake(db, _approved_intake(db, case), now=NOW).result
+    run = _approved_intake(db, case)
+    client_id = db.get(Conversation, run.conversation_id).user_id
+    result = match_intake(db, run, client_id=client_id, now=NOW).result
     ours = MatchResult(
         [m for m in result.matches if m.candidate.id in names], result.notes
     )

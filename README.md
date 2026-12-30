@@ -47,7 +47,7 @@ uv sync --locked
 set -a; . ../.env; set +a
 export PYTHONPATH=..
 uv run alembic upgrade head
-uv run python -m scripts.seed          # demo accounts
+ALLOW_DEV_SEED=1 uv run python -m scripts.seed   # local development accounts
 uv run python -m scripts.load_corpus   # labour-law articles, once
 uv run uvicorn app.main:app --reload --reload-dir . --reload-dir ../services
 ```
@@ -61,7 +61,7 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Demo accounts from the seed script use the password `Demo12345!` (for example `mariam.client@tawkeel.test` and `manal_anwer.lawyer@tawkeel.test`).
+Open [http://localhost:3000](http://localhost:3000). The local development accounts from the seed script use the password `Demo12345!` (for example `mariam.client@tawkeel.test` and `manal_anwer.lawyer@tawkeel.test`). On a deployed database use `scripts.seed --demo` instead: see [docs/demo-scenario.md](docs/demo-scenario.md).
 
 ## Repository layout
 
@@ -82,9 +82,13 @@ docs/       Setup, configuration and design documents, evaluation reports
 | [docs/ai.md](docs/ai.md) | Running, tuning and evaluating the legal assistant and the intake agent |
 | [docs/api-versioning.md](docs/api-versioning.md) | The `/v1` API paths, the deprecated unversioned ones and how to switch |
 | [docs/auth.md](docs/auth.md) | Authentication API, tokens, login rate limiting |
+| [docs/demo-scenario.md](docs/demo-scenario.md) | The January demo: script, accounts, reset command, pre-demo checklist |
 | [docs/integration-plan.md](docs/integration-plan.md) | End-to-end flow from question to case, deployment settings, frontend–backend contract tests |
 | [docs/embedding-model-comparison.md](docs/embedding-model-comparison.md) | Choice of the Arabic embedding model |
 | [docs/prompt-eval-report.md](docs/prompt-eval-report.md) | Evaluation of the legal answer prompt |
+| [docs/monitoring.md](docs/monitoring.md) | Error tracking, uptime checks and alerts |
+| [docs/backups.md](docs/backups.md) | Encrypted backups, the restore runbook, keys and the restore drill |
+| [docs/analytics.md](docs/analytics.md) | Usage counts: what each one means, the queries, their limits |
 | [docs/security-design.md](docs/security-design.md) | Security design and trust boundaries |
 
 ## Status

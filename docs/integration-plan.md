@@ -28,10 +28,11 @@ by the contract tests (section 4).
 | 5 | Intake questions | `/client/requests/{id}` | `intake/api.ts` `takeIntakeTurn` | `POST /client/intakes/{id}/turns` | `test_intake_turns`, `test_intake_agent` |
 | 6 | Review and edit the summary | `/client/requests/{id}` | `intake/api.ts` `updateIntakeSummary` | `PATCH /client/intakes/{id}/summary` | `test_intake_summary`, `test_intake_summary_integration` |
 | 7 | Approve the summary | `/client/requests/{id}` | `intake/api.ts` `approveIntakeSummary` | `POST /client/intakes/{id}/approve` | `test_intake_summary_integration`, `test_bypass` |
-| 8 | Choose a lawyer and send | `/client/requests/{id}` | `intake/api.ts` `listLawyers`, `sendIntakeToLawyer` | `GET /client/lawyers`, `POST /client/intakes/{id}/send` (201) | `test_request_send`, `test_request_send_integration` |
+| 8 | Choose a lawyer and send | `/client/requests/{id}` | `intake/api.ts` `listLawyers`, `sendIntakeToLawyer` | `GET /client/lawyers`, `POST /client/intakes/{id}/send` (201; 429 with `code` and `retry_after_seconds` over the send limits, see `docs/request-expiry.md`) | `test_request_send`, `test_request_send_integration` |
 | 9 | Lawyer inbox | `/lawyer/requests`, `/lawyer/requests/{id}` | `lawyer/api.ts` | `GET /lawyer/requests?status=`, `GET /lawyer/requests/{id}` | `test_lawyer_inbox`, `test_lawyer_inbox_integration` |
 | 10 | Accept (or decline) | `/lawyer/requests/{id}` | `lawyer/api.ts` `answer` | `POST /lawyer/requests/{id}/accept`, `…/decline` | `test_request_respond`, `test_request_respond_integration`, `test_request_states` |
 | 11 | Client sees the status | `/client/requests`, `/client/requests/{id}` | `intake/api.ts` `listClientRequests`, `getIntake` | `GET /client/requests`, `GET /client/intakes/{id}` | `test_request_status_integration` |
+| — | Cancel an unanswered request, or it expires (SCRUM-575) | screen: SCRUM-576 | — | `POST /client/requests/{id}/cancel`, `scripts.expire_requests` (`docs/request-expiry.md`) | `test_request_cancel_expiry_integration` |
 | 12 | Case opened | `/lawyer/cases`, `/lawyer/cases/{id}` | `lawyer/cases.ts` | `GET /lawyer/cases`, `GET /lawyer/cases/{id}`, `PATCH /lawyer/cases/{id}/notes` | `test_case_creation`, `test_case_creation_integration` |
 | 13 | Audit trail | `/client/requests/{id}`, `/lawyer/requests/{id}`, `/lawyer/cases/{id}` | `audit/timeline.ts` | `GET /audit/timeline?request_id=` or `?case_id=` | `test_audit_timeline`, `test_audit_timeline_integration`, `test_audit_service` |
 | — | Ownership on every step | — | `403` and `404` shown the same | all `/client/*`, `/lawyer/*`, `/audit/*` | `test_ownership`, `test_security_authorization`, `test_rbac_middleware` |
@@ -58,7 +59,8 @@ approved intake, filtered and ranked by fixed rules in `services/matching/`
    calls. Nearest matches are ordered by how close their fee is first.
 
 Only the approved snapshot is read (409 before approval). Lawyers who already
-declined this intake are left out. The response has `ranking_rule` (Arabic,
+declined this intake, or let it expire, are left out (the client may still send
+to the second kind directly). The response has `ranking_rule` (Arabic,
 for the screen), `notes` (`code` + `message_ar`) and `lawyers` (the
 `GET /client/lawyers` fields plus `rating`, `within_budget`, `nearest` and
 `explanation`).
@@ -114,9 +116,9 @@ On a VPS, keep the backend's port on loopback (`127.0.0.1:8000:8000`, as in
 
 **Data, with no manual database edits.** Run these once on the deployed database, in order:
 
-1. `uv run alembic upgrade head`: creates the tables.
-2. `uv run python -m scripts.seed`: creates the demo accounts (password `Demo12345!`), including **verified** lawyers (`manal_anwer.lawyer@tawkeel.test`, `esraa_basic.lawyer@tawkeel.test`, …) and clients (`mariam.client@tawkeel.test`, …).
-3. `uv run python -m scripts.load_corpus`: loads the labour-law articles with their embeddings.
+1. Nothing to run for the tables: the backend container applies migrations when it starts ([setup.md](setup.md)).
+2. `uv run python -m scripts.seed --demo`, with `DEMO_PASSWORD` set: creates the demo client and three **verified** lawyers, but no admin (see [demo-scenario.md](demo-scenario.md)). Never plain `scripts.seed`: its password is published in this repository, so it refuses a database that isn't local.
+3. `uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl`: loads Labour Law 14/2025 with its embeddings. The default file is still the repealed Law 12/2003; if that is already loaded, remove it as [demo-scenario.md](demo-scenario.md) says.
 4. Optional: `uv run python -m scripts.warm_answer_cache` pre-answers the suggested questions, so the demo doesn't wait 25–30 s on a CPU.
 
 ### Guest data cleanup (SCRUM-541)
@@ -156,6 +158,9 @@ context):
 | Docker Command (under Advanced) | `python -m scripts.cleanup_guests` |
 | Environment | link the backend's environment group |
 
+Keep `MIGRATION_DATABASE_URL` out of that shared group: every service linked to it
+would get the table owner's URL. Set it on the backend service alone.
+
 Render cron jobs are paid (at least $1 a month per cron job; no free
 instance type). Render waits for a run to finish before starting the next
 one, so no lock is needed there.
@@ -164,17 +169,19 @@ one, so no lock is needed there.
 next one skip instead of piling up. This uses the repository's `docker compose`
 setup. The container gets only the variables listed under the `app` service in
 `docker-compose.yml` (the four `GUEST_*` settings are there), with their values
-from `.env`; anything else in `.env` is not passed on:
+from `.env`; anything else in `.env` is not passed on. The job doesn't migrate, so
+`-e MIGRATION_DATABASE_URL=` keeps the table owner's URL out of it:
 
 ```cron
-*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
+*/15 * * * * cd /srv/tawkeel && flock -n /tmp/tawkeel-guest-cleanup.lock docker compose run --rm --no-deps -e MIGRATION_DATABASE_URL= app python -m scripts.cleanup_guests >> /var/log/tawkeel-guest-cleanup.log 2>&1
 ```
 
-Without Docker, from a checkout, loading the backend's env file first (cron
+Without Docker, from a checkout, loading the backend's env file first, without the
+table owner's URL (cron
 has a minimal `PATH`, so give `uv`'s full path):
 
 ```cron
-*/15 * * * * flock -n /tmp/tawkeel-guest-cleanup.lock sh -c 'set -a; . /srv/tawkeel/.env; set +a; cd /srv/tawkeel/backend && exec /usr/local/bin/uv run python -m scripts.cleanup_guests' >> /var/log/tawkeel-guest-cleanup.log 2>&1
+*/15 * * * * flock -n /tmp/tawkeel-guest-cleanup.lock sh -c 'set -a; . /srv/tawkeel/.env; set +a; unset MIGRATION_DATABASE_URL; cd /srv/tawkeel/backend && exec /usr/local/bin/uv run python -m scripts.cleanup_guests' >> /var/log/tawkeel-guest-cleanup.log 2>&1
 ```
 
 Replace `/srv/tawkeel` with the checkout path. Check the log for the
@@ -195,7 +202,7 @@ Replace `/srv/tawkeel` with the checkout path. Check the log for the
 | G1 | Frontend falls back to mock mode when `NEXT_PUBLIC_API_URL` is unset, with no warning | The demo can *look* fine while using no backend at all | SCRUM-441: set it; consider a visible "practice mode" banner |
 | G2 | `docker-compose.yml` lacks the frontend, Ollama, and the LLM/embedding/CORS settings | Deploying with it as-is gives a mock assistant and CORS failures | SCRUM-441 |
 | G3 | Answers take 25–30 s on a CPU (README) | Slow live demo | Warm the answer cache; demo the suggested questions |
-| G4 | Corpus is Labour Law 12/2003, replaced by Law 14/2025 (README) | Content caveat during the demo | Say so in the demo script |
+| G4 | Corpus is Labour Law 12/2003, replaced by Law 14/2025 (README) | Content caveat during the demo | Load 14/2025 only: see [demo-scenario.md](demo-scenario.md) |
 | G5 | The backend has `GET /client/cases`, but no client screen uses it | After accepting, the **client** sees the status "accepted" but no case page; the case is lawyer-side only | Team decision: is a lawyer-side case enough for January? |
 | G6 | Frontend still labels the legacy status `pending` | Harmless; the backend never sends it now | Can be removed later |
 | ✅ | Retrieval confidence used the farthest chunk (SCRUM-326) | Was inverted | **Fixed on `main`**: now `1 − nearest distance` |
@@ -220,7 +227,7 @@ behaviour tests listed in section 1.
 ## 5. Order of work
 
 1. **SCRUM-440** (this): plan and contract tests merged, CI green.
-2. **SCRUM-441**: deploy the backend and frontend with the settings in section 2; run the data steps; check `GET /health` and one login against the deployed URL.
+2. **SCRUM-441**: deploy the backend and frontend with the settings in section 2; run the data steps; log in as an admin and check `GET /v1/admin/health/ready` on the deployed URL (the public `/health/ready` only says ready or not, from a check the backend runs every minute).
 3. **SCRUM-442**: walk through every row of section 1 on the deployed site, as a client and as a lawyer. Also check the negative paths:
    - approving after an edit you haven't saved;
    - sending before approval;

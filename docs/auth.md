@@ -75,29 +75,66 @@ Guests use the legal assistant without an account. The code is in `backend/app/g
 
 **Credential.** `POST /guest/session` returns an opaque bearer token, `gst_` followed by 32 random bytes from `secrets`. The frontend sends it as `Authorization: Bearer gst_…`, like a user token. It is not a cookie: the frontend calls the API from another origin, and the API is bearer-only (`allow_credentials=False`, no CSRF protection). The database stores only the token's SHA-256, the SHA-256 of the browser's `device_id` (for the per-device AI limit) and no IP address. It replaces the SCRUM-491 guest JWT, which was signed with `JWT_SECRET_KEY` like user tokens. A guest token is not a JWT, so `get_current_user` cannot decode it, and a user JWT never matches a stored guest hash.
 
-**Lifetime.** A session ends after `GUEST_SESSION_TTL_SECONDS` (24 h) or `GUEST_SESSION_IDLE_MINUTES` (30) without a request, whichever comes first. Any guest route then answers `401` with `{"detail": {"code": "guest_session_invalid", "message_ar"}}`, the same for a missing, unknown, tampered, expired or idle token. `last_active_at` is written at most once a minute per session. All session times are written and compared with the database's `now()`, by the API and by the cleanup job, so clock differences between containers don't matter. **Frontend on a guest 401:** forget the token and the local chat, start a new session (`POST /guest/session`, then the notice again), and tell the user that the previous chat expired.
+**Lifetime.** A session ends after `GUEST_SESSION_TTL_SECONDS` (24 h) or `GUEST_SESSION_IDLE_MINUTES` (30) without a request, whichever comes first. Any guest route then answers `401` with `{"detail": {"code": "guest_session_invalid", "message_ar"}}`, the same for a missing, unknown, tampered, expired, idle or claimed token. `last_active_at` is written at most once a minute per session. All session times are written and compared with the database's `now()`, by the API and by the cleanup job, so clock differences between containers don't matter. **Frontend on a guest 401:** forget the token and the local chat, start a new session (`POST /guest/session`, then the notice again), and tell the user that the previous chat expired.
 
 **Notice.** Before the first question the guest accepts the guest notice (`GET /legal/guest_notice`) with `POST /guest/notice {"version"}`. The session stores the version, the text's SHA-256 and the time. Without the current version the chat answers `403 notice_required`. The current text `guest-notice-2026-12-v1` is a **DRAFT — PENDING LEGAL REVIEW** (`DRAFT_PENDING_LEGAL_REVIEW` in `services/legal/registry.py`); the approved text will be `v2`, and every guest accepts it again.
 
-**Chat.** `POST /guest/chat` and `/guest/chat/stream` take the same body and return the same answer as `/client/chat`: `services.rag.chat.ask`/`ask_stream`, the same redaction scope per conversation, and usage metered under `guest_session_id`. A guest conversation has `guest_session_id` set and `user_id` NULL (a check constraint allows exactly one owner); moving it into an account later (SCRUM-544) is one UPDATE of those two columns. Checks before a question, in order: session (401), SCRUM-491 per-IP and per-device AI limit (429), notice (403), then the quota hook `app/guest/quota.py::enforce_guest_question_quota` for SCRUM-490, all before the question is saved.
+**Chat.** `POST /guest/chat` and `/guest/chat/stream` take the same body and return the same answer as `/client/chat`: `services.rag.chat.ask`/`ask_stream`, the same redaction scope per conversation, and usage metered under `guest_session_id`. A guest conversation has `guest_session_id` set and `user_id` NULL (a check constraint allows exactly one owner); `POST /guest/claim` (SCRUM-544, below) moves it into an account. Checks before a question, in order: session (401), SCRUM-491 per-IP and per-device AI limit (429), notice (403), the team budget, then the session's free questions (402 `credits_exhausted` with `login_required: true`, SCRUM-542, see [credits.md](credits.md)), all before the question is saved.
 
 **Isolation.** Guests read only their own session's conversations; any other id is `404`, like one that does not exist. Every user route rejects a guest token with `401`/`403`: `test_every_user_route_rejects_a_guest_token` calls each documented non-public route (49 today) with one. Guest routes reject user tokens. Admins can still open any conversation through the existing admin rule in `verify_conversation_ownership`.
 
-**Deletion.** `services/guest/deletion.py::delete_guest_session_data(session_id, db)` deletes the session; its conversations and messages go by `ON DELETE CASCADE`, its redaction mappings are deleted explicitly, before and again after the session (they have no foreign key, and an answer in progress can store one in between; the cleanup job sweeps any stored later), and its `llm_usage` rows are kept with `guest_session_id` set to NULL, because the monthly team budget is summed from them and they hold no text. SCRUM-541's job, `scripts.cleanup_guests`, calls it for sessions past either limit; scheduling is in [integration-plan.md](integration-plan.md#guest-data-cleanup-scrum-541).
+**Deletion.** `services/guest/deletion.py::delete_guest_session_data(session_id, db)` deletes the session; its conversations and messages go by `ON DELETE CASCADE`, its redaction mappings are deleted explicitly, before and again after the session (they have no foreign key, and an answer in progress can store one in between; the cleanup job sweeps any stored later), and its `llm_usage` rows are kept with `guest_session_id` set to NULL, because the monthly team budget is summed from them and they hold no text. Its `credit_accounts` row is unlinked the same way. SCRUM-541's job, `scripts.cleanup_guests`, calls it for sessions past either limit; scheduling is in [integration-plan.md](integration-plan.md#guest-data-cleanup-scrum-541).
 
 | Endpoint | Credential | Body | Response |
 |---|---|---|---|
 | `POST /guest/session` | none (Turnstile when enabled) | `{"device_id", "captcha_token"?}` | `201 {"guest_token", "token_type": "bearer", "expires_in", "idle_timeout_seconds", "notice": {"version", "accepted"}}`; `403 captcha_failed`; `429 rate_limited` |
 | `GET /guest/session` | guest | | `{"expires_at", "last_active_at", "idle_timeout_seconds", "notice"}` |
 | `POST /guest/notice` | guest | `{"version"}` | as `GET /guest/session`; `409 stale_version` |
-| `POST /guest/chat` | guest + notice | `{"question", "conversation_id"?}` | as `POST /client/chat` |
+| `POST /guest/chat` | guest + notice | `{"question", "conversation_id"?}` | as `POST /client/chat`, `402 credits_exhausted` included |
 | `POST /guest/chat/stream` | guest + notice | as above | as `POST /client/chat/stream` (NDJSON) |
 | `GET /guest/conversations` | guest | | `[{"id", "type", "created_at"}]` |
 | `GET /guest/conversations/{id}` | guest | | one conversation; `404` if not this session's |
+| `POST /guest/claim` | client JWT + `X-Guest-Token` | | `{"conversations_moved"}`; see [below](#moving-a-guest-chat-into-an-account-scrum-544) |
 
 **Frontend (SCRUM-539).** The guest chat is the public page `/ask` (`frontend/src/components/guest/`, `frontend/src/lib/guest/session.ts`); the landing page's "اسأل سؤالك الأول" opens it. The guest token is kept in `sessionStorage` (this tab only, survives a reload) and sent only to `/guest/*`; the random `device_id` is kept in `localStorage`. The page shows the guest notice before the first question and again on a `403 notice_required`, and on a guest `401` it starts a new session and says the earlier chat expired. "Request a lawyer" is not offered to guests (SCRUM-540). There is no Turnstile widget yet, so `TURNSTILE_ENABLED` must stay off until the frontend sends `captcha_token`.
 
 Known limitations: the guest rate limits are in memory per process (as for login); the session's absolute lifetime is not extended by activity.
+
+### Moving a guest chat into an account (SCRUM-544)
+
+When a guest signs up or logs in, for example to request a lawyer, one call moves all of the session's conversations into the client account and ends the guest session:
+
+```http
+POST /guest/claim
+Authorization: Bearer <access token from /auth/login>
+X-Guest-Token: gst_…
+```
+
+There is no request body, and an id sent in one is ignored: only the guest's own token proves ownership.
+
+| Case | Response |
+|---|---|
+| Moved | `200 {"conversations_moved": 1}` (0 if the guest had asked nothing) |
+| The same user repeats it, for example after a lost response | `200`, normally `{"conversations_moved": 0}`; works even after the session's idle or absolute limit, until the cleanup job deletes the session |
+| Guest token missing, unknown, expired, idle, or claimed by another user | `401 {"detail": {"code": "guest_session_invalid", "message_ar"}}`, always the same |
+| More than `GUEST_CLAIM_USER_MAX_FAILURES` (20) of those 401s for one user in 15 minutes | `429 {"detail": {"code": "rate_limited", "message_ar", "retryable": true}}` with `Retry-After`, for any guest token. Successful claims never count |
+| User token missing, expired or invalid | `401 {"detail": "Could not validate credentials"}` |
+| Lawyer or admin account | `403`; the guest session is unchanged |
+
+**Frontend (SCRUM-540 login gate):**
+
+1. When the gate opens, call `GET /guest/session` with the guest token. It counts as activity: otherwise a guest who spends 30 minutes on the forms loses the session.
+2. Let an answer that is still streaming finish before calling claim. If you called claim while one was in flight, **repeat the claim once after that answer finishes**, and only then delete the guest token. Repeating is harmless, and it makes sure nothing is left in the guest session. A new chat that reaches the server after the claim is not saved: `/guest/chat` and `/guest/chat/stream` answer `401 guest_session_invalid`. In that case the previous chat did not expire: send the question again to `/client/chat` with the user's token.
+3. Sign up and log in as usual. `POST /auth/register` returns no token, so claim comes after `POST /auth/login` in both cases. A failed claim never affects the login.
+4. Call claim **before** the terms screen if `/auth/me` lists `consent_required`: claim does not need the consents, `/client/*` does.
+5. On `200` (after the repeat, if step 2 needs one), delete the guest token and keep the `conversation_id`: ids do not change. Use it with `POST /client/intakes` or `POST /client/chat`.
+6. On `401` with `detail.code == "guest_session_invalid"`, delete the guest token and tell the user the previous chat expired. **Do not log the user out**: their own token is fine. On a network error, repeat the call. On `429`, **keep the guest token** and try again after `Retry-After`: the session may still be good.
+
+**How it works** (`services/guest/claim.py`). One transaction locks the guest session, moves the conversations with one UPDATE (`user_id` set, `guest_session_id` NULL), sets `guest_sessions.claimed_at` and `claimed_by_user_id`, and writes the audit event `guest.session_claimed` with the session id, the conversation ids and their number. A guest question that starts a new conversation locks the same session row first (`lock_open_session`): it is either saved before the claim and moved with the rest, or refused with `401` because `claimed_at` is set, so no chat is left behind in a claimed session. It waits for that lock in a worker thread for at most 3 seconds, then answers `503 {"detail": {"code": "guest_session_busy", "message_ar", "retryable": true}}` with `Retry-After`; keep the guest token and send the question again. Messages and redaction mappings are keyed by conversation id and are not touched.
+
+**Deletion.** A moved conversation no longer belongs to the session, so `delete_guest_session_data` and the cleanup job delete only the claimed session row. Claim and deletion take their locks in the same order (guest session, then its conversations; the user row before both), so at the same moment one waits for the other and they cannot deadlock. Deleting the account also deletes the sessions it claimed.
+
+**Usage.** `llm_usage` rows stay with the guest session and are unlinked when it is deleted. They record who spent the tokens at the time; moving them would charge guest questions to the user's daily limit and could block the intake they signed up for. The monthly budget counts them either way.
 
 ## Email verification and password reset (SCRUM-562)
 

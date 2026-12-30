@@ -15,6 +15,14 @@ Usage (from backend/):
 Settings: LLM_MODEL (default qwen2.5:7b), LLM_API_BASE (default
 http://localhost:11434), LLM_TIMEOUT_SECONDS (default 120). The same guards as
 rag_smoke.py apply: local hosts only, no ``:cloud`` models, never pulls models.
+
+``run --provider openai`` (SCRUM-486) sends the same cases to OpenAI instead,
+through ``OpenAIProvider`` with the default outbound filter registered, as the
+app does. It needs OPENAI_API_KEY and OPENAI_MODEL (or ``--model``);
+OPENAI_API_BASE is optional. The cases are invented labour-law questions with
+public law text, no client data. It prints an estimate of the tokens first:
+
+    uv run python scripts/rag_prompt_eval.py run --label openai --provider openai
 """
 
 from __future__ import annotations
@@ -29,9 +37,11 @@ import re
 import statistics
 import sys
 import time
+import urllib.error
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
@@ -47,8 +57,15 @@ from rag_smoke import (  # noqa: E402
     pick_questions,
     preflight_json_mode,
 )
+from services.llm.exceptions import (  # noqa: E402
+    LLMConfigurationError,
+    ModelNotFoundError,
+    ProviderRateLimitedError,
+    ProviderUnavailableError,
+)
 from services.llm.models import LLMMessage, LLMParameters, LLMResponse  # noqa: E402
 from services.llm.providers.local import LocalLLMProvider  # noqa: E402
+from services.llm.providers.openai import OpenAIProvider  # noqa: E402
 from services.llm.structured import parse_json_output, validate_output  # noqa: E402
 from services.rag.chain import answer_from_sources  # noqa: E402
 from services.rag.citations import make_source_validator  # noqa: E402
@@ -60,6 +77,13 @@ DATA_DIR = BACKEND_DIR / "data"
 EVAL_DIR = DATA_DIR / "eval"
 DATASET_PATH = EVAL_DIR / "prompt_eval.jsonl"
 RESULTS_DIR = EVAL_DIR / "results"
+# Errors that stop the run at once: a bad key or setting, a missing model, a
+# 429 (rate limit or used-up quota). Decided from the exception itself, because
+# the chain reports several kinds of failure as "provider_unavailable".
+STOP_NOW = (LLMConfigurationError, ModelNotFoundError, ProviderRateLimitedError)
+# Network failures and timeouts: one is scored as a failed case; this many in a
+# row means the model is down, so the run stops.
+DOWN_IN_A_ROW = 3
 NAMESPACE = uuid.UUID("3b8f0d55-1c2e-4f6a-9d7b-325000000325")
 
 SEED = 325
@@ -296,6 +320,8 @@ def compute_metrics(results: list[dict]) -> dict:
         "latency_p50_s": percentile(latencies, 0.5),
         "latency_p95_s": percentile(latencies, 0.95),
         "latency_mean_s": statistics.fmean(latencies) if latencies else None,
+        "tokens_input": sum(r.get("tokens", {}).get("input", 0) for r in results),
+        "tokens_output": sum(r.get("tokens", {}).get("output", 0) for r in results),
     }
 
 
@@ -329,6 +355,10 @@ def metric_rows(metrics: dict) -> list[tuple[str, str]]:
         ("Outputs with colloquial terms", _ratio([metrics["colloquial_outputs"], n])),
         ("Latency p50", f"{metrics['latency_p50_s']:.1f} s"),
         ("Latency p95", f"{metrics['latency_p95_s']:.1f} s"),
+        (
+            "Tokens in / out",
+            f"{metrics.get('tokens_input', 0):,} / {metrics.get('tokens_output', 0):,}",
+        ),
     ]
     return rows
 
@@ -342,19 +372,78 @@ def markdown_table(headers: list[str], rows: list[list[str]]) -> str:
 # --- run -------------------------------------------------------------------------
 
 
-class RecordingProvider(LocalLLMProvider):
-    """LocalLLMProvider that keeps every raw model output of the current case."""
+class _Recording:
+    """Keeps every raw model output of the current case, and the tokens used."""
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.outputs: list[str] = []
+    outputs: list[str]
+    tokens: dict[str, int]
+    errors: list[BaseException]
+
+    def _start_recording(self) -> None:
+        self.outputs = []
+        self.tokens = {"input": 0, "output": 0}
+        self.errors = []
 
     def generate(
         self, messages: list[LLMMessage], parameters: LLMParameters | None = None
     ) -> LLMResponse:
-        response = super().generate(messages, parameters)
+        try:
+            response = super().generate(messages, parameters)  # type: ignore[misc]
+        except Exception as exc:
+            # Kept so the run can tell an outage from a refused answer.
+            self.errors.append(exc)
+            raise
+        # A reply came back, so an earlier failure no longer says "down".
+        self.errors.clear()
         self.outputs.append(response.content or "")
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            self.tokens["input"] += usage.prompt_tokens
+            self.tokens["output"] += usage.completion_tokens
         return response
+
+
+class RecordingProvider(_Recording, LocalLLMProvider):
+    """LocalLLMProvider that keeps every raw model output of the current case."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._start_recording()
+
+
+class RecordingOpenAIProvider(_Recording, OpenAIProvider):
+    """OpenAIProvider that keeps every raw model output of the current case."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._start_recording()
+
+
+# Arabic text runs at about this many characters per token for OpenAI models;
+# used only for the estimate printed before an OpenAI run.
+CHARS_PER_TOKEN = 2.5
+
+
+def estimated_input_tokens(cases: list[dict], articles: dict[str, dict]) -> int:
+    """Rough input tokens for one attempt per case.
+
+    Counts the messages the chain sends: ``build_messages`` (system prompt,
+    sources with their wrapping, question) plus the JSON-schema instructions
+    ``generate_structured`` adds.
+    """
+    from services.llm.structured import _with_schema_instructions
+    from services.rag.prompts import build_messages
+
+    chars = 0
+    for case in cases:
+        context = SourceContext.from_chunks(case_chunks(case, articles))
+        if not context.sources:  # the chain doesn't call the model
+            continue
+        messages = _with_schema_instructions(
+            build_messages(case["question"], context), LegalAnswer
+        )
+        chars += sum(len(m.content) for m in messages)
+    return round(chars / CHARS_PER_TOKEN)
 
 
 def first_output_checks(raw: str | None, context: SourceContext) -> tuple[bool, bool]:
@@ -376,7 +465,7 @@ async def run_case(
 ) -> dict:
     chunks = case_chunks(case, articles)
     context = SourceContext.from_chunks(chunks)
-    provider.outputs = []
+    provider._start_recording()
     started = time.perf_counter()
     outcome = await answer_from_sources(case["question"], chunks, provider=provider)
     latency = time.perf_counter() - started
@@ -422,7 +511,30 @@ async def run_case(
         "first_parseable": first_parseable,
         "first_valid": first_valid,
         "raw_outputs": list(provider.outputs),
+        "tokens": dict(provider.tokens),
+        "provider_errors": [type(e).__name__ for e in provider.errors],
+        "_errors": list(provider.errors),
     }
+
+
+def stop_reason(result: dict, down_in_a_row: int) -> str | None:
+    """Why the run should stop after this case, or None to go on.
+
+    A refusal, an invalid answer or one rejected request (400/422) is a failed
+    case, not a reason to stop.
+    """
+    if result["ok"]:
+        return None
+    last = result["_errors"][-1] if result["_errors"] else None
+    if isinstance(last, STOP_NOW):
+        return f"{type(last).__name__} (key, quota or settings)"
+    cause = getattr(last, "__cause__", None)
+    if isinstance(cause, urllib.error.HTTPError) and cause.code == 429:
+        # A 429 with no room left for a retry is raised as a timeout.
+        return "HTTP 429 (rate limit or quota)"
+    if isinstance(last, ProviderUnavailableError) and down_in_a_row >= DOWN_IN_A_ROW:
+        return f"{down_in_a_row} network failures or timeouts in a row"
+    return None
 
 
 def print_case(result: dict) -> None:
@@ -460,7 +572,71 @@ def write_report(path: Path, run: dict) -> None:
     path.write_text("\n".join(text), encoding="utf-8")
 
 
+def load_settings() -> Any:
+    """The app's settings (environment and the repository's .env)."""
+    from app.core.config import get_settings
+
+    return get_settings()
+
+
+def openai_provider(args: argparse.Namespace, settings: Any) -> RecordingOpenAIProvider:
+    """The OpenAI client the app's factory builds, with the outbound filter on.
+
+    Every value comes from the app's settings (OPENAI_*, LLM_MAX_ATTEMPTS, ...),
+    so the run matches the chat; only --model, --api-base and an explicit
+    --timeout (per attempt) override them.
+    """
+    from services.llm.outbound import register_outbound_filter
+    from services.llm.providers.openai import DEFAULT_OPENAI_API_BASE
+    from services.llm.redaction.outbound_filter import build_default_outbound_filter
+    from services.llm.redaction.store import InMemoryPlaceholderStore
+
+    register_outbound_filter(
+        build_default_outbound_filter(store=InMemoryPlaceholderStore())
+    )
+    key = getattr(settings, "openai_api_key", None)
+    timeout = args.timeout or getattr(settings, "openai_timeout_seconds", 30.0)
+    total_deadline = getattr(settings, "openai_total_deadline_seconds", 60.0)
+    if args.timeout:
+        # Room for every attempt, so a longer --timeout still retries.
+        attempts = getattr(settings, "llm_max_attempts", 3)
+        backoff = getattr(settings, "llm_retry_backoff_seconds", 0.5)
+        # Each attempt, the waits before attempts 2..n, and a second to spare.
+        waits = backoff * (2 ** (attempts - 1) - 1)
+        total_deadline = max(total_deadline, timeout * attempts + waits + 1.0)
+    return RecordingOpenAIProvider(
+        model_name=args.model or getattr(settings, "openai_model", None),
+        api_key=key.get_secret_value() if key else None,
+        api_base=(
+            args.api_base
+            or getattr(settings, "openai_api_base", None)
+            or DEFAULT_OPENAI_API_BASE
+        ).rstrip("/"),
+        timeout=timeout,
+        total_deadline=total_deadline,
+        max_attempts=getattr(settings, "llm_max_attempts", 3),
+        retry_backoff=getattr(settings, "llm_retry_backoff_seconds", 0.5),
+        allow_unredacted=getattr(settings, "llm_allow_unredacted", False),
+        reasoning_effort=getattr(settings, "openai_reasoning_effort", None),
+    )
+
+
 async def run(args: argparse.Namespace) -> int:
+    if args.provider == "openai":
+        from pydantic import ValidationError
+        from services.llm.exceptions import LLMError
+
+        try:
+            provider = openai_provider(args, load_settings())
+        except (LLMError, ValidationError) as exc:
+            print(f"[!] OpenAI setup failed: {type(exc).__name__}: {exc}")
+            return 2
+        return await run_cases(args, provider)
+    args.timeout = args.timeout or float(os.environ.get("LLM_TIMEOUT_SECONDS", "120"))
+    args.model = args.model or os.environ.get("LLM_MODEL", "qwen2.5:7b")
+    args.api_base = args.api_base or os.environ.get(
+        "LLM_API_BASE", "http://localhost:11434"
+    )
     api_base = args.api_base.rstrip("/")
     refusal = check_local_only(api_base, args.model)
     if refusal:
@@ -479,27 +655,91 @@ async def run(args: argparse.Namespace) -> int:
     provider = RecordingProvider(
         model_name=args.model, api_base=api_base, timeout=args.timeout
     )
-    error = preflight_json_mode(provider)
+    return await run_cases(args, provider)
+
+
+async def run_cases(args: argparse.Namespace, provider: _Recording) -> int:
+    from pydantic import ValidationError
+    from services.llm.exceptions import LLMError
+
+    # rejected key (401/403), bad request (400), or content: null (refusal)
+    try:
+        error = preflight_json_mode(provider)
+    except (LLMError, ValidationError) as exc:
+        print(f"[!] The first request failed: {type(exc).__name__}: {exc}")
+        return 4
     if error:
-        print("[!] The server rejected the structured request (response_format).")
-        print(f"    {error}")
+        # A 429 (also no credit), a timeout, a wrong model name or a rejected
+        # response_format: the error itself says which.
+        errors = getattr(provider, "errors", None) or []
+        kind = f"{type(errors[-1]).__name__}: " if errors else ""
+        print(f"[!] The first request failed: {kind}{error}")
         return 4
 
     cases = load_jsonl(DATASET_PATH)
     if args.only:
         cases = [c for c in cases if c["id"] in set(args.only)]
     articles = load_articles()
-    print(f"[*] {args.label}: {len(cases)} cases on {args.model}", flush=True)
+    model = provider._model_name  # type: ignore[attr-defined]
+    print(f"[*] {args.label}: {len(cases)} cases on {model}", flush=True)
+    if args.provider == "openai":
+        print(
+            f"[*] Estimated input: about {estimated_input_tokens(cases, articles):,} "
+            "tokens for one attempt per case (repairs add more).",
+            flush=True,
+        )
 
     results = []
+    down_in_a_row = 0
     for case in cases:
-        result = await run_case(case, articles, provider)
+        if args.provider == "openai":
+            # As the chat does: one redaction scope per conversation.
+            from services.llm.redaction.scope import in_redaction_scope
+
+            result = await in_redaction_scope(
+                "conversation",
+                uuid.uuid5(NAMESPACE, case["id"]),
+                run_case(case, articles, provider),
+            )
+        else:
+            result = await run_case(case, articles, provider)
         print_case(result)
+        errors = result.pop("_errors")
+        down = bool(errors) and isinstance(errors[-1], ProviderUnavailableError)
+        down_in_a_row = down_in_a_row + 1 if down and not result["ok"] else 0
+        reason = stop_reason({**result, "_errors": errors}, down_in_a_row)
+        if reason:
+            # Not a wrong answer: stop, keep the finished cases apart, and
+            # leave any earlier full results file as it is.
+            print(f"[!] {case['id']}: stopped, {reason}.")
+            if results:
+                partial = RESULTS_DIR / f"{args.label}.partial.json"
+                RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+                partial.write_text(
+                    json.dumps(
+                        {
+                            "label": args.label,
+                            "model": model,
+                            "partial": True,
+                            "stopped_at": case["id"],
+                            "reason": reason,
+                            "results": results,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                print(f"    {len(results)} finished cases saved to {partial}")
+            print(f"    No full results were written ({len(results)} of {len(cases)}).")
+            return 5
         results.append(result)
 
     run_data = {
         "label": args.label,
-        "model": args.model,
+        "provider": args.provider,
+        "model": model,
         "date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
         "prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
         "system_prompt": SYSTEM_PROMPT,
@@ -561,15 +801,29 @@ def parse_args() -> argparse.Namespace:
     run_parser.add_argument("--label", required=True)
     run_parser.add_argument("--only", nargs="*", help="case ids to run")
     run_parser.add_argument(
-        "--model", default=os.environ.get("LLM_MODEL", "qwen2.5:7b")
+        "--provider",
+        choices=("local", "openai"),
+        default="local",
+        help="local Ollama (default) or OpenAI (SCRUM-486)",
     )
     run_parser.add_argument(
-        "--api-base", default=os.environ.get("LLM_API_BASE", "http://localhost:11434")
+        "--model",
+        default=None,
+        help="default: LLM_MODEL or qwen2.5:7b; OPENAI_MODEL with --provider openai",
+    )
+    run_parser.add_argument(
+        "--api-base",
+        default=None,
+        help="default: LLM_API_BASE or Ollama; OPENAI_API_BASE or OpenAI",
     )
     run_parser.add_argument(
         "--timeout",
         type=float,
-        default=float(os.environ.get("LLM_TIMEOUT_SECONDS", "120")),
+        default=None,
+        help=(
+            "seconds per attempt. Default: LLM_TIMEOUT_SECONDS or 120; "
+            "with --provider openai, the app's OPENAI_TIMEOUT_SECONDS"
+        ),
     )
     compare_parser = sub.add_parser("compare")
     compare_parser.add_argument("labels", nargs="+")

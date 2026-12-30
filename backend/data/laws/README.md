@@ -25,7 +25,7 @@ Nine Egyptian laws, one JSON object per article. The first three were read from 
 - **The other two files were checked only by sample,** because their PDFs have no usable text to compare with. They probably still have OCR mistakes.
 - **Not checked by a lawyer.** Check any quote against the Gazette page.
 - **Sources and usage terms:** see [`docs/law-sources.md`](../../../docs/law-sources.md).
-- Later amendments are not included, except in the Civil Code (three) and the personal status files.
+- Later amendments are not included, except in the Civil Code (five changes) and the personal status files.
 
 ## Fields
 

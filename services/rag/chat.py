@@ -17,10 +17,11 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 import anyio
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -162,7 +163,7 @@ def _start(
     conversation: Conversation | None,
     question: str,
     guest_session_id: uuid.UUID | None = None,
-) -> tuple[uuid.UUID, str | None]:
+) -> tuple[uuid.UUID, str | None, uuid.UUID]:
     """Create the conversation if needed and commit the client's question.
 
     A new conversation belongs to ``user_id`` or, for a guest (SCRUM-538), to
@@ -171,8 +172,9 @@ def _start(
     GuestSessionBusyError if it stayed locked. Can wait for that lock, so async
     code runs it in a worker thread.
 
-    Returns the conversation id and, when the question answers a clarification
-    request, the combined question for the model (see ``clarified_question``).
+    Returns the conversation id, the combined question for the model when the
+    question answers a clarification request (see ``clarified_question``), or
+    None, and the question's message id (for ``_finish``).
     """
     clarified = None
     if conversation is None:
@@ -194,18 +196,35 @@ def _start(
         db.flush()
     else:
         clarified = clarified_question(db, conversation, question)
-    db.add(Message(conversation_id=conversation.id, sender="user", content=question))
+    asked = Message(
+        id=uuid.uuid4(),
+        conversation_id=conversation.id,
+        sender="user",
+        content=question,
+    )
+    db.add(asked)
     db.commit()
-    return conversation.id, clarified
+    return conversation.id, clarified, asked.id
 
 
-def _finish(db: Session, conversation_id: uuid.UUID, reply: AssistantReply) -> None:
+def _finish(
+    db: Session,
+    conversation_id: uuid.UUID,
+    question_id: uuid.UUID,
+    reply: AssistantReply,
+) -> None:
+    """Save the reply right after its question: an answer finished after the
+    client left and asked again still reads as the answer to its own question."""
+    asked_at = select(Message.created_at).where(Message.id == question_id)
     db.add(
         Message(
             conversation_id=conversation_id,
             sender="assistant",
             content=reply_text(reply),
             citations=stored_citations(reply),
+            created_at=func.coalesce(
+                asked_at.scalar_subquery() + timedelta(microseconds=1), func.now()
+            ),
         )
     )
     db.commit()
@@ -234,7 +253,7 @@ async def ask(
     GuestSessionBusyError when that session stayed locked.
     Returns (conversation id, reply).
     """
-    conversation_id, clarified = await run_in_threadpool(
+    conversation_id, clarified, question_id = await run_in_threadpool(
         _start, db, user_id, conversation, question, guest_session_id
     )
     answering = answer_question(
@@ -255,7 +274,7 @@ async def ask(
     # SCRUM-532: this conversation's placeholders for every model call.
     outcome = await in_redaction_scope("conversation", conversation_id, answering)
     reply = present_outcome(outcome)
-    _finish(db, conversation_id, reply)
+    _finish(db, conversation_id, question_id, reply)
     return conversation_id, reply
 
 
@@ -319,7 +338,7 @@ async def ask_stream(
     GuestSessionEndedError and GuestSessionBusyError (see ``ask``), raised
     before the first event.
     """
-    conversation_id, clarified = await run_in_threadpool(
+    conversation_id, clarified, question_id = await run_in_threadpool(
         _start, db, user_id, conversation, question, guest_session_id
     )
     yield {"type": "started", "conversation_id": str(conversation_id)}
@@ -343,7 +362,7 @@ async def ask_stream(
             allow_clarification=clarified is None,
         )
         reply = present_outcome(outcome)
-        _finish(db, conversation_id, reply)
+        _finish(db, conversation_id, question_id, reply)
         return reply
 
     task = asyncio.create_task(

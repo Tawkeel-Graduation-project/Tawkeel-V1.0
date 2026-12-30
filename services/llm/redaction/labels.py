@@ -42,7 +42,9 @@ LABELS: dict[EntityType, EntityLabel] = {
 _LABEL_FOLD = str.maketrans(
     {"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": "ه", "ى": "ي"}
 )
-_LABEL_MARKS = re.compile(r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff]")
+_LABEL_MARKS = re.compile(
+    r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
+)
 
 
 def fold_label(text: str) -> str:

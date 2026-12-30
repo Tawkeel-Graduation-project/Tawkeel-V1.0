@@ -40,7 +40,13 @@ from services.llm.redaction.labels import (
     neutral_word,
     placeholder_for,
 )
-from services.llm.redaction.normalize import lookup_key, normalize, to_ascii_digits
+from services.llm.redaction.normalize import (
+    INVIS_BIDI_CHARS,
+    build_mid_court_opt,
+    lookup_key,
+    normalize,
+    to_ascii_digits,
+)
 from services.llm.redaction.scope import RedactionScope, current_scope
 from services.llm.redaction.store import (
     InMemoryPlaceholderStore,
@@ -61,20 +67,26 @@ _LETTER_CLASSES = {"ا": "[اأإآٱ]", "ه": "[هة]", "ي": "[يى]"}
 _LETTER_VARIANTS = {"ا": "اأإآٱ", "ه": "هة", "ي": "يى"}
 
 
-_LABEL_MARK_OPT = r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff]*"
+_LABEL_MARK_OPT = rf"[\u064b-\u065f\u0670\u0640{INVIS_BIDI_CHARS}]*"
 _LABEL_AL_OPT = rf"(?:[اأإآٱ]{_LABEL_MARK_OPT}ل{_LABEL_MARK_OPT})?"
 _LABEL_MARKS_SET = frozenset(
     [chr(c) for c in list(range(0x064B, 0x0660)) + [0x0670, 0x0640]]
     + [chr(c) for c in range(0x200B, 0x2010)]
-    + ["\u061c", "\ufeff"]
+    + ["\u061c", "\ufeff", "\u2060"]
+    + [chr(c) for c in range(0x202A, 0x202F)]
+    + [chr(c) for c in range(0x2066, 0x206A)]
 )
-_LABEL_SEP_OPT = r"[ \t\u00a0_\u200b-\u200f\u061c\ufeff]*"
+_LABEL_MARKS_NO_TATWEEL = _LABEL_MARKS_SET - {"\u0640"}
+# Keep adjacent quantifiers strictly disjoint: _label_part_pattern puts
+# _LABEL_MARK_OPT only BETWEEN letters (never after the last letter), so
+# _LABEL_SEP_OPT and (?P<sep>...) absorb marks/spaces in one single run (O(N)).
+_LABEL_SEP_OPT = rf"[\u064b-\u065f\u0670\u0640 \t\u00a0_{INVIS_BIDI_CHARS}]*"
+_PLACEHOLDER_SEP_OPT = rf"[\u064b-\u065f\u0670\u0640 \t\u00a0_\-{INVIS_BIDI_CHARS}]*"
 
 
 def _label_part_pattern(part: str) -> str:
-    body = "".join(
-        _LETTER_CLASSES.get(ch, re.escape(ch)) + _LABEL_MARK_OPT
-        for ch in fold_label(part)
+    body = _LABEL_MARK_OPT.join(
+        _LETTER_CLASSES.get(ch, re.escape(ch)) for ch in fold_label(part)
     )
     return _LABEL_AL_OPT + body
 
@@ -93,11 +105,11 @@ _LABEL_RE = "|".join(
     for label in _ALL_LABEL_STRINGS
 )
 _PLACEHOLDER = re.compile(
-    rf"(?:(?P<open>[{re.escape(_OPENS)}])[{_HSPACE}]*)?"
+    rf"(?:(?P<open>[{re.escape(_OPENS)}])[{_HSPACE}{INVIS_BIDI_CHARS}]*)?"
     rf"(?P<label>{_LABEL_RE})"
-    rf"(?P<sep>[{_HSPACE}_ـ\-]*)"
+    rf"(?P<sep>{_PLACEHOLDER_SEP_OPT})"
     rf"(?P<num>{_DIGIT}{{1,6}})(?!{_DIGIT})"
-    rf"(?:[{_HSPACE}]*(?P<close>[{re.escape(_CLOSES)}]))?"
+    rf"(?:[{_HSPACE}{INVIS_BIDI_CHARS}]*(?P<close>[{re.escape(_CLOSES)}]))?"
 )
 _LABEL_PARTS = [
     [fold_label(p) for p in label.split("_")] for label in _ALL_LABEL_STRINGS
@@ -131,9 +143,10 @@ def _accepted(match: re.Match[str], before: str, after: str | None) -> bool:
     if match.group("close"):
         return _starts_word(before)
     sep = match.group("sep")
+    sep_clean = "".join(ch for ch in sep if ch not in _LABEL_MARKS_NO_TATWEEL)
     return (
-        bool(sep)
-        and set(sep) <= {"_", "ـ"}
+        bool(sep_clean)
+        and set(sep_clean) <= {"_", "ـ"}
         and _starts_word(before)
         and not _is_word(after)
     )
@@ -324,9 +337,9 @@ def _reply_mode(buf: str, *, final: bool) -> str | None:
 # --- finding values already mapped ---------------------------------------------
 
 _MARKS = "[ً-ٰٟـ]*"
-_MARKS_INV = r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff]*"
-_INVISIBLE_OPT = r"[\u200b-\u200f\u061c\ufeff]*"
-_IBAN_VALUE_HSEP = r"[ \t\u00a0\u2010-\u2014\u200b-\u200f\u061c\ufeff.\-]"
+_MARKS_INV = rf"[\u064b-\u065f\u0670\u0640{INVIS_BIDI_CHARS}]*"
+_INVISIBLE_OPT = rf"[{INVIS_BIDI_CHARS}]*"
+_IBAN_VALUE_HSEP = rf"[ \t\u00a0\u2010-\u2014{INVIS_BIDI_CHARS}.\-]"
 _IBAN_VALUE_SEP = rf"{_IBAN_VALUE_HSEP}*(?:(?:\r?\n|\\r?\\n){_IBAN_VALUE_HSEP}*)?"
 _DIGIT_ONLY = (EntityType.PHONE, EntityType.NATIONAL_ID)
 
@@ -340,7 +353,7 @@ def _char_pattern(ch: str) -> str:
     if ch == " ":
         # A space, newline, or the JSON escape of one (the value went out
         # once inside a JSON reply and comes back in a repair prompt).
-        return r"(?:\s|\\[nrt]|[\u200b-\u200f\u061c\ufeff])+"
+        return rf"(?:\s|\\[nrt]|[{INVIS_BIDI_CHARS}])+"
     if ch == '"':
         return r'\\?"'
     if ch == "\\":
@@ -351,8 +364,8 @@ def _char_pattern(ch: str) -> str:
 
 
 _NORM_CASE_YEAR_RE = re.compile(r"^(\d{1,7}(?:/\d{1,7})?) لسنه (\d{2,4})(?: (ق))?$")
-_CASE_HSEP_OPT = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{0,16}"
-_CASE_HSEP_REQ = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{1,16}"
+_CASE_HSEP_OPT = rf"[ \t\u00a0{INVIS_BIDI_CHARS}]{{0,16}}"
+_CASE_HSEP_REQ = rf"[ \t\u00a0{INVIS_BIDI_CHARS}]{{1,16}}"
 _CASE_SEP_OPT = rf"{_CASE_HSEP_OPT}(?:(?:\r?\n|\\r?\\n|\\t){_CASE_HSEP_OPT})?"
 _CASE_SEP_REQ = (
     rf"(?:{_CASE_HSEP_REQ}(?:(?:\r?\n|\\r?\\n|\\t){_CASE_HSEP_OPT})?"
@@ -363,24 +376,7 @@ _CASE_DIGIT_CORE = (
     rf"|\[{_CASE_HSEP_OPT}(?:{_DIGIT}){{1,7}}{_CASE_HSEP_OPT}\]"
     rf"|(?:{_DIGIT}){{1,7}})"
 )
-_CASE_MID_COURT_KW = (
-    rf"(?:[اأإآٱ]{_MARKS_INV}ل{_MARKS_INV})?"
-    rf"(?:ج{_MARKS_INV}ن{_MARKS_INV}ح(?:{_MARKS_INV}ا{_MARKS_INV}ت)?"
-    rf"|ع{_MARKS_INV}م{_MARKS_INV}ا{_MARKS_INV}ل(?:{_MARKS_INV}ي{_MARKS_INV}[ةه]?)?"
-    rf"|م{_MARKS_INV}د{_MARKS_INV}ن{_MARKS_INV}ي"
-    rf"|[اأإآٱ]{_MARKS_INV}د{_MARKS_INV}ا{_MARKS_INV}ر{_MARKS_INV}ي"
-    rf"|[اأإآٱ]{_MARKS_INV}س{_MARKS_INV}ر{_MARKS_INV}[ةه]"
-    rf"|ت{_MARKS_INV}ج{_MARKS_INV}ا{_MARKS_INV}ر{_MARKS_INV}ي"
-    rf"|م{_MARKS_INV}س{_MARKS_INV}ت{_MARKS_INV}[اأإآٱ]{_MARKS_INV}ن{_MARKS_INV}ف"
-    rf"|جزئي[ةه]?|كلي[ةه]?|اقتصادي[ةه]?|نقض"
-    rf"|احوال|أحوال|شرعي|اموال|أموال|تنفيذ|قسم|مركز|نقط[ةه]|بندر"
-    rf"|شرط[ةه]|محكم[ةه]|نياب[ةه]|دائر[ةه]|شخصي[ةه])"
-)
-_CASE_MID_COURT_OPT = (
-    rf"(?:{_CASE_SEP_REQ}{_CASE_MID_COURT_KW}"
-    rf"(?:{_CASE_SEP_REQ}(?!(?:ل?سن[ةه]|عام|قانون|ماد[ةه])(?!\w))"
-    rf"[\u0621-\u064a0-9٠-٩۰-۹\u064b-\u065f\u0670\u0640]+){{0,4}})?"
-)
+_CASE_MID_COURT_OPT = build_mid_court_opt(_CASE_SEP_REQ, _MARKS_INV)
 _CASE_YEAR_WORD_PAT = (
     rf"(?:ل{_MARKS_INV})?"
     rf"(?:س{_MARKS_INV}ن{_MARKS_INV}[ةه]|ع{_MARKS_INV}ا{_MARKS_INV}م){_MARKS_INV}"
@@ -396,13 +392,13 @@ _CASE_NUM_PART = (
     rf"{_CASE_DIGIT_CORE}(?:{_CASE_HSEP_OPT}/{_CASE_HSEP_OPT}(?:{_DIGIT}){{1,7}})?"
 )
 _CASE_YEAR_TAIL_RE = re.compile(
-    rf"({_CASE_MID_COURT_OPT}{_CASE_SEP_OPT}{_CASE_YEAR_WORD_PAT}{_CASE_SEP_OPT}"
+    rf"{_CASE_MID_COURT_OPT}({_CASE_SEP_OPT}{_CASE_YEAR_WORD_PAT}{_CASE_SEP_OPT}"
     rf"(?:(?:{_DIGIT}){{1,3}}{_CASE_HSEP_OPT}{_CASE_JUDICIAL_PAT}|(?:{_DIGIT}){{2,4}}))$"
 )
 _CASE_SLASH_TAIL_RE = re.compile(rf"({_CASE_SLASH_SEP}(?:{_DIGIT}){{2,4}})$")
 _CASE_PREV_COORD_NUM_RE = re.compile(
-    rf"(?<!{_DIGIT})({_CASE_NUM_PART}){_CASE_MID_COURT_OPT}"
-    rf"{_CASE_HSEP_OPT}(?:و|،){_CASE_HSEP_OPT}$"
+    rf"(?<!{_DIGIT})({_CASE_NUM_PART}{_CASE_MID_COURT_OPT})"
+    rf"{_CASE_SEP_OPT}(?:،{_CASE_SEP_OPT}و|و|،){_CASE_HSEP_OPT}$"
 )
 _STORED_CASE_SCAN_RE = re.compile(
     rf"(?<!{_DIGIT})"
@@ -412,31 +408,34 @@ _STORED_CASE_SCAN_RE = re.compile(
     rf"|{_CASE_NUM_PART}{_CASE_SLASH_SEP}(?:{_DIGIT}){{2,4}}(?!{_DIGIT})"
     rf"|(?:{_DIGIT}){{4}}{_CASE_SLASH_SEP}{_CASE_DIGIT_CORE}(?!{_DIGIT}))"
 )
+_COORD_CASE_MEMBER_PAT = (
+    rf"\d{{1,7}}(?:\s*/\s*\d{{1,7}})?{_CASE_MID_COURT_OPT}"
+)
 _COORD_CASE_SPLIT_RE = re.compile(
-    rf"^(\d{{1,7}}(?:\s*/\s*\d{{1,7}})?(?:\s*(?:و|،)\s*\d{{1,7}}(?:\s*/\s*\d{{1,7}})?)+)"
+    rf"^({_COORD_CASE_MEMBER_PAT}(?:\s*(?:،\s*و|و|،)\s*{_COORD_CASE_MEMBER_PAT})+)"
     rf"\s*((?:ل{_MARKS})?(?:س{_MARKS}ن{_MARKS}[ةه]|ع{_MARKS}ا{_MARKS}م)"
     rf"{_MARKS}\s*\d{{2,4}}(?:\s*(?:ق|(?:ال)?قضائيه|(?:ال)?قضائية))?)$"
 )
 _COORD_CASE_SLASH_SPLIT_RE = re.compile(
-    r"^(\d{1,7}(?:\s*[/\-]\s*\d{1,7})?(?:\s*(?:و|،)\s*\d{1,7}(?:\s*[/\-]\s*\d{1,7})?)+)"
+    r"^(\d{1,7}(?:\s*[/\-]\s*\d{1,7})?(?:\s*(?:،\s*و|و|،)\s*\d{1,7}(?:\s*[/\-]\s*\d{1,7})?)+)"
     r"\s*([/\-\u2013\\])\s*(\d{2,4})$"
 )
 _NORM_COORD_CASE_YEAR_RE = re.compile(
-    r"^(\d{1,7}(?:/\d{1,7})?(?:(?: و |، )\d{1,7}(?:/\d{1,7})?)+)"
+    r"^(\d{1,7}(?:/\d{1,7})?(?:(?: و |، و |، )\d{1,7}(?:/\d{1,7})?)+)"
     r" لسنه (\d{2,4})(?: (ق))?$"
 )
 
 
 def _expand_coordinated_case_numbers(value: str) -> list[str]:
     """Expand '100 و 200 لسنة 2024' or '100 و 200/2024' into individual members."""
-    cleaned = re.sub(r"[\u200b-\u200f\u061c\ufeff]+", "", value)
+    cleaned = re.sub(rf"[{INVIS_BIDI_CHARS}]+", "", value)
     compact = " ".join(cleaned.split())
     m = _COORD_CASE_SPLIT_RE.match(compact)
     if m is not None:
         nums_raw, year_tail = m.groups()
         nums = [
             re.sub(r"\s*/\s*", "/", n.strip())
-            for n in re.split(r"\s*(?:و|،)\s*", nums_raw)
+            for n in re.split(r"(?:\s*(?:،\s*و|و|،)\s*)(?=\d)", nums_raw)
             if n.strip()
         ]
         return [f"{n} {year_tail}" for n in nums] if len(nums) >= 2 else []
@@ -445,7 +444,7 @@ def _expand_coordinated_case_numbers(value: str) -> list[str]:
         nums_raw, sep, yr = m_sl.groups()
         nums = [
             re.sub(r"\s*/\s*", "/", n.strip())
-            for n in re.split(r"\s*(?:و|،)\s*", nums_raw)
+            for n in re.split(r"(?:\s*(?:،\s*و|و|،)\s*)(?=\d)", nums_raw)
             if n.strip()
         ]
         return [f"{n}{sep}{yr}" for n in nums] if len(nums) >= 2 else []
@@ -457,7 +456,7 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
     if not norm:
         return None
     if entity_type in _DIGIT_ONLY and norm.isdigit():
-        body = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff\-]*".join(
+        body = rf"[ \t\u00a0{INVIS_BIDI_CHARS}\-]*".join(
             _digit_class(d) for d in norm
         )
         return re.compile(rf"(?<!{_DIGIT}){body}(?!{_DIGIT})")
@@ -471,9 +470,9 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
         )
     if entity_type is EntityType.CASE_NUMBER:
         slash = (
-            r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*"
+            rf"[ \t\u00a0{INVIS_BIDI_CHARS}]*"
             r"(?:/|\-|\u2013|\\{1,2})"
-            r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]*"
+            rf"[ \t\u00a0{INVIS_BIDI_CHARS}]*"
         )
         m_cy = _NORM_CASE_YEAR_RE.match(norm)
         if m_cy is not None:
@@ -560,7 +559,19 @@ def _value_pattern(entity_type: EntityType, value: str) -> re.Pattern[str] | Non
             start = r"(?<!\d)" if norm[0].isdigit() else r"(?<![^\W_])"
             end = r"(?!\d)" if norm[-1].isdigit() else r"(?![^\W_])"
         return re.compile(start + body + end)
-    body = _MARKS.join(_char_pattern(ch) for ch in norm) + _MARKS
+    # Build body with strictly disjoint _MARKS + _INVISIBLE_OPT between
+    # non-space characters (never adjacent to " ") so bidi/word-joiner chars
+    # inside words match cleanly in linear O(N) time.
+    pieces = []
+    last_i = len(norm) - 1
+    for i, ch in enumerate(norm):
+        pieces.append(_char_pattern(ch))
+        if ch == " ":
+            continue
+        pieces.append(_MARKS)
+        if i < last_i and norm[i + 1] != " ":
+            pieces.append(_INVISIBLE_OPT)
+    body = "".join(pieces)
     # A word start, also after one attached letter ("وأحمد", "بـأحمد").
     start = (
         r"(?:(?<![^\W_])|(?<=(?<![^\W_])[وفبلك])|(?<=(?<![^\W_])[وفبلك]ـ))"
@@ -664,20 +675,50 @@ class PlaceholderFilter:
         # with persistent placeholders assigned later in the same prepare() call:
         # Pass 1 persists all store_value=True hits (and coordinated expansions).
         by_key = {(r.entity_type, r.lookup_key): r.placeholder for r in known.values()}
-        by_norm = {
-            (r.entity_type, normalize(r.entity_type, r.value)): r.placeholder
-            for r in known.values()
-        }
+        by_norm: dict[tuple[EntityType, str], str] = {}
+        for r in known.values():
+            by_norm[(r.entity_type, normalize(r.entity_type, r.value))] = r.placeholder
+            if r.entity_type is EntityType.CASE_NUMBER and not (
+                _expand_coordinated_case_numbers(r.value)
+            ):
+                for ck in _by_norm_case_keys(r.value):
+                    by_norm.setdefault((EntityType.CASE_NUMBER, ck), r.placeholder)
+        # Detect court-qualified cases sharing the same bare num+year so a later
+        # ambiguous bare mention ("القضية 100 لسنة 2024") stays ephemeral and
+        # preserves its own surface form instead of polluting the store.
+        known_bare_courts: dict[str, set[str]] = {}
+        for r in known.values():
+            if r.entity_type is EntityType.CASE_NUMBER and not (
+                _expand_coordinated_case_numbers(r.value)
+            ):
+                for ck in _canonical_case_keys(r.value):
+                    bare_k = _bare_case_key(ck)
+                    if bare_k is not None:
+                        known_bare_courts.setdefault(bare_k, set()).add(r.placeholder)
         used_placeholders: set[str] = set(known.keys())
         for hits in detected:
             for hit in hits:
                 if not hit.store_value:
                     continue
+                if hit.entity_type is EntityType.CASE_NUMBER:
+                    cands = _canonical_case_keys(hit.text)
+                    if all(_bare_case_key(ck) is None for ck in cands) and any(
+                        len(known_bare_courts.get(ck, ())) >= 2 for ck in cands
+                    ):
+                        continue
                 key = lookup_key(hit.entity_type, hit.text)
                 norm = normalize(hit.entity_type, hit.text)
-                existing = by_key.get((hit.entity_type, key)) or by_norm.get(
-                    (hit.entity_type, norm)
+                cand_norms = (
+                    _by_norm_case_keys(hit.text)
+                    if hit.entity_type is EntityType.CASE_NUMBER
+                    else [norm]
                 )
+                existing = by_key.get((hit.entity_type, key))
+                if existing is None:
+                    for cn in cand_norms:
+                        existing = by_norm.get((hit.entity_type, cn))
+                        if existing is not None:
+                            break
                 if existing is not None:
                     by_key[(hit.entity_type, key)] = existing
                 else:
@@ -687,6 +728,19 @@ class PlaceholderFilter:
                     by_key[(row.entity_type, row.lookup_key)] = row.placeholder
                     norm_key = (row.entity_type, normalize(row.entity_type, row.value))
                     by_norm[norm_key] = row.placeholder
+                    if row.entity_type is EntityType.CASE_NUMBER and not (
+                        _expand_coordinated_case_numbers(row.value)
+                    ):
+                        for ck in _by_norm_case_keys(row.value):
+                            by_norm.setdefault(
+                                (EntityType.CASE_NUMBER, ck), row.placeholder
+                            )
+                        for ck in _canonical_case_keys(row.value):
+                            bare_k = _bare_case_key(ck)
+                            if bare_k is not None:
+                                known_bare_courts.setdefault(bare_k, set()).add(
+                                    row.placeholder
+                                )
                 if hit.entity_type is EntityType.CASE_NUMBER:
                     for member in _expand_coordinated_case_numbers(hit.text):
                         m_key = lookup_key(EntityType.CASE_NUMBER, member)
@@ -705,6 +759,16 @@ class PlaceholderFilter:
                             m_row.placeholder
                         )
                         by_norm[(m_row.entity_type, m_norm)] = m_row.placeholder
+                        for ck in _by_norm_case_keys(m_row.value):
+                            by_norm.setdefault(
+                                (EntityType.CASE_NUMBER, ck), m_row.placeholder
+                            )
+                        for ck in _canonical_case_keys(m_row.value):
+                            bare_k = _bare_case_key(ck)
+                            if bare_k is not None:
+                                known_bare_courts.setdefault(bare_k, set()).add(
+                                    m_row.placeholder
+                                )
 
         # Pass 2 allocates ephemeral placeholders strictly above used_placeholders
         # for store_value=False spans (redacted/restored for this call only).
@@ -724,18 +788,51 @@ class PlaceholderFilter:
                     ephemeral_values[cand] = raw_text
                     return cand
 
+        ambiguous_ephemeral: dict[str, str] = {}
+
+        def _alloc_ambiguous(raw_text: str) -> str:
+            surf = " ".join(raw_text.split())
+            existing_ph = ambiguous_ephemeral.get(surf)
+            if existing_ph is not None:
+                return existing_ph
+            ph = _alloc_ephemeral(EntityType.CASE_NUMBER, raw_text)
+            ambiguous_ephemeral[surf] = ph
+            return ph
+
         resolved_detected: list[list[_Hit]] = []
         for hits in detected:
             resolved_hits: list[_Hit] = []
             for hit in hits:
                 if hit.store_value:
+                    key_chk = lookup_key(hit.entity_type, hit.text)
+                    if (hit.entity_type, key_chk) not in by_key:
+                        ph = _alloc_ambiguous(hit.text)
+                        resolved_hits.append(
+                            _Hit(
+                                hit.start,
+                                hit.end,
+                                hit.entity_type,
+                                ph,
+                                hit.text,
+                                store_value=False,
+                            )
+                        )
+                        continue
                     resolved_hits.append(hit)
                     continue
                 key = lookup_key(hit.entity_type, hit.text)
                 norm = normalize(hit.entity_type, hit.text)
-                existing = by_key.get((hit.entity_type, key)) or by_norm.get(
-                    (hit.entity_type, norm)
+                cand_norms = (
+                    _canonical_case_keys(hit.text)
+                    if hit.entity_type is EntityType.CASE_NUMBER
+                    else [norm]
                 )
+                existing = by_key.get((hit.entity_type, key))
+                if existing is None:
+                    for cn in cand_norms:
+                        existing = by_norm.get((hit.entity_type, cn))
+                        if existing is not None:
+                            break
                 ph = (
                     existing
                     or ephemeral_by_norm.get((hit.entity_type, norm))
@@ -766,12 +863,22 @@ class PlaceholderFilter:
 
         all_rows = (*known.values(), *ephemeral_rows.values())
         case_lookup: dict[str, StoredPlaceholder] = {}
+        courtless_case_keys: set[str] = set()
+        bare_candidates: dict[str, dict[str, StoredPlaceholder]] = {}
         patterns: list[tuple[StoredPlaceholder, re.Pattern[str]]] = []
         for row in all_rows:
             if row.entity_type is EntityType.CASE_NUMBER:
+                is_compound = bool(_expand_coordinated_case_numbers(row.value))
                 for key_norm in _canonical_case_keys(row.value):
                     if key_norm not in case_lookup:
                         case_lookup[key_norm] = row
+                    if is_compound:
+                        continue
+                    bare = _bare_case_key(key_norm)
+                    if bare is not None:
+                        bare_candidates.setdefault(bare, {})[row.placeholder] = row
+                    else:
+                        courtless_case_keys.add(key_norm)
                 # Fallback regex only if the stored value itself would not match
                 # the single-pass scanner (e.g. non-standard spacing/format).
                 cleaned_val = (
@@ -788,11 +895,34 @@ class PlaceholderFilter:
                 pattern = _value_pattern(row.entity_type, row.value)
                 if pattern is not None:
                     patterns.append((row, pattern))
+        # Promote unambiguous bare keys (single court case sharing num+year) to
+        # case_lookup; keep ambiguous bare keys in ambiguous_case_keys so Turn-2
+        # redacts them with an ephemeral verbatim placeholder (no wrong court).
+        # Also drop any courtless key from courtless_case_keys if a court-qualified
+        # row shares that num+year, so a *different* court-qualified Turn-2 case
+        # never silently collapses into the bare row.
+        courtless_case_keys.difference_update(bare_candidates.keys())
+        ambiguous_case_keys: set[str] = set()
+        for bare, rows_by_ph in bare_candidates.items():
+            if bare in case_lookup:
+                continue
+            if len(rows_by_ph) == 1:
+                case_lookup[bare] = next(iter(rows_by_ph.values()))
+            else:
+                ambiguous_case_keys.add(bare)
+
         redacted = [
             m.model_copy(
                 update={
                     "content": _redact(
-                        m.content, spans, patterns, by_key, case_lookup=case_lookup
+                        m.content,
+                        spans,
+                        patterns,
+                        by_key,
+                        case_lookup=case_lookup,
+                        courtless_case_keys=courtless_case_keys,
+                        ambiguous_case_keys=ambiguous_case_keys,
+                        ephemeral_alloc=_alloc_ambiguous,
                     )
                 }
             )
@@ -821,7 +951,27 @@ def _non_overlapping(hits: list[_Hit]) -> list[_Hit]:
 
 
 _CASE_KEY_LZ_RE = re.compile(r"^0*(\d+(?:/\d+)?) لسنه (\d{2,4})( ق)?$")
+_CASE_KEY_COURT_RE = re.compile(
+    r"^(\d+(?:/\d+)?) (?:(?!و(?:\s|$))[\u0621-\u064a0-9]+\s)+لسنه (\d{2,4})( ق)?$"
+)
 _CASE_KEY_RTL_RE = re.compile(r"^((?:19|20)\d{2})[/\-\u2013\\]0*([1-9]\d{0,6})$")
+_CASE_KEY_YR_YR_RE = re.compile(
+    r"^((?:19|20)\d{2})[/\-\u2013\\]((?:19|20)\d{2})$"
+)
+
+
+def _bare_case_key(canon_key: str) -> str | None:
+    """Return court-stripped ``num لسنه yr`` key if ``canon_key`` has court words."""
+    m = _CASE_KEY_COURT_RE.match(canon_key)
+    if m is None:
+        return None
+    num_part, yr_str, jud = m.groups()
+    return f"{num_part} لسنه {yr_str}{jud or ''}"
+
+
+def _by_norm_case_keys(raw_value: str) -> list[str]:
+    """Same canonical keys used across Pass 1 and scanner (never contradicting)."""
+    return _canonical_case_keys(raw_value)
 
 
 def _canonical_case_keys(raw_value: str) -> list[str]:
@@ -845,22 +995,39 @@ def _canonical_case_keys(raw_value: str) -> list[str]:
         alt = f"{num_no_lz} لسنه {yr_str}{jud or ''}"
         if alt != key:
             keys.append(alt)
-    m_rtl = _CASE_KEY_RTL_RE.match(key)
-    if m_rtl is not None:
-        yr_str, n_str = m_rtl.groups()
-        alt = f"{int(n_str)} لسنه {yr_str}"
-        if alt != key:
-            keys.append(alt)
+    m_yy = _CASE_KEY_YR_YR_RE.match(key)
+    if m_yy is not None:
+        a_yr, b_yr = m_yy.groups()
+        for alt in (f"{a_yr} لسنه {b_yr}", f"{b_yr} لسنه {a_yr}"):
+            if alt not in keys:
+                keys.append(alt)
+    else:
+        m_rtl = _CASE_KEY_RTL_RE.match(key)
+        if m_rtl is not None:
+            yr_str, n_str = m_rtl.groups()
+            if int(yr_str) >= 2000 or len(str(int(n_str))) >= 3:
+                alt = f"{int(n_str)} لسنه {yr_str}"
+                if alt not in keys:
+                    keys.append(alt)
     return keys
 
 
 def _lookup_stored_case(
-    raw_match: str, case_lookup: dict[str, StoredPlaceholder]
+    raw_match: str,
+    case_lookup: dict[str, StoredPlaceholder],
+    *,
+    courtless_keys: set[str] | None = None,
 ) -> StoredPlaceholder | None:
-    for key in _canonical_case_keys(raw_match):
+    cand_keys = _canonical_case_keys(raw_match)
+    for key in cand_keys:
         row = case_lookup.get(key)
         if row is not None:
             return row
+    if courtless_keys:
+        for key in cand_keys:
+            bare = _bare_case_key(key)
+            if bare is not None and bare in courtless_keys:
+                return case_lookup[bare]
     return None
 
 
@@ -871,6 +1038,9 @@ def _redact(
     by_key: dict[tuple[EntityType, str], str],
     *,
     case_lookup: dict[str, StoredPlaceholder] | None = None,
+    courtless_case_keys: set[str] | None = None,
+    ambiguous_case_keys: set[str] | None = None,
+    ephemeral_alloc: Callable[[str], str] | None = None,
 ) -> str:
     from services.llm.redaction.detector_rules import is_stored_case_number_allowed
     from services.llm.redaction.normalize import to_ascii_digits
@@ -920,14 +1090,39 @@ def _redact(
                     text, s, e, is_slash=slash_flag, norm=norm_text
                 )
 
-            row = _lookup_stored_case(m_text, case_lookup)
+            row = _lookup_stored_case(
+                m_text, case_lookup, courtless_keys=courtless_case_keys
+            )
             if row is not None and _allowed(m_start, m_end, is_slash):
                 hits.append(
                     _Hit(m_start, m_end, row.entity_type, row.placeholder, m_text)
                 )
+            elif (
+                row is None
+                and ambiguous_case_keys
+                and ephemeral_alloc is not None
+                and _allowed(m_start, m_end, is_slash)
+                and any(
+                    ck in ambiguous_case_keys for ck in _canonical_case_keys(m_text)
+                )
+            ):
+                hits.append(
+                    _Hit(
+                        m_start,
+                        m_end,
+                        EntityType.CASE_NUMBER,
+                        ephemeral_alloc(m_text),
+                        m_text,
+                        store_value=False,
+                    )
+                )
             elif coord_members and _allowed(head_start, m_end, is_slash):
                 # Check if the full compound span itself is stored.
-                full_row = _lookup_stored_case(text[head_start:m_end], case_lookup)
+                full_row = _lookup_stored_case(
+                    text[head_start:m_end],
+                    case_lookup,
+                    courtless_keys=courtless_case_keys,
+                )
                 if full_row is not None:
                     hits.append(
                         _Hit(
@@ -940,7 +1135,11 @@ def _redact(
                     )
             if coord_members and _allowed(head_start, m_end, is_slash):
                 for tok_s, tok_e, tok_txt in coord_members:
-                    mem_row = _lookup_stored_case(f"{tok_txt}{yr_tail}", case_lookup)
+                    mem_row = _lookup_stored_case(
+                        f"{tok_txt}{yr_tail}",
+                        case_lookup,
+                        courtless_keys=courtless_case_keys,
+                    )
                     if mem_row is not None:
                         hits.append(
                             _Hit(

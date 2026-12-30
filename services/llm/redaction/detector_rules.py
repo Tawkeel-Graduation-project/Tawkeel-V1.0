@@ -12,7 +12,12 @@ import re
 
 from services.llm.redaction.detector import Span
 from services.llm.redaction.labels import EntityType
-from services.llm.redaction.normalize import to_ascii_digits
+from services.llm.redaction.normalize import (
+    INVIS_BIDI_CHARS,
+    build_mid_court_opt,
+    is_valid_mid_court,
+    to_ascii_digits,
+)
 
 # Horizontal whitespace, NBSP, ASCII/Unicode dashes, and invisible/bidi marks
 # commonly inserted around IBANs by RTL editors and bank apps.
@@ -151,47 +156,49 @@ _ISO_IBAN_LENGTHS: dict[str, int] = {
 }
 
 _INTL_IBAN_PREFIX_RE = re.compile(
-    rf"(?<![A-Za-z0-9])([A-Za-z]{{2}}){_IBAN_SEP}(\d){_IBAN_SEP}(\d)"
+    rf"([A-Za-z]{{2}}){_IBAN_SEP}(\d){_IBAN_SEP}(\d)"
+)
+_ISO_CURRENCY_SUFFIXES = frozenset(
+    {
+        "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
+        "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL",
+        "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP", "CNY",
+        "COP", "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD", "EGP",
+        "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD",
+        "GNF", "GTQ", "GYD", "HKD", "HNL", "HRK", "HTG", "HUF", "IDR", "ILS",
+        "INR", "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR",
+        "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD",
+        "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU",
+        "MUR", "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK",
+        "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG",
+        "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK",
+        "SGD", "SHP", "SLE", "SLL", "SOS", "SRD", "SSP", "STN", "SYP", "SZL",
+        "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH",
+        "UGX", "USD", "UYU", "UZS", "VES", "VND", "VUV", "WST", "XAF", "XCD",
+        "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWL",
+    }
 )
 
 # Egyptian lawsuit / police-report case numbers (SCRUM-529):
-_HSEP_CHARS = frozenset(" \t\u00a0\u200b\u200c\u200d\u200e\u200f\u061c\ufeff")
+_HSEP_CHARS = frozenset(
+    " \t\u00a0\u200b\u200c\u200d\u200e\u200f\u061c\ufeff"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069"
+)
 _HSEP_STRIP = "".join(_HSEP_CHARS)
-_HSEP_CAP = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{1,16}"
-_HSEP_OPT_CAP = r"[ \t\u00a0\u200b-\u200f\u061c\ufeff]{0,16}"
+_HSEP_CAP = rf"[ \t\u00a0{INVIS_BIDI_CHARS}]{{1,16}}"
+_HSEP_OPT_CAP = rf"[ \t\u00a0{INVIS_BIDI_CHARS}]{{0,16}}"
 # Single internal line break allowed (never crosses a blank line \n\n).
 _CASE_SEP_OPT = rf"{_HSEP_OPT_CAP}(?:\r?\n{_HSEP_OPT_CAP})?"
-_ARABIC_MARK_OPT = r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff]*"
+_ARABIC_MARK_OPT = rf"[\u064b-\u065f\u0670\u0640{INVIS_BIDI_CHARS}]*"
 _CASE_NUM_CORE = (
     rf"(?:\({_HSEP_OPT_CAP}\d{{1,7}}{_HSEP_OPT_CAP}\)"
     rf"|\[{_HSEP_OPT_CAP}\d{{1,7}}{_HSEP_OPT_CAP}\]"
     rf"|\d{{1,7}})"
 )
-_MID_COURT_KW = (
-    rf"(?:[اأإآٱ]{_ARABIC_MARK_OPT}ل{_ARABIC_MARK_OPT})?"
-    rf"(?:ج{_ARABIC_MARK_OPT}ن{_ARABIC_MARK_OPT}ح(?:{_ARABIC_MARK_OPT}ا{_ARABIC_MARK_OPT}ت)?"
-    rf"|ع{_ARABIC_MARK_OPT}م{_ARABIC_MARK_OPT}ا{_ARABIC_MARK_OPT}ل"
-    rf"(?:{_ARABIC_MARK_OPT}ي{_ARABIC_MARK_OPT}[ةه]?)?"
-    rf"|م{_ARABIC_MARK_OPT}د{_ARABIC_MARK_OPT}ن{_ARABIC_MARK_OPT}ي"
-    rf"|[اأإآٱ]{_ARABIC_MARK_OPT}د{_ARABIC_MARK_OPT}ا{_ARABIC_MARK_OPT}ر{_ARABIC_MARK_OPT}ي"
-    rf"|[اأإآٱ]{_ARABIC_MARK_OPT}س{_ARABIC_MARK_OPT}ر{_ARABIC_MARK_OPT}[ةه]"
-    rf"|ت{_ARABIC_MARK_OPT}ج{_ARABIC_MARK_OPT}ا{_ARABIC_MARK_OPT}ر{_ARABIC_MARK_OPT}ي"
-    rf"|م{_ARABIC_MARK_OPT}س{_ARABIC_MARK_OPT}ت{_ARABIC_MARK_OPT}[اأإآٱ]"
-    rf"{_ARABIC_MARK_OPT}ن{_ARABIC_MARK_OPT}ف"
-    rf"|جزئي[ةه]?|كلي[ةه]?|اقتصادي[ةه]?|نقض"
-    rf"|احوال|أحوال|شرعي|اموال|أموال|تنفيذ|قسم|مركز|نقط[ةه]|بندر"
-    rf"|شرط[ةه]|محكم[ةه]|نياب[ةه]|دائر[ةه]|شخصي[ةه])"
+_MID_COURT_OPT = build_mid_court_opt(
+    _HSEP_CAP, _ARABIC_MARK_OPT, named_group="mid_court"
 )
-_MID_COURT_OPT = (
-    rf"(?P<mid_court>{_HSEP_CAP}{_MID_COURT_KW}"
-    rf"(?:{_HSEP_CAP}(?!(?:ل?سن[ةه]|عام|قانون|ماد[ةه])(?!\w))"
-    rf"[\u0621-\u064a0-9\u064b-\u065f\u0670\u0640]+){{0,4}})?"
-)
-_MID_COURT_ANON_OPT = (
-    rf"(?:{_HSEP_CAP}{_MID_COURT_KW}"
-    rf"(?:{_HSEP_CAP}(?!(?:ل?سن[ةه]|عام|قانون|ماد[ةه])(?!\w))"
-    rf"[\u0621-\u064a0-9\u064b-\u065f\u0670\u0640]+){{0,4}})?"
-)
+_MID_COURT_ANON_OPT = build_mid_court_opt(_HSEP_CAP, _ARABIC_MARK_OPT)
 
 # Form A: "<digits>[/<digits>] [mid-court] [ل]سنة <1-3d> ق|قضائية" (checked FIRST)
 # or "<digits>[/<digits>] [mid-court] [ل]سنة/عام <2 or 4-digit year>".
@@ -208,7 +215,7 @@ _CASE_NUMBER_YEAR_RE = re.compile(
 )
 _COORD_FIRST_NUM_RE = re.compile(
     rf"(?<![\d/\-])(\d{{1,7}}(?:{_HSEP_OPT_CAP}[/\-\u2013]{_HSEP_OPT_CAP}\d{{1,7}})?)"
-    rf"{_MID_COURT_ANON_OPT}{_HSEP_OPT_CAP}(?:و{_HSEP_OPT_CAP}|،{_HSEP_OPT_CAP})$"
+    rf"{_MID_COURT_ANON_OPT}{_HSEP_OPT_CAP}(?:،{_HSEP_OPT_CAP}و|و|،){_HSEP_OPT_CAP}$"
 )
 # Form B: "<digits>[/<digits>]/<year>" or RTL "<year>/<digits>" with case context.
 _CASE_NUMBER_SLASH_RE = re.compile(
@@ -258,7 +265,9 @@ _HARD_SPLIT_RE = re.compile(r"[\n.؛!?؟]")
 _ARABIC_FOLD_TABLE = str.maketrans(
     {"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": "ه", "ى": "ي"}
 )
-_ARABIC_MARKS_RE = re.compile(r"[\u064b-\u065f\u0670\u0640]")
+_ARABIC_MARKS_RE = re.compile(
+    r"[\u064b-\u065f\u0670\u0640\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
+)
 _PROCLITIC = r"(?:[وف]?(?:[بلك]?ال|لل|[بلك])?)"
 _IBAN_CUE_RE = re.compile(
     rf"(?<!\w){_PROCLITIC}"
@@ -280,8 +289,10 @@ _STATUTORY_LAW_RE = re.compile(
     r"(?:قانونين|قانون|قوانين|مرسومين|مرسوم|مراسيم"
     r"|لائحتين|لايحتين|لائحه|لايحه|لوائح|كتاب\s+(?:ال)?دوري"
     r"|اتفاقيه|اتفاقيات|معاهده|معاهدات|تعميم|منشور|دستور"
-    r"|قرار(?:ين|ات)?\s+(?:ال)?(?:وزير|رئيس|جمهور|مجلس|محافظ|وزراء|هيئه|جهه"
-    r"|وزاري[ه]?|جمهوري[ه]?|رئاسي[ه]?|تنفيذي[ه]?|تنظيمي[ه]?))(?!\w)"
+    r"|قرار(?:ين|ات)?\s+(?:ال)?(?:وزير|رئيس|جمهور|مجلس|محافظ|وزراء"
+    r"|هيئه(?!\s+(?:ال)?تحقيق(?!\w))|جهه"
+    r"|وزاري[ه]?|جمهوري[ه]?|رئاسي[ه]?|تنفيذي[ه]?|تنظيمي[ه]?|اداري[ه]?|تشريعي[ه]?)"
+    r"|قرار(?:ين|ات)?(?=\s+(?:رقم|رقمي|ارقام)(?!\w)))(?!\w)"
 )
 _CASE_NOUNS = (
     rf"(?:دعوي|دعاوي|دعوا{_POSS}|دعويين"
@@ -329,7 +340,8 @@ _LATIN_LAW_NUM_RE = re.compile(
     r"(?:(?<!\w)(?:law|laws|act|acts|decree|decrees|statute|statutes"
     r"|regulation|regulations|ordinance)\s+(?:no\.?|number|#)\s*$"
     r"|(?<!\w)(?:civil|labour|labor|penal)\s+code(?:\s+(?:no\.?|number|#))?\s*$"
-    r'|"(?:law|statute|decree|act)"\s*:\s*"$)',
+    r'|"(?:law|statute|decree|act|legislation)'
+    r'(?:_(?:no|num|number))?"\s*:\s*"$)',
     re.I,
 )
 _LATIN_LAW_TITLECASE_RE = re.compile(
@@ -414,7 +426,7 @@ _BOUNDARY_CASE_ACCOUNT_RE = re.compile(
 # "القانون ... المدني" / "التجاري").
 _COURT_SUFFIX_RE = re.compile(rf"^\s*{_COURT_SUFFIX_WORDS}(?!\w)")
 _STORED_COURT_SUFFIX_RE = re.compile(
-    r"^\s*(?:عمال|جنح|اداري|جنايات|اسره|مستانف"
+    r"^\s*(?:عمال|جنح|اداري|جنايات|اسره|مستانف|محكمه|دائره"
     r"|جزئي|جزئيه|كلي|كليه|اقتصادي|اقتصاديه|نقض|احوال|شرعي|اموال)(?!\w)"
 )
 
@@ -853,11 +865,30 @@ def _find_intl_ibans(norm: str, text: str, eg_index: _IntervalIndex) -> list[Spa
             pos += 1
         if not ok:
             continue
+        if m.start() > 0 and _is_ascii_alnum(norm[m.start() - 1]):
+            if not (
+                m.start() >= 4
+                and norm[m.start() - 4 : m.start()].upper() == "IBAN"
+                and (m.start() == 4 or not _is_ascii_alnum(norm[m.start() - 5]))
+            ):
+                continue
+        has_attached_currency_suffix = False
         if pos < n and _is_ascii_alnum(norm[pos]):
-            continue
+            tail3 = norm[pos : pos + 3].upper()
+            after_ok = pos + 3 == n or not _is_ascii_alnum(norm[pos + 3])
+            if not (tail3 in _ISO_CURRENCY_SUFFIXES and after_ok):
+                continue
+            has_attached_currency_suffix = True
         if eg_index.overlaps(m.start(), pos):
             continue
         compact = "".join(chars)
+        has_attached_iban_prefix = m.start() >= 4 and (
+            norm[m.start() - 4 : m.start()].upper() == "IBAN"
+        )
+        if (
+            has_attached_iban_prefix or has_attached_currency_suffix
+        ) and _iban_mod97(compact) != 1:
+            continue
         if _iban_mod97(compact) != 1 and not _has_iban_cue_before(norm, m.start()):
             continue
         found.append(
@@ -961,16 +992,34 @@ def _before_stored_law_window(norm: str, start: int, window: int = 200) -> str:
     return _fold_arabic(segment)
 
 
+_LATIN_NON_LAW_OVERRIDE_RE = re.compile(
+    r"(?:\b(?:case|lawsuit|suit|claim|docket|petition|appeal|complaint)\b"
+    r"|دعو[يا]|قضي[هت]|محضر|جنح[هت]|جناي[هت]|طعن|ملف|رقم\s+القضيه)",
+    re.I,
+)
+_LATIN_JSON_CASE_TAIL_RE = re.compile(
+    r'^"\s*,\s*"(?:\w*_)?(?:case|lawsuit|suit|claim|docket|petition|appeal|complaint)'
+    r'\w*"\s*:\s*(?:true|false|\d|"(?!\d{1,7}\s*(?:/|لسن[ةه])))'
+    r'|^"\s*,\s*"note"\s*:\s*"[^"]*\b(?:my\s+)?(?:case|lawsuit)\b',
+    re.I,
+)
+
+
 def _has_latin_law_without_case_override(
-    norm: str, start: int, *, is_slash: bool
+    norm: str, start: int, end: int, *, is_slash: bool
 ) -> bool:
     """True when a tight English law citation or exact JSON ``"law"`` key
-    immediately precedes a slash value (never suppresses Arabic ``لسنة``)."""
-    if not is_slash:
-        return False
+    immediately precedes a case-shaped value without an adjacent case cue."""
     raw = norm[max(0, start - 100) : start]
+    folded_raw = _fold_arabic(raw)
+    if _LATIN_NON_LAW_OVERRIDE_RE.search(folded_raw) is not None:
+        return False
+    if _LATIN_JSON_CASE_TAIL_RE.match(norm[end : end + 60]) is not None:
+        return False
     if _LATIN_LAW_NUM_RE.search(raw) is not None:
         return True
+    if not is_slash:
+        return False
     m_tc = _LATIN_LAW_TITLECASE_RE.search(raw)
     if m_tc is not None:
         before_tc = raw[: m_tc.start()]
@@ -1135,6 +1184,32 @@ def _has_adjacent_slash_token(norm: str, start: int, end: int) -> bool:
     return False
 
 
+_NON_CASE_SLASH_CUE_RE = re.compile(
+    r"(?:(?<!\w)(?:ال)?(?:فاتور[ةه]|فاتورت[ي]|فواتير|ايصال|شيك|سند|ميزاني[ةه]"
+    r"|قسيم[ةه]|رخص[ةه]|بوليص[ةه](?:\s+الت[أا]مين)?"
+    r"|عقد|دفع[ةه]|قسط"
+    r"|كشف\s+حساب|سنه\s+ماليه|السنه\s+الماليه|عام\s+مالي|العام\s+المالي)"
+    r"|\b(?:invoice|receipt|fiscal\s+year|cheque|check|contract|budget)\b)"
+    r"\s*(?:رقم|no\.?|number|#|:)?$",
+    re.I,
+)
+_CASE_FOLLOWUP_TAIL_RE = re.compile(
+    r"^\s*[،,;:\-—–]*\s*(?:عن\s+قضيت|في\s+قضيت|في\s+القضيه|دي\s+(?:قضيت|مشكلت|بتاع[هت])"
+    r"|قضيتي|مشكلتي|بتاع[هت]|مرفوعه|ضد\s+|وصلت\s+لفين|وصلت\s+لايه"
+    r"|اتاجلت|اترفعت|استئناف|استانف|عايز\s+(?:استانف|استئناف)|وعايز\s+(?:استانف|استئناف)"
+    r"|ممكن\s+تشوف|محكمه\b|دائره\b|جنح\b|عمال\b|جنايات\b|اداري\b|مدني\b"
+    r"|in\s+my\s+case|about\s+my\s+lawsuit)",
+    re.I,
+)
+_JUDICIAL_DECISION_BODY_RE = re.compile(
+    r"(?:^|\s)(?:ال)?(?:نياب[هت]|محكم[هت]|قضاء|قضائي[هت]|قاضي|تحقيق"
+    r"|دائر[هت]|تاديب|تحكيم"
+    r"|فصل|احال[هت]|طعن|حبس|حفظ|استئناف|نقض|تنفيذ|ضبط)(?!\w)"
+)
+_YEAR_RANGE_CUE_RE = re.compile(
+    r"(?:^|\s)(?:من|عام|سنه|بين|حتي|فتره|الفتره|خلال|from|between|during)\s*$",
+    re.I,
+)
 _GENAH_JENAYAT_RE = re.compile(
     r"(?:ال)?جنح(?:ه)?[ \t]+و(?:ال)?جناي(?:ات|ه)"
     r"|(?:ال)?جناي(?:ات|ه)[ \t]+و(?:ال)?جنح(?:ه)?"
@@ -1163,6 +1238,18 @@ def _has_law_without_case_override(
     cue = _strip_cue_tail(before_clause)
     if stored_mode:
         between = cue[last_law:].strip()
+        if re.search(r"(?:^|\s|ال|ب|ل|و|ف)قرار(?:ين|ات)?(?:\s|$)", last_match.group(0)):
+            if _JUDICIAL_DECISION_BODY_RE.search(between) is not None:
+                return False
+        # Strip earlier citations inside a law list so
+        # "القانونين رقمي 12 لسنة 2003 و14 لسنة 2025" reduces between -> "رقمي".
+        between = re.sub(
+            r"\d{1,7}\s+(?:ل?(?:سنه|عام)\s+\d{2,4})\s*(?:و|،)?\s*",
+            " ",
+            between,
+        )
+        between = re.sub(r"\d{1,7}/\d{2,4}\s*(?:و|،)?\s*", " ", between)
+        between = " ".join(between.split()).rstrip("و،").strip()
         if re.search(
             r"(?:^|\s)(?:علي|في|عن|ضد|امام|بخصوص|حول|مع|ل|ب)"
             r"(?:\s+(?:و?ب?رقم|رقمي|ارقام))?$",
@@ -1188,7 +1275,11 @@ def _has_law_without_case_override(
             r"(?:^|\s)(?:لا|لم|لن|ليس|ليست|تم)(?=\s|$)", between
         ) and not re.search(r"تم\s+اصدار[هه]\s+برقم$", between):
             return False
-    if stored_mode and _COURT_SUFFIX_RE.match(after_window):
+    if stored_mode and (
+        _COURT_SUFFIX_RE.match(after_window)
+        or _STORED_COURT_SUFFIX_RE.match(after_window)
+        or _CASE_FOLLOWUP_TAIL_RE.match(after_window)
+    ):
         return False
     m_dir = _DIRECT_OVERRIDE_RE.search(cue)
     if m_dir is not None:
@@ -1455,12 +1546,23 @@ def is_stored_case_number_allowed(
         return False
     after_window = _fold_arabic(folded_norm[end : end + 40])
     folded_span = _fold_arabic(val_norm)
+    raw_slash_line = re.split(r"[\n؛!?؟]", fast_pre)[-1]
+    raw_slash_cue = _fold_arabic(_strip_cue_tail(raw_slash_line))
     if is_slash:
         if _is_date_cue_blocked_slash(folded_norm, start, end, cue):
             return False
-        if _is_date_or_year_range_slash(
-            folded_norm, start, end
-        ) or _is_plausible_day_month_slash(folded_norm, start, end):
+        m_nc = _NON_CASE_SLASH_CUE_RE.search(cue) or _NON_CASE_SLASH_CUE_RE.search(
+            raw_slash_cue
+        )
+        if m_nc is not None:
+            if (
+                not _STORED_COURT_SUFFIX_RE.match(after_window)
+                and not _CASE_FOLLOWUP_TAIL_RE.match(after_window)
+            ):
+                return False
+        is_yr_range = _is_date_or_year_range_slash(folded_norm, start, end)
+        is_day_mo = _is_plausible_day_month_slash(folded_norm, start, end)
+        if is_yr_range or is_day_mo:
             has_non_session_direct_case = bool(
                 _DIRECT_CASE_OR_NUM_RE.search(cue)
                 and not re.search(
@@ -1469,10 +1571,26 @@ def is_stored_case_number_allowed(
                     cue,
                 )
             )
-            if not (
+            has_yr_range_cue = is_yr_range and (
+                _YEAR_RANGE_CUE_RE.search(cue) is not None
+            )
+            if has_yr_range_cue:
+                return False
+            parts = _slash_parts(folded_norm, start, end) if is_yr_range else None
+            is_year_year = bool(
+                parts is not None
+                and 1900 <= parts[0] <= 2099
+                and 1900 <= parts[1] <= 2099
+            )
+            if is_year_year and not is_day_mo:
+                # Fail-closed for stored year-like cases (e.g. "2010/2025",
+                # "شوف 2010/2025"): only range/non-case cues above suppress them.
+                pass
+            elif not (
                 _has_explicit_num_or_coord_head(folded_norm, start, cue)
                 or has_non_session_direct_case
                 or _STORED_COURT_SUFFIX_RE.match(after_window)
+                or _CASE_FOLLOWUP_TAIL_RE.match(after_window)
             ):
                 return False
     if not is_slash:
@@ -1482,7 +1600,9 @@ def is_stored_case_number_allowed(
             after_window
         ):
             return False
-    if _has_latin_law_without_case_override(folded_norm, start, is_slash=is_slash):
+    if _has_latin_law_without_case_override(
+        folded_norm, start, end, is_slash=is_slash
+    ):
         return False
     if not any(ch.isalpha() for ch in fast_pre):
         return True
@@ -1493,13 +1613,32 @@ def is_stored_case_number_allowed(
         before_comma = _fold_arabic("،".join(comma_parts[:-1]))
         if _has_law_without_case_override(after_comma, after_window, stored_mode=True):
             return False
-        # Preserve "قانون العمل، رقم 14 لسنة 2025" while rejecting spoofed
-        # law-before-comma cases (e.g. "قانون العمل، راجع رقم 1234",
+        # Preserve "قانون العمل، رقم 14 لسنة 2025" AND comma-separated law lists
+        # ("القانونين 12 لسنة 2003، 14 لسنة 2025، و15 لسنة 2025") while rejecting
+        # spoofed law-before-comma cases (e.g. "قانون العمل، راجع رقم 1234",
         # "قانون 15 لسنة 2020، رقم 1234", "قضيتي عن قانون العمل، وبرقم 1234").
-        allows_cross_comma = (
-            re.fullmatch(r"ب?رقم", after_comma.strip()) is not None
-            and re.search(r"\d\s*$", before_comma) is None
+        is_law_list_item = (
+            after_comma.strip() in {"", "و", "رقم", "برقم", "رقمي", "ارقام"}
             and _CASE_CTX_RE.search(before_comma) is None
+            and _STATUTORY_LAW_RE.search(before_comma) is not None
+            and re.search(
+                r"(?:^|\s)(?:ال)?(?:قانونين|قوانين|مراسيم|لوائح|قرارات)(?!\w)",
+                before_comma,
+            )
+            is not None
+            and _has_law_without_case_override(
+                _fold_arabic(re.sub(r"[،,]+", " ", raw_stored_tail)),
+                after_window,
+                stored_mode=True,
+            )
+        )
+        allows_cross_comma = (
+            is_law_list_item
+            or (
+                re.fullmatch(r"ب?رقم", after_comma.strip()) is not None
+                and re.search(r"\d\s*$", before_comma) is None
+                and _CASE_CTX_RE.search(before_comma) is None
+            )
         )
         if not allows_cross_comma:
             return True
@@ -1510,6 +1649,33 @@ def is_stored_case_number_allowed(
         stored_law_window, after_window, stored_mode=True
     ):
         return False
+    # Blank-line law heading: "قانون العمل\n\nرقم 14 لسنة 2025" or
+    # "قانون العمل:\n\nرقم 14 لسنة 2025".
+    after_blank = re.split(r"\r?\n[ \t]*\r?\n", fast_pre)
+    if len(after_blank) >= 2:
+        tail_folded = _fold_arabic(after_blank[-1]).strip()
+        prev_lines = [ln.strip() for ln in after_blank[-2].splitlines() if ln.strip()]
+        prev_line = prev_lines[-1] if prev_lines else ""
+        prev_core = prev_line.rstrip(": \t")
+        prev_folded = _fold_arabic(prev_core)
+        if (
+            tail_folded in {"", "رقم", "برقم", "رقمي", "ارقام"}
+            and prev_core
+            and len(prev_core.split()) <= 5
+            and not re.search(r"[.؟?!،؛:]", prev_core)
+            and not re.match(
+                r"^(?:بسبب|حيث|لان|عن|في|من|طبقا|وفقا|بموجب|حول|بخصوص|بشان)\b",
+                prev_folded,
+            )
+            and not _CASE_FOLLOWUP_TAIL_RE.match(after_window)
+            and _CASE_CTX_RE.search(prev_folded) is None
+            and _has_law_without_case_override(
+                f"{prev_folded} {tail_folded}".strip(),
+                after_window,
+                stored_mode=True,
+            )
+        ):
+            return False
     return True
 
 
@@ -1709,6 +1875,11 @@ class RuleBasedDetector:
             prev_end = case_year_spans[-1].end if case_year_spans else 0
             cand_start = _extend_coordinated_case_start(norm, m.start(), prev_end)
             has_mid = m.group("mid_court") is not None
+            if has_mid:
+                tail_after_mid = _fold_arabic(m.group(0)[len(m.group("mid_court")) :])
+                has_l_year = bool(re.search(r"لسن[هة]", tail_after_mid))
+                if not is_valid_mid_court(m.group("mid_court"), has_l_year=has_l_year):
+                    continue
             inherited = _inherits_list_ctx(prev_year_end, cand_start)
             if inherited:
                 cue = _strip_cue_tail(_before_case_clause(norm, cand_start))

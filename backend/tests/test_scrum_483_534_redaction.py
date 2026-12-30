@@ -2615,3 +2615,597 @@ def test_pr598_round3_all_14_nrshousha_threads() -> None:
     assert "2345/2025" in found_lj and "1234567/1234567 لسنة 89 القضائية" in found_lj, (
         found_lj
     )
+
+
+def test_scrum_529_pr_598_round6_regressions() -> None:
+    """PR #598 Round-6: Noura #58–#66 verbatim + ReDoS linearity."""
+    from services.llm.redaction import (
+        InMemoryPlaceholderStore,
+        PlaceholderFilter,
+        redaction_scope,
+    )
+    from services.llm.redaction.filter import _defuse
+
+    detector = RuleBasedDetector()
+
+    # #58: Cubic ReDoS in _defuse / _PLACEHOLDER must run strictly O(N).
+    t0 = time.perf_counter()
+    evil_1 = "رقم" + "\u200e" * 1000 + "قومي" + "ـ" * 1000 + "x"
+    _defuse(evil_1)
+    t1 = (time.perf_counter() - t0) * 1000
+    t0 = time.perf_counter()
+    evil_2 = "رقم" + "\u200e" * 2000 + "قومي" + "ـ" * 2000 + "x"
+    _defuse(evil_2)
+    t2 = (time.perf_counter() - t0) * 1000
+    assert t2 < 50, t2
+    assert t2 / max(t1, 1.0) < 3.5, (t1, t2)
+
+    # #59: Different courts with same number+year must NOT collide.
+    store_59 = InMemoryPlaceholderStore()
+    flt_59 = PlaceholderFilter(detector, store_59)
+    with redaction_scope("conversation", uuid.uuid4()):
+        c59 = flt_59.prepare(
+            [
+                LLMMessage.user(
+                    "الدعوى رقم 100 جنح الدقي لسنة 2024 "
+                    "والدعوى رقم 100 عمال الجيزة لسنة 2024"
+                )
+            ]
+        )
+        out_59 = c59.messages[0].content
+        assert "[رقم_قضية_1]" in out_59 and "[رقم_قضية_2]" in out_59, out_59
+        restored_59 = c59.restore(out_59)
+        assert "100 جنح الدقي لسنة 2024" in restored_59
+        assert "100 عمال الجيزة لسنة 2024" in restored_59
+        # Ambiguous bare Turn-2 restores verbatim without inventing a court.
+        c59_bare = flt_59.prepare([LLMMessage.user("القضية 100 لسنة 2024")])
+        assert "[رقم_قضية_" in c59_bare.messages[0].content
+        assert c59_bare.restore(c59_bare.messages[0].content) == "القضية 100 لسنة 2024"
+
+    # #60: Mid-court gap must not swallow prefixed laws or facts/dismissal.
+    t60_a = "الدعوى رقم 100 عمال وفقا للقانون رقم 14 لسنة 2025"
+    flt_60 = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+    with redaction_scope("conversation", uuid.uuid4()):
+        out_60a = flt_60.prepare([LLMMessage.user(t60_a)]).messages[0].content
+        assert "وفقا للقانون رقم 14 لسنة 2025" in out_60a, out_60a
+    t60_b = "الدعوى رقم 100 محكمة الجيزة واتفصلت من شغلي سنة 2024"
+    with redaction_scope("conversation", uuid.uuid4()):
+        out_60b = flt_60.prepare([LLMMessage.user(t60_b)]).messages[0].content
+        assert "واتفصلت من شغلي سنة 2024" in out_60b, out_60b
+
+    # #61, #62, #63, #66: After storing القضية رقم 14 لسنة 2025 / 2010 لسنة 2025.
+    flt_61 = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_61.prepare([LLMMessage.user("القضية رقم 14 لسنة 2025")])
+        for kept_law in (
+            "القانونين رقمي 12 لسنة 2003 و14 لسنة 2025",
+            "قانون العمل\n\nرقم 14 لسنة 2025",
+            '"law_number": "14/2025"',
+            "قرار رقم 14 لسنة 2025 بشأن الاجازات",
+            "الفاتورة 14/2025",
+            "السنة المالية 14/2025",
+        ):
+            assert (
+                flt_61.prepare([LLMMessage.user(kept_law)]).messages[0].content
+                == kept_law
+            ), kept_law
+        for redacted_case in (
+            "قرار النيابة رقم 14 لسنة 2025",
+            "قرار الطعن رقم 14 لسنة 2025",
+            "قرار الفصل رقم 14 لسنة 2025",
+            "14/2025 وصلت لفين",
+        ):
+            out_rc = (
+                flt_61.prepare([LLMMessage.user(redacted_case)]).messages[0].content
+            )
+            assert "[رقم_قضية_1]" in out_rc, (redacted_case, out_rc)
+
+    # #63: Year-like case number 2010/2025 matches stored 2010 لسنة 2025.
+    flt_63 = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_63.prepare([LLMMessage.user("القضية رقم 2010 لسنة 2025")])
+        out_63a = (
+            flt_63.prepare([LLMMessage.user("القضية 2010/2025 وصلت لايه")])
+            .messages[0]
+            .content
+        )
+        out_63b = (
+            flt_63.prepare([LLMMessage.user("القضية رقم 2010/2025")])
+            .messages[0]
+            .content
+        )
+        assert "[رقم_قضية_1]" in out_63a and "[رقم_قضية_2]" not in out_63b, (
+            out_63a,
+            out_63b,
+        )
+    assert [
+        s.text
+        for s in detector.detect("2010/2025")
+        if s.entity_type is EntityType.CASE_NUMBER
+    ] == []
+
+    # #64: Shared-year coordinated cases with per-case court words.
+    flt_64 = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_64.prepare([LLMMessage.user("القضايا رقم 100 مدني و 200 عمال لسنة 2024")])
+        c64_200 = flt_64.prepare([LLMMessage.user("200 لسنة 2024 وصلت لفين")])
+        assert "[رقم_قضية_" in c64_200.messages[0].content
+        assert "200 عمال لسنة 2024" in c64_200.restore(c64_200.messages[0].content)
+        c64_100 = flt_64.prepare([LLMMessage.user("100 لسنة 2024")])
+        rest_100 = c64_100.restore(c64_100.messages[0].content)
+        assert rest_100 == "100 مدني لسنة 2024", rest_100
+
+    # #65: Non-Egyptian IBAN touching IBAN prefix or ISO currency code.
+    for txt_i65, exp_i65 in (
+        ("IBANSA0380000000608010167519", "SA0380000000608010167519"),
+        ("ibanDE89370400440532013000", "DE89370400440532013000"),
+        ("SA0380000000608010167519SAR", "SA0380000000608010167519"),
+        ("IBANSA0380000000608010167519SAR", "SA0380000000608010167519"),
+    ):
+        assert [
+            s.text for s in detector.detect(txt_i65) if s.entity_type is EntityType.IBAN
+        ] == [exp_i65], txt_i65
+    for bad_i65 in (
+        "MYIBANSA0380000000608010167519",
+        "IBANSA0080000000608010167519",
+        "SA0080000000608010167519SAR",
+    ):
+        assert [
+            s.text for s in detector.detect(bad_i65) if s.entity_type is EntityType.IBAN
+        ] == [], bad_i65
+
+    # Round-6 hardening regressions (#60, #61, #62, #66).
+    for narr_60 in (
+        "الدعوى رقم 100 مدني ومرتبي زاد سنة 2024",
+        "الدعوى رقم 100 عمال طردوني سنة 2024",
+        "الدعوى رقم 100 جنح الدقي وبعدين سافرت سنة 2024",
+    ):
+        assert [
+            s.text
+            for s in detector.detect(narr_60)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ] == [], narr_60
+    assert [
+        s.text
+        for s in detector.detect("الجنحة رقم 2345 جنح 6 أكتوبر لسنة 2025")
+        if s.entity_type is EntityType.CASE_NUMBER
+    ] == ["2345 جنح 6 أكتوبر لسنة 2025"]
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_h6 = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_h6.prepare([LLMMessage.user("القضية رقم 14 لسنة 2025")])
+        for red_h6 in (
+            "طبقا لقانون العمل ده موضوع تاني\n\nرقم 14 لسنة 2025",
+            "قرار المحكمة رقم 14 لسنة 2025",
+            "قرار القاضي رقم 14 لسنة 2025",
+            "14/2025 وصلت لفين",
+        ):
+            out_h6 = flt_h6.prepare([LLMMessage.user(red_h6)]).messages[0].content
+            assert "[رقم_قضية_1]" in out_h6, (red_h6, out_h6)
+        assert (
+            flt_h6.prepare([LLMMessage.user("عقد رقم 14/2025")]).messages[0].content
+            == "عقد رقم 14/2025"
+        )
+
+    # Dual Goldfish Gate Round-6 regressions (#59-#66):
+    # #60: Real Egyptian courts + diacritics/tatweel/invisibles + charges blocked.
+    for real_court in (
+        "الدعوى رقم 100 جنح اسكندرية لسنة 2024",
+        "الدعوى رقم 100 جنح دقي لسنة 2024",
+        "الدعوى رقم 100 جنح بني سويف لسنة 2024",
+        "الدعوى رقم 100 جنح سيدي جابر لسنة 2024",
+        "الدعوى رقم 100 جنح عين شمس لسنة 2024",
+        "الدعوى رقم 100 جنح السيدة زينب لسنة 2024",
+        "الدعوى رقم 100 جنح ال\u200bدقي لسنة 2024",
+        "الدعوى رقم 100 جُنَحُ الدُّقِّي لسنة 2024",
+        "الدعوى رقم 100 جـنـح 6 أكتوبـر لسنة 2025",
+    ):
+        assert [
+            s
+            for s in detector.detect(real_court)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ], real_court
+    for swallowed_charge in (
+        "الدعوى رقم 100 عمال التمييز العنصري سنة 2024",
+        "الدعوى رقم 100 جنح الاختلاس سنة 2024",
+        "الدعوى رقم 100 عمال الصرف الصحي سنة 2024",
+    ):
+        assert [
+            s
+            for s in detector.detect(swallowed_charge)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ] == [], swallowed_charge
+
+    # #61 + #62 + #66: Turn-2 obfuscation, judicial orders, JSON/comma/colon laws,
+    # English "no." non-case cues, and court-suffix overrides.
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_gg = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_gg.prepare([LLMMessage.user("القضية رقم 14 لسنة 2025")])
+        for red_gg in (
+            "قرار ال\u200bنيابة رقم 14 لسنة 2025",
+            "قرار ال\u202eنيابة رقم 14 لسنة 2025",
+            "قرار ال\ufeffنيابة رقم 14 لسنة 2025",
+            "قرار هيئة التحقيق رقم 14 لسنة 2025",
+            "قرار منع السفر رقم 14 لسنة 2025",
+            "قرار القضاء رقم 14 لسنة 2025",
+            "قرار نيابتي رقم 14 لسنة 2025",
+            'قضيتي هو "law_number": "14/2025"',
+            'القضية رقم "law_number": "14/2025"',
+            "قانون العمل\n\nرقم 14 لسنة 2025 مرفوعة ضد الشركة",
+            "بسبب قانون العمل\n\nرقم 14 لسنة 2025",
+            "القانونين رقمي 12 لسنة 2003 و14 لسنة 2025 محكمة الجيزة",
+            "القانونين رقمي 12 لسنة 2003 و 14 لسنة 2025 عن قضيتي",
+            "عقد رقم 14/2025 محكمة الجيزة",
+            "شيك رقم 14/2025 محكمة الجيزة",
+        ):
+            out_gg = flt_gg.prepare([LLMMessage.user(red_gg)]).messages[0].content
+            assert "[رقم_قضية_1]" in out_gg, (red_gg, out_gg)
+        for kept_gg in (
+            '{"law_number": "14 لسنة 2025"}',
+            "القانونين رقمي 12 لسنة 2003، 14 لسنة 2025",
+            "القانونين 12 لسنة 2003، 14 لسنة 2025، و15 لسنة 2025",
+            "قانون العمل:\n\nرقم 14 لسنة 2025",
+            "contract no. 14/2025",
+            "invoice no. 14/2025",
+            "receipt no. 14/2025",
+            "check no. 14/2025",
+        ):
+            out_k = flt_gg.prepare([LLMMessage.user(kept_gg)]).messages[0].content
+            assert out_k == kept_gg, (kept_gg, out_k)
+
+    # #63 reverse direction: slash stored first reuses [رقم_قضية_1].
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_63r = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_63r.prepare([LLMMessage.user("القضية رقم 2010/2025")])
+        assert (
+            "[رقم_قضية_1]"
+            in flt_63r.prepare([LLMMessage.user("القضية 2010 لسنة 2025")])
+            .messages[0]
+            .content
+        )
+        assert (
+            "[رقم_قضية_1]"
+            in flt_63r.prepare([LLMMessage.user("القضية 2025 لسنة 2010")])
+            .messages[0]
+            .content
+        )
+
+    # #64: Court names containing "و" (حلوان/أسيوط/أكتوبر) + comma+و lists.
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_64w = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_64w.prepare(
+            [LLMMessage.user("القضايا رقم 100 جنح حلوان و 200 عمال أسيوط لسنة 2024")]
+        )
+        r_200 = flt_64w.prepare([LLMMessage.user("200 عمال أسيوط لسنة 2024 وصلت لفين")])
+        assert "[رقم_قضية_" in r_200.messages[0].content
+        assert "200 عمال أسيوط لسنة 2024" in r_200.restore(r_200.messages[0].content)
+        r_100 = flt_64w.prepare([LLMMessage.user("100 جنح حلوان لسنة 2024")])
+        assert r_100.restore(r_100.messages[0].content) == "100 جنح حلوان لسنة 2024"
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_64c = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        c64c = flt_64c.prepare(
+            [LLMMessage.user("القضايا رقم 100 مدني، 200 عمال، و300 تجاري لسنة 2024")]
+        )
+        assert "100" not in c64c.messages[0].content
+        assert "200" not in c64c.messages[0].content
+        assert "300" not in c64c.messages[0].content
+        r_300 = flt_64c.prepare([LLMMessage.user("300 لسنة 2024")])
+        assert r_300.restore(r_300.messages[0].content) == "300 تجاري لسنة 2024"
+
+    # #65: Arbitrary mixed-case IBAN prefix + extended ISO-4217 currencies.
+    for txt_mc, exp_mc in (
+        ("iBANSA0380000000608010167519", "SA0380000000608010167519"),
+        ("iBanDE89370400440532013000", "DE89370400440532013000"),
+        ("SA0380000000608010167519IQD", "SA0380000000608010167519"),
+        ("SA0380000000608010167519SDG", "SA0380000000608010167519"),
+        ("SA0380000000608010167519SEK", "SA0380000000608010167519"),
+    ):
+        assert [
+            s.text for s in detector.detect(txt_mc) if s.entity_type is EntityType.IBAN
+        ] == [exp_mc], txt_mc
+
+    # #59: Ambiguous slash preserves surface form; bare row doesn't swallow new court.
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_59s = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_59s.prepare([LLMMessage.user("الدعوى رقم 100 جنح الدقي لسنة 2024")])
+        flt_59s.prepare([LLMMessage.user("الدعوى رقم 100 عمال الجيزة لسنة 2024")])
+        c_yr = flt_59s.prepare([LLMMessage.user("القضية 100 لسنة 2024")])
+        c_sl = flt_59s.prepare([LLMMessage.user("100/2024 وصلت لفين")])
+        assert c_yr.restore(c_yr.messages[0].content) == "القضية 100 لسنة 2024"
+        assert c_sl.restore(c_sl.messages[0].content) == "100/2024 وصلت لفين"
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_59b = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_59b.prepare([LLMMessage.user("الدعوى رقم 100 جنح الدقي لسنة 2024")])
+        flt_59b.prepare([LLMMessage.user("الدعوى رقم 100 لسنة 2024")])
+        c_new = flt_59b.prepare([LLMMessage.user("100 عمال الجيزة لسنة 2024")])
+        assert "100 عمال الجيزة لسنة 2024" in c_new.restore(c_new.messages[0].content)
+
+    # #58 Low: Unbracketed invisible/diacritic placeholder spoofs are defused.
+    for spoof_ph in ("شخص\u200e_1", "شخصَ_1", "رقم\u200eقوميَ_1"):
+        assert "شخص" not in _defuse(spoof_ph) or "_1" not in _defuse(spoof_ph), spoof_ph
+
+
+def test_scrum_529_pr_598_round6_redos_and_gate_regressions() -> None:
+    """PR #598 Round-6 Dual Goldfish Gate fixes: ReDoS linearity + #58-#66."""
+    from services.llm.redaction import (
+        InMemoryPlaceholderStore,
+        PlaceholderFilter,
+        redaction_scope,
+    )
+    from services.llm.redaction.detector_rules import (
+        _CASE_NUMBER_YEAR_RE,
+        _COORD_FIRST_NUM_RE,
+    )
+    from services.llm.redaction.filter import (
+        _CASE_PREV_COORD_NUM_RE,
+        _CASE_YEAR_TAIL_RE,
+        _COORD_CASE_SPLIT_RE,
+        _STORED_CASE_SCAN_RE,
+        _canonical_case_keys,
+        _defuse,
+    )
+
+    detector = RuleBasedDetector()
+
+    # P0 ReDoS linearity across all 7 mid-court regexes + detect().
+    regex_targets = [
+        ("_STORED_CASE_SCAN_RE", _STORED_CASE_SCAN_RE.search),
+        ("_CASE_NUMBER_YEAR_RE", _CASE_NUMBER_YEAR_RE.search),
+        ("_COORD_CASE_SPLIT_RE", _COORD_CASE_SPLIT_RE.match),
+        ("_CASE_YEAR_TAIL_RE", _CASE_YEAR_TAIL_RE.search),
+        ("_CASE_PREV_COORD_NUM_RE", _CASE_PREV_COORD_NUM_RE.search),
+        ("_COORD_FIRST_NUM_RE", _COORD_FIRST_NUM_RE.search),
+        ("RuleBasedDetector.detect", detector.detect),
+    ]
+    for name, fn in regex_targets:
+        for make_evil in (
+            lambda n: "100 جنح" + "\u200b" * n + "الدقي" + "\u200b" * n + "X",
+            lambda n: "100 جنح " + "\u200e" * n + "د" + "\u200e" * n + "x",
+            lambda n: "100 جنح " + "د\u200e" * n + "قي " + " " * n + "لسنة 2024",
+            lambda n: (
+                "100 جنح " + "د" + "\u0640" * n + "ق" + "\u0640" * n + "ي لسنة 2024"
+            ),
+        ):
+            t0 = time.perf_counter()
+            fn(make_evil(100))
+            t1 = (time.perf_counter() - t0) * 1000
+            t0 = time.perf_counter()
+            fn(make_evil(200))
+            t2 = (time.perf_counter() - t0) * 1000
+            assert t2 < 50, (name, t2)
+            assert t2 / max(t1, 1.0) < 3.5, (name, t1, t2)
+
+    # #58: Bidi overrides/isolates/word-joiner and tatweel separator in _defuse.
+    for spoof_ph in (
+        "شخص\u202e_1",
+        "[شخص\u202e_1]",
+        "شخص\u2060_1",
+        "شخص\u2066_1",
+        "شخص\u2069_1",
+        "رقم\u202eقومي_1",
+        "شخصـ1",
+        "شخص\u200eـ1",
+        "شخص\u200eـ\u200e1",
+    ):
+        assert _defuse(spoof_ph) != spoof_ph, spoof_ph
+
+    # #60: Bidi courts, 4-token courts, and bare-سنة charges blocked.
+    for court_txt in (
+        "الدعوى رقم 100 جنح ال\u202eدقي لسنة 2024",
+        "الدعوى رقم 100 جنح ال\u2060دقي لسنة 2024",
+        "الدعوى رقم 100 جنح 6 اكت\u202eوبر لسنة 2025",
+        "القضية رقم 100 جنح\u202e الدقي لسنة 2024",
+        "الدعوى رقم 100 جنح قسم أول مدينة نصر لسنة 2024",
+        "الدعوى رقم 100 جنح مستأنف قسم سيدي جابر لسنة 2024",
+    ):
+        assert [
+            s
+            for s in detector.detect(court_txt)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ], court_txt
+    for charge_txt in (
+        "الدعوى رقم 100 جنح الرشوة سنة 2024",
+        "الدعوى رقم 100 جنح الضرب سنة 2024",
+        "الدعوى رقم 100 جنح التزوير سنة 2024",
+        "الدعوى رقم 100 جنح القتل العمد سنة 2024",
+        "الدعوى رقم 100 عمال التعسف الوظيفي سنة 2024",
+        "الدعوى رقم 100 جنح خيانة الامانة سنة 2024",
+        "الدعوى رقم 100 مدني التعويض سنة 2024",
+        "الدعوى رقم 100 مدني ولكن المحامي اعتذر سنة 2024",
+        "الدعوى رقم 100 عمال وكسبت الحكم سنة 2024",
+        "الدعوى رقم 100 جنح وسرقوا عربيتي سنة 2024",
+        "الدعوى رقم 100 عمال وعقدي اتفسخ سنة 2024",
+    ):
+        assert [
+            s
+            for s in detector.detect(charge_txt)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ] == [], charge_txt
+
+    # #61, #62, #66: Turn-2 judicial bodies, JSON/law/dash tails, non-case cues.
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt.prepare([LLMMessage.user("القضية رقم 14 لسنة 2025")])
+        for must_redact in (
+            '{"law_number": "14/2025", "case": true}',
+            "القانونين 12 لسنة 2003، 14 لسنة 2025، عن قضيتي",
+            "القانونين 12 لسنة 2003، 14 لسنة 2025، محكمة الجيزة",
+            "القانونين 12 لسنة 2003، 14 لسنة 2025، جنح الدقي",
+            "قانون العمل\n\nرقم 14 لسنة 2025 — مرفوعة ضد الشركة",
+            "قانون العمل\n\nرقم 14 لسنة 2025، دي قضيتي",
+            "قانون العمل\n\nرقم 14 لسنة 2025 بتاعتي",
+            "قرار هيئة النيابة رقم 14 لسنة 2025",
+            "قرار هيئة المحكمة رقم 14 لسنة 2025",
+            "قرار جهة التحقيق رقم 14 لسنة 2025",
+            "قرار الجهة القضائية رقم 14 لسنة 2025",
+            "قرار مجلس القضاء الاعلى رقم 14 لسنة 2025",
+            "قرار رئيس محكمة الجيزة رقم 14 لسنة 2025",
+            "قرار رئيس النيابة رقم 14 لسنة 2025",
+            "عقد رقم 14/2025 وصلت لفين",
+            "عقد رقم 14/2025 في القضية",
+            "عقد رقم 14/2025 عن قضيتي",
+            "عقد رقم 14/2025 ضد الشركة",
+        ):
+            out = flt.prepare([LLMMessage.user(must_redact)]).messages[0].content
+            assert "[رقم_قضية_1]" in out, (must_redact, out)
+        for must_keep in (
+            "قرار رقم 14 لسنة 2025 بشأن الاجازات",
+            "قرار رئيس الجمهورية رقم 14 لسنة 2025",
+            "contract number 14/2025",
+            "invoice number 14/2025",
+            "في قضيتي الفاتورة 14/2025",
+        ):
+            out_k = flt.prepare([LLMMessage.user(must_keep)]).messages[0].content
+            assert out_k == must_keep, (must_keep, out_k)
+
+    # #63: 1999/25 never collides with 25 لسنة 1999 in Pass 1 OR scanner;
+    # bare 2010/2025 redacts after storing, while range cue keeps it intact.
+    assert "25 لسنه 1999" not in _canonical_case_keys("1999/25")
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_1999 = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_1999.prepare([LLMMessage.user("القضية رقم 25 لسنة 1999")])
+        assert (
+            flt_1999.prepare([LLMMessage.user("1999/25")]).messages[0].content
+            == "1999/25"
+        )
+        assert (
+            "[رقم_قضية_2]"
+            in flt_1999.prepare([LLMMessage.user("القضية 1999/25")]).messages[0].content
+        )
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_yr = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_yr.prepare([LLMMessage.user("القضية رقم 2010/2025")])
+        assert (
+            "[رقم_قضية_1]"
+            in flt_yr.prepare([LLMMessage.user("2010/2025")]).messages[0].content
+        )
+        assert (
+            "[رقم_قضية_1]"
+            in flt_yr.prepare([LLMMessage.user("2010/2025 وصلت لفين")])
+            .messages[0]
+            .content
+        )
+        assert (
+            flt_yr.prepare([LLMMessage.user("خلال 2010/2025 زادت الأسعار")])
+            .messages[0]
+            .content
+            == "خلال 2010/2025 زادت الأسعار"
+        )
+        for lead_2010 in ("شوف 2010/2025", "بخصوص 2010/2025"):
+            assert (
+                "[رقم_قضية_1]"
+                in flt_yr.prepare([LLMMessage.user(lead_2010)]).messages[0].content
+            ), lead_2010
+
+    # #64 multi-item Turn-2 coordinated lists without leading cue.
+    for t1_c, t2_c in (
+        (
+            "القضايا رقم 100 مدني، 200 عمال، و300 تجاري لسنة 2024",
+            "100 مدني، 200 عمال، و300 تجاري لسنة 2024",
+        ),
+        (
+            "القضايا رقم 100 مدني، 200 عمال، و300 تجاري لسنة 2024",
+            "100 مدني و 200 عمال لسنة 2024",
+        ),
+        (
+            "القضايا رقم 100 جنح حلوان و 200 عمال أسيوط لسنة 2024",
+            "100 جنح حلوان و 200 عمال أسيوط لسنة 2024",
+        ),
+    ):
+        with redaction_scope("conversation", uuid.uuid4()):
+            flt_c = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+            flt_c.prepare([LLMMessage.user(t1_c)])
+            out_c = flt_c.prepare([LLMMessage.user(t2_c)]).messages[0].content
+            assert "100" not in out_c and "200" not in out_c, (t2_c, out_c)
+            assert "مدني" not in out_c and "حلوان" not in out_c, (t2_c, out_c)
+
+    # Bidi Turn-2 persistence (CASE_NUMBER + PERSON) + folded Finding #3 tails.
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_b = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_b.prepare([LLMMessage.user("الدعوى رقم 100 جنح الدقي لسنة 2024")])
+        assert (
+            "[رقم_قضية_1]"
+            in flt_b.prepare([LLMMessage.user("100 جنح ال\u202eدقي لسنة 2024")])
+            .messages[0]
+            .content
+        )
+        assert (
+            "[رقم_قضية_1]"
+            in flt_b.prepare(
+                [LLMMessage.user("الدعوى رقم 100 جنح\u202e الدقي لسنة 2024")]
+            )
+            .messages[0]
+            .content
+        )
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_p = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_p.prepare([LLMMessage.user("السيد أحمد حضر")])
+        for bidi_name in ("أح\u202eمد", "أح\u2060مد", "أح\u2066مد"):
+            assert (
+                "[شخص_1]"
+                in flt_p.prepare([LLMMessage.user(bidi_name)]).messages[0].content
+            ), bidi_name
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_f3 = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_f3.prepare([LLMMessage.user("القضية رقم 14 لسنة 2025")])
+        for f3_txt in (
+            "قرار رئيس الدائرة رقم 14 لسنة 2025",
+            "قرار مجلس التأديب رقم 14 لسنة 2025",
+            "قرار هيئة التحكيم رقم 14 لسنة 2025",
+            '{"law_number": "14/2025", "case_id": "abc"}',
+            '{"law_number": "14/2025", "my_case": true}',
+            '{"law_number": "14/2025", "note": "my case"}',
+            "قانون العمل\n\nرقم 14 لسنة 2025 بتاعة موكلي",
+            "قانون العمل\n\nرقم 14 لسنة 2025 - دي بتاعتي",
+            "قانون العمل\n\nرقم 14 لسنة 2025، عايز أستأنف",
+            "طبقا لقانون العمل\n\nرقم 14 لسنة 2025",
+            "حول قانون العمل\n\nرقم 14 لسنة 2025",
+            "الفاتورة رقم 14/2025 بتاعة القضية",
+            "contract no. 14/2025 in my case",
+        ):
+            out_f3 = flt_f3.prepare([LLMMessage.user(f3_txt)]).messages[0].content
+            assert "[رقم_قضية_1]" in out_f3, (f3_txt, out_f3)
+
+    # Final Bidi/WJ SSOT checks across PERSON space, PHONE digits, لسنة,
+    # and stored 10/2025 followup tails.
+    assert [
+        s
+        for s in detector.detect("الدعوى رقم 100 جنح الدقي لس\u202eنة 2024")
+        if s.entity_type is EntityType.CASE_NUMBER
+    ]
+    assert [
+        s
+        for s in detector.detect("الدعوى رقم 100 ل\u2060سنة 2024")
+        if s.entity_type is EntityType.CASE_NUMBER
+    ]
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_sp = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_sp.prepare([LLMMessage.user("السيد أحمد علي حضر")])
+        for sp_n in (
+            "أحمد\u202e علي",
+            "أحمد \u202eعلي",
+            "أحمد\u2060 علي",
+            "أحمد\u2066 علي",
+        ):
+            assert (
+                "[شخص_1]" in flt_sp.prepare([LLMMessage.user(sp_n)]).messages[0].content
+            ), sp_n
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_ph = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_ph.prepare([LLMMessage.user("رقمي 01012345678")])
+        for ph_n in ("010\u202e12345678", "010\u206012345678", "010\u206612345678"):
+            assert (
+                "[هاتف_1]"
+                in flt_ph.prepare([LLMMessage.user(ph_n)]).messages[0].content
+            ), ph_n
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_10 = PlaceholderFilter(detector, InMemoryPlaceholderStore())
+        flt_10.prepare([LLMMessage.user("القضية رقم 10 لسنة 2025")])
+        for t10 in ("10/2025 وصلت لفين", "10/2025 بتاعة القضية"):
+            assert (
+                "[رقم_قضية_1]"
+                in flt_10.prepare([LLMMessage.user(t10)]).messages[0].content
+            ), t10
+        assert (
+            flt_10.prepare([LLMMessage.user("العقد بدأ 10/2025")]).messages[0].content
+            == "العقد بدأ 10/2025"
+        )

@@ -4,8 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { BookOpen, ChevronDown, Info, MessageSquareText, Scale, User } from "lucide-react";
 import { useAuth } from "@/lib/auth/auth-context";
 import { getIntake, type Intake } from "@/lib/intake/api";
-import { intakeErrorMessage, intakePhaseLabel } from "@/lib/intake/copy";
+import { intakeErrorMessage } from "@/lib/intake/copy";
+import { intakeStageNote } from "@/lib/intake/stage";
 import { IntakeChat } from "./intake-chat";
+import { IntakeStageBadge } from "./intake-stage-badge";
 import { SummaryReview } from "./summary-review";
 import { LawyerSelection } from "./lawyer-selection";
 import {
@@ -73,7 +75,6 @@ export function IntakeScreen({ id }: { id: string }) {
   }
 
   const { intake } = state;
-  const phase = intake.phase ? intakePhaseLabel[intake.phase] : null;
 
   return (
     <div className="mx-auto w-full max-w-4xl">
@@ -86,14 +87,9 @@ export function IntakeScreen({ id }: { id: string }) {
       <Card className="mb-4">
         <CardBody className="flex flex-wrap items-center gap-3">
           <span className="text-sm font-semibold text-foreground">المرحلة الحالية:</span>
-          {phase ? (
-            <Badge tone="primary" data-phase={intake.phase}>
-              <span className="size-1.5 rounded-full bg-primary" />
-              {phase}
-            </Badge>
-          ) : null}
-          <span className="text-xs text-muted">
-            لن يُرسل أي شيء إلى محامٍ قبل أن تراجع الملخّص وتوافق عليه.
+          <IntakeStageBadge intake={intake} />
+          <span className="text-xs text-muted" data-stage-note>
+            {intakeStageNote(intake)}
           </span>
         </CardBody>
       </Card>

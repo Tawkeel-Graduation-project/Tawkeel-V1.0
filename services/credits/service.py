@@ -5,6 +5,11 @@ every change of its balance happens with that row locked (``SELECT ... FOR
 UPDATE``) together with one append-only ``credit_ledger`` row, so parallel
 requests are serialized per subject and the balance can never go below 0.
 
+Lock order: the user, then their credit account, as deleting an account does.
+Without the user lock, an admin's note could be saved after the deletion cleared
+the notes, and the two could deadlock: changing an account row twice checks its
+foreign key, which locks the user (SCRUM-560).
+
 - An account's balance is brought up to the monthly allowance at its first
   use in each Cairo month (``monthly_grant``; it never lowers the balance).
 - A guest session gets the guest allowance once (``guest_grant``).
@@ -33,6 +38,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.db.models import CreditAccount, CreditLedger, User
+from services.accounts.live import AccountDeletedError, lock_live_user
 from services.credits.types import GUEST_ID_MAX, CreditReason
 from services.llm.usage import cairo_month
 
@@ -198,12 +204,35 @@ def _give_back_stale(db: Session, account: CreditAccount, now: datetime) -> None
     db.flush()
 
 
+def _select_locked(db: Session, subject: Subject) -> CreditAccount | None:
+    column, value = _column(subject)
+    return db.scalar(
+        select(CreditAccount)
+        .where(column == value)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def _existing_account(db: Session, subject: Subject) -> CreditAccount | None:
+    """The subject's account, locked; None if they have none, or deleted their
+    data meanwhile."""
+    if subject.user_id is not None:
+        try:
+            lock_live_user(db, subject.user_id)
+        except AccountDeletedError:
+            return None
+    return _select_locked(db, subject)
+
+
 def _locked_account(
     db: Session, subject: Subject, policy: Policy, now: datetime
 ) -> CreditAccount:
     """The subject's account, created if missing and locked, with stale charges
     given back and this month's grant applied (an account) or the one-time
-    grant (a guest)."""
+    grant (a guest). AccountDeletedError if the user deleted their data."""
+    if subject.user_id is not None:
+        lock_live_user(db, subject.user_id)
     column, value = _column(subject)
     # Safe under concurrency: one insert wins, the others wait and do nothing.
     created = db.execute(
@@ -212,12 +241,7 @@ def _locked_account(
         .on_conflict_do_nothing(index_elements=[column.key])
         .returning(CreditAccount.id)
     ).scalar()
-    account = db.scalar(
-        select(CreditAccount)
-        .where(column == value)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    account = _select_locked(db, subject)
     # Before the grant, which then tops up to the allowance and not above it.
     _give_back_stale(db, account, now)
     if subject.is_guest:
@@ -318,14 +342,8 @@ def keep_charge(
     If it took so long that the credit was given back meanwhile, charge it
     again and return the new balance; not if the client resent the question
     and pays for that one, nor if no credit is left. Else None."""
-    column, value = _column(subject)
-    account = db.scalar(
-        select(CreditAccount)
-        .where(column == value)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    if account is None:  # the user deleted their data meanwhile
+    account = _existing_account(db, subject)
+    if account is None:
         return None
     if attempt in account.open_charges:
         _close(account, attempt)
@@ -365,13 +383,7 @@ def refund_credit(
     there is nothing to give back (never charged, or already refunded). The
     caller commits right away."""
     now = now or datetime.now(UTC)
-    column, value = _column(subject)
-    account = db.scalar(
-        select(CreditAccount)
-        .where(column == value)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    account = _existing_account(db, subject)
     if account is None:
         return None
     question, refund, charged = _attempt(db, account, idempotency_key)
@@ -402,7 +414,8 @@ def grant_credits(
     policy: Policy | None = None,
 ) -> tuple[int, bool]:
     """An admin grant: (balance after, replayed). This month's grant is applied
-    first, so the extra credits are on top of it. The caller commits."""
+    first, so the extra credits are on top of it. The caller commits.
+    AccountDeletedError if the user deleted their data."""
     now = now or datetime.now(UTC)
     subject = Subject.user(user_id)
     account = _locked_account(db, subject, policy or Policy.from_settings(), now)
@@ -424,12 +437,7 @@ def restore_allowance(
     """Bring a user's balance back up to what their latest monthly grant left,
     as an ``admin_grant`` row: for ``scripts.reset_demo`` only. Returns the
     credits added (0 with no account or nothing spent). The caller commits."""
-    account = db.scalar(
-        select(CreditAccount)
-        .where(CreditAccount.user_id == user_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    account = _existing_account(db, Subject.user(user_id))
     if account is None:
         return 0
     account.open_charges = {}  # restored below, so never given back as well

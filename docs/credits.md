@@ -82,5 +82,5 @@ A new guest session is a new subject with a new grant, so the guest abuse limite
 
 ## Notes
 
-- **Data deletion:** `credit_accounts.user_id` is set to null and admins' notes are cleared. The balance and the ledger rows stay, unlinked, for accounting. Deleting a guest session unlinks its account the same way (`services/guest/deletion.py`).
+- **Data deletion:** `credit_accounts.user_id` is set to null and admins' notes are cleared. The balance and the ledger rows stay, unlinked, for accounting. Deleting a guest session unlinks its account the same way (`services/guest/deletion.py`). A grant and a deletion at the same moment wait for each other: a grant that was first keeps its credits and loses its note, one that comes after gets the 404 of a deleted user.
 - **Config:** `CREDITS_ACCOUNT_MONTHLY` (0–10000, default 30), `CREDITS_GUEST_GRANT` (0–100, default 3). See `docs/configuration.md`.

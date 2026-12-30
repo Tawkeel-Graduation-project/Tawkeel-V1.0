@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth.refresh_tokens import revoke_all
 from app.auth.security import hash_password
 from app.db.models import User
+from services.accounts.live import lock_live_user
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.lawyers.profile import ensure_unlocked
@@ -23,11 +24,13 @@ def update_account(db: Session, user: User, changes: dict[str, Any]) -> list[str
     A lawyer's name lives on ``users.full_name`` (the one their profile shows)
     and follows the verification lock: VerificationLockedError while pending
     or approved. The profile is locked so a submission can't interleave.
+    AccountDeletedError if the user deleted their data meanwhile.
     """
     if "full_name" in changes and user.role == "lawyer":
         profile = own_profile_for_update(db, user.id)
         if profile is not None:
             ensure_unlocked(profile, user, {"full_name": changes["full_name"]})
+    lock_live_user(db, user.id)
     changed = [
         f for f in ACCOUNT_FIELDS if f in changes and changes[f] != getattr(user, f)
     ]

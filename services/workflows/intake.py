@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Conversation, Message, Workflow
+from services.accounts.live import lock_live_user
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.workflows.service import ACTIVE_STATUSES, create_run, transition
@@ -140,9 +141,11 @@ def start_intake(
     Raises:
         ValueError: both or neither source given.
         IntakeContextError: the chat has no assistant answer yet.
+        AccountDeletedError: the client deleted their data meanwhile.
     """
     if (conversation is None) == (submitted_messages is None):
         raise ValueError("Provide exactly one of conversation or submitted_messages")
+    lock_live_user(session, client_id)  # held until create_run commits
 
     if conversation is not None:
         existing = find_active_intake(session, conversation.id)

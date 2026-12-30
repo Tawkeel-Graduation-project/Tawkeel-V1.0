@@ -9,6 +9,7 @@ from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
+from services.accounts.live import AccountDeletedError
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.credits.service import grant_credits
@@ -391,9 +392,12 @@ def grant_user_credits(
                 "message": "Lawyers and admins have unlimited questions",
             },
         )
-    balance, replayed = grant_credits(
-        db, user.id, payload.amount, idempotency_key=key, note=payload.note
-    )
+    try:
+        balance, replayed = grant_credits(
+            db, user.id, payload.amount, idempotency_key=key, note=payload.note
+        )
+    except AccountDeletedError as exc:  # since the check above
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="User not found") from exc
     if not replayed:
         log_event(
             db,

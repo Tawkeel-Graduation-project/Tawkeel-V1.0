@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.db.models import Conversation, Message
+from services.accounts.live import lock_live_user
 from services.guest.sessions import (
     GuestSessionBusyError,
     GuestSessionEndedError,
@@ -169,13 +170,16 @@ def _start(
     A new conversation belongs to ``user_id`` or, for a guest (SCRUM-538), to
     ``guest_session_id``: exactly one of them. Raises GuestSessionEndedError,
     with nothing saved, if that session was claimed or deleted meanwhile, or
-    GuestSessionBusyError if it stayed locked. Can wait for that lock, so async
-    code runs it in a worker thread.
+    GuestSessionBusyError if it stayed locked; AccountDeletedError if the user
+    deleted their data meanwhile. Can wait for those locks, so async code runs it
+    in a worker thread.
 
     Returns the conversation id, the combined question for the model when the
     question answers a clarification request (see ``clarified_question``), or
     None, and the question's message id (for ``_finish``).
     """
+    if user_id is not None:
+        lock_live_user(db, user_id)  # held until the commit below
     clarified = None
     if conversation is None:
         if (user_id is None) == (guest_session_id is None):

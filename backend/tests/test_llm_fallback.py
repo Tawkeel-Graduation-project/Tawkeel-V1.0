@@ -2,6 +2,7 @@
 providers, the in-memory ledger and a fake clock."""
 
 import asyncio
+import http.client
 import json
 import uuid
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from services.llm.exceptions import (
     BudgetExceededError,
     InvalidPromptError,
     LLMConfigurationError,
+    LLMProviderError,
     ModelNotFoundError,
     OutboundBlockedError,
     OutputValidationError,
@@ -36,6 +38,7 @@ from services.llm.fallback import (
 )
 from services.llm.models import LLMMessage, LLMStreamChunk
 from services.llm.outbound import get_outbound_filter, register_outbound_filter
+from services.llm.providers.local import LocalLLMProvider
 from services.llm.providers.openai import OpenAIProvider
 from services.llm.usage import (
     CHAT,
@@ -115,6 +118,7 @@ FALLS_BACK = [
     ProviderAuthError("HTTP 401"),
     LLMConfigurationError("no price"),
     ModelNotFoundError("HTTP 404"),
+    LLMProviderError("No choices returned from OpenAI"),  # also non-JSON bodies
 ]
 NEVER = [
     BudgetExceededError(BudgetExceededError.USER_LIMIT_REACHED, 60),
@@ -122,6 +126,53 @@ NEVER = [
     OutputValidationError("json", ["bad"]),
     ValueError("our own bug"),
 ]
+
+
+class _CutShort:
+    """A response whose body ends early, as when the connection drops."""
+
+    def __init__(self, lines=()):
+        self.lines = list(lines)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def read(self, *_args):
+        raise http.client.IncompleteRead(b'{"choi')
+
+    def __iter__(self):
+        yield from self.lines
+        raise http.client.IncompleteRead(b"")
+
+
+@pytest.mark.parametrize("attempts", [1, 2])
+def test_a_body_cut_short_is_unavailable_and_retried(monkeypatch, attempts) -> None:
+    calls = []
+
+    def urlopen(_request, timeout):
+        calls.append(timeout)
+        return _CutShort()
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    provider = LocalLLMProvider(max_attempts=attempts, retry_backoff=0)
+    with pytest.raises(ProviderUnavailableError) as raised:
+        provider.generate(MSGS)
+    assert should_fall_back(raised.value)
+    assert len(calls) == attempts
+
+
+def test_a_stream_cut_short_is_unavailable(monkeypatch) -> None:
+    line = b'data: {"choices": [{"delta": {"content": "x"}}]}\n'
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda _request, timeout: _CutShort([line])
+    )
+    chunks = LocalLLMProvider().stream(MSGS)
+    assert next(chunks).delta == "x"
+    with pytest.raises(ProviderUnavailableError, match="cut short"):
+        next(chunks)
 
 
 def test_trackers_nest_and_all_see_the_fallback(meter, breaker) -> None:

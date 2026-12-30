@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-30T14:58:09.055147+00:00",
+  "timestamp": "2026-12-30T15:08:30.515520+00:00",
   "total_in_dataset": 26,
   "evaluated_count": 26,
   "verified_only": false,
@@ -749,7 +749,7 @@
           "القانون المدني رقم 131 لسنة 1948|30",
           "قانون العمل رقم 14 لسنة 2025|187"
         ],
-        "best_score": 0.5387,
+        "best_score": 0.5277,
         "refused": false,
         "other_law_sources": 1,
         "hit": true

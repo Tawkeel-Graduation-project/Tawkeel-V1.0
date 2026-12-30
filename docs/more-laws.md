@@ -95,7 +95,7 @@ The loader stores 1,073 of them. The 81 notices are nearly identical and could f
   - 140(2) prints «نقض الأهلية» → «نقص»
   - 528(3) prints «حجز عليه» → «حجر»
   - 891 prints «توزع فيها» → «نوزع»
-- **Two odd phrases are kept,** because the Gazette, the WIPO copy, mohamyeg.com and the Syrian code all print them: 495(2) «من هذا التعويض» and 680(2) «المدة اللازمة».
+- **Three odd phrases are kept.** 475 «عند البيع» is in the Gazette and the WIPO copy, though the other two print «عقد البيع». For the other two phrases, the Gazette, the WIPO copy, mohamyeg.com and the Syrian code all agree: 495(2) «من هذا التعويض» and 680(2) «المدة اللازمة».
 - **Changes the copy lacks are added.** None was checked on its Gazette issue; both `text` and `source` name what was read instead.
 
   | Article | Change | Where it was read |
@@ -108,7 +108,7 @@ The loader stores 1,073 of them. The 81 notices are nearly identical and could f
 
   An earlier version of this file said 502(هـ) was struck down completely. That was wrong: a gift to a brother, for example, still can't be taken back.
 
-  In 377, 502 and 874 the change comes with an Arabic note that names the paragraph, inside the text («(ملاحظة: …)»), because the loader keeps only `text`.
+  In 377, 502 and 874 the change comes with an Arabic note that names the paragraph, and the three loaded repeal notices have a note saying where the repeal was read. The notes are inside the text («(ملاحظة: …)»), because the loader keeps only `text`.
 - `status` is `compiled_to_1970_plus_later_amendments`. The build scripts and the list of fixes are in Esraa's data-layer repository (`civil_code/`).
 
 ### How to load

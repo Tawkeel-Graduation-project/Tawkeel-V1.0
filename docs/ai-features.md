@@ -22,7 +22,7 @@ It answers a labour-law question in Arabic using only the articles it finds, and
 flowchart TD
     Q[Question] --> E[Embed the question]
     E --> R[Find the 3 closest articles]
-    R --> C{Best score at least 0.40?}
+    R --> C{Best score at least 0.43?}
     C -- no --> N[No reliable source: the model is not called]
     C -- yes --> S{Saved answer for the same articles?}
     S -- yes --> A[Answer with citations]

@@ -338,6 +338,32 @@ def test_after_a_system_decline_and_reverify_the_same_lawyer_can_get_it(
     assert _send(client, wf, _lawyer(db)).status_code == 409
 
 
+def test_scrum_550_the_lawyer_is_told_who_declined_and_nothing_more(api, db) -> None:
+    lawyer = _lawyer(db)
+    client, act_as, owner = _owner(db, api)
+    by_lawyer = _send(client, _intake(db, owner), lawyer).json()["id"]
+    act_as(_lawyer_user(db, lawyer))
+    declined = client.post(
+        f"/lawyer/requests/{by_lawyer}/decline", json={"reason": "خارج تخصصي"}
+    ).json()
+    assert (declined["status"], declined["declined_by_system"]) == ("declined", False)
+
+    act_as(owner)
+    by_system = _send(client, _intake(db, owner), lawyer).json()["id"]
+    _unverify(api, db, lawyer)
+
+    act_as(_lawyer_user(db, lawyer))
+    item = client.get(f"/lawyer/requests/{by_system}").json()
+    assert (item["status"], item["declined_by_system"]) == ("declined", True)
+    assert item["decline_reason"] is None
+    assert item["summary"] is None
+    listed = client.get("/lawyer/requests?status=declined").json()
+    assert {r["id"]: r["declined_by_system"] for r in listed} == {
+        by_lawyer: False,
+        by_system: True,
+    }
+
+
 def test_after_a_real_decline_the_same_lawyer_is_still_409(api, db) -> None:
     lawyer = _lawyer(db)
     client, act_as, owner = _owner(db, api)

@@ -30,7 +30,7 @@ We keep to three rules:
 
 - **Labour law:** our PDF has 112 pages and is 600 KB. Manshurat lists its download as 934.55 KB, so ours is probably a different file of the same issue.
 - **Which labour text the chat uses:** `backend/data/laws/labor-14-2025.jsonl`, read by OCR from our own PDF (SCRUM-582). `docs/legal/inputs/law-14-2025.txt` comes from the manshurat copy and is only a reference for legal reviews; it is not loaded into the chat.
-- **Civil Code:** the text is not from the Gazette. It is WIPO's compiled text, and every article was read against the 1948 Gazette scan and corrected from it (SCRUM-510; the list of fixes is in Esraa's data-layer repository, `civil_code/source_fixes.csv`). Three changes the WIPO copy lacks (articles 377, 502 and 874) were added. Their list and wording come from a lawyer's website (mohamyeg.com), which names the Gazette issue for each; those issues were not read. Otherwise the website's text was only compared with ours, not copied.
+- **Civil Code:** the text is not from the Gazette. It is WIPO's compiled text, and every article was read against the 1948 Gazette scan and corrected from it (SCRUM-510; the list of fixes is in Esraa's data-layer repository, `civil_code/source_fixes.csv`). Changes the WIPO copy lacks (articles 377, 502, 747–771 and 874) were added. 502 was read on the Constitutional Court's own site; the others come from legal and news websites. None was checked on its Gazette issue. [The table](more-laws.md#where-the-text-comes-from) says where each was read.
 - **Personal status laws:** the text was typed from the Gazette scans, and the laws that amended them came from the same website (11 more scans). Each record's `source` field lists its pages. Fingerprints of the 16 files are in Esraa's data-layer repository.
 - The `access_date` field in the consumer records says 30 Oct 2026. The file was saved a month earlier, as in the table.
 
@@ -67,4 +67,4 @@ WIPO Lex lists later changes to Law 82/2002 (up to Law 178/2020), and Article 14
 
 - We didn't find or check any terms from the Official Gazette's own publisher.
 - Where our labour PDF was downloaded is unknown.
-- Later amendments to the Gazette laws are not tracked. For the Civil Code, only three are added, and the list may be incomplete. For the personal status laws, ten amending laws and three court rulings are merged in, and that list may be incomplete too.
+- Later amendments to the Gazette laws are not tracked. For the Civil Code, the changes we found are added, and the list may be incomplete. For the personal status laws, ten amending laws and three court rulings are merged in, and that list may be incomplete too.

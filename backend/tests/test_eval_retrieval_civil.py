@@ -8,12 +8,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from scripts.load_corpus import read_corpus
+from scripts.load_corpus import NOT_SEARCHABLE, read_corpus
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 CIVIL = DATA / "laws" / "civil-131-1948.jsonl"
 QUESTIONS = DATA / "eval" / "retrieval_eval_set_civil.jsonl"
 LAW = "القانون المدني رقم 131 لسنة 1948"
+# Repealed blocks; the first article of each carries the notice for the block.
+REPEALED = [range(54, 81), range(389, 418), range(747, 772)]
 
 
 def load(path: Path) -> list[dict]:
@@ -21,13 +23,25 @@ def load(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def test_civil_code_loads_with_one_source_and_unique_articles() -> None:
-    articles = list(read_corpus(CIVIL))
-    body = [a for a in articles if a.source_name == LAW]
-    assert len(articles) == 1151
-    # One record per article, repealed ones too: the citation check matches one number.
-    assert {a.article_number for a in body} == {str(n) for n in range(1, 1150)}
-    assert len({a.article_number for a in body}) == len(body)
+def code() -> dict[str, dict]:
+    records = [r for r in load(CIVIL) if r["part"] == "code"]
+    by_id = {r["article_id"]: r for r in records}
+    assert len(by_id) == len(records)
+    return by_id
+
+
+def test_every_article_number_has_one_record() -> None:
+    assert len(load(CIVIL)) == 1151
+    assert set(code()) == {str(n) for n in range(1, 1150)}
+
+
+def test_only_one_notice_per_repealed_block_is_loaded() -> None:
+    articles = read_corpus(CIVIL)
+    body = [a.article_number for a in articles if a.source_name == LAW]
+    hidden = {str(n) for block in REPEALED for n in block[1:]}
+    assert len(articles) == 1073
+    assert len(body) == len(set(body))
+    assert set(body) == {str(n) for n in range(1, 1150)} - hidden
     assert all(a.text.strip() for a in articles)
 
 
@@ -38,23 +52,52 @@ def test_civil_records_do_not_claim_to_be_the_gazette_text() -> None:
 
 
 def test_amended_articles_carry_their_note_in_the_text() -> None:
-    by_id = {r["article_id"]: r for r in load(CIVIL) if r["part"] == "code"}
+    by_id = code()
     for article, part in (("377", "(2)"), ("502", "(هـ)"), ("874", "(3)")):
         note = by_id[article]["text"].partition("(ملاحظة:")[2]
         assert part in note, article  # the note names the paragraph it is about
+        assert "المصدر:" in note, article
+        assert ";" in by_id[article]["source"], article  # where the change was read
+    for article in ("377", "874"):  # changes read on a website only say so
+        assert "الجريدة الرسمية" in by_id[article]["text"].partition("المصدر:")[2]
+        assert "not checked on the Gazette" in by_id[article]["source"]
+
+
+def test_502_still_bars_revoking_a_gift_to_a_close_relative() -> None:
+    # SCC case 97/30 lifts the bar only for a parent's gift to a child.
+    text = code()["502"]["text"]
+    assert "\n(هـ) إذا كانت الهبة لذي رحم محرم." in text
+    assert "هبة أي من الوالدين لولده" in text.partition("(ملاحظة:")[2]
+
+
+def test_lookalike_words_that_change_the_rule() -> None:
+    by_id = code()
+    for article, right, wrong in (
+        ("140", "نقص الأهلية", "نقض الأهلية"),
+        ("528", "حجر عليه", "حجز عليه"),
+        ("773", "من الجائز إثبات", "الحائز"),
+        ("891", "نوزع فيها", "توزع فيها"),
+    ):
+        assert right in by_id[article]["text"], article
+        assert wrong not in by_id[article]["text"], article
 
 
 def test_repealed_articles_say_so() -> None:
-    repealed = [r for r in load(CIVIL) if "repealed" in r["flags"]]
-    assert len(repealed) == 56
-    for r in repealed:
-        assert f"المادة {r['article_id']} من القانون المدني ملغاة" in r["text"]
+    by_id = code()
+    repealed = {a for a, r in by_id.items() if "repealed" in r["flags"]}
+    assert repealed == {str(n) for block in REPEALED for n in block}
+    for a in repealed:
+        assert f"المادة {a} من القانون المدني ملغاة" in by_id[a]["text"]
+    for block in REPEALED:
+        first = by_id[str(block[0])]
+        assert NOT_SEARCHABLE not in first["flags"]
+        assert f"من {block[0]} إلى {block[-1]}" in first["text"]
 
 
 def test_every_gold_article_exists_in_the_civil_code() -> None:
     stored = {a.article_number for a in read_corpus(CIVIL) if a.source_name == LAW}
     questions = load(QUESTIONS)
-    assert len(questions) == 22
+    assert len(questions) == 26
     assert len({q["id"] for q in questions}) == len(questions)
     for q in questions:
         assert q["law"] == LAW, q["id"]

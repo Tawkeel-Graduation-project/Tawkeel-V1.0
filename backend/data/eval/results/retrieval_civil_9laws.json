@@ -1,12 +1,12 @@
 {
-  "timestamp": "2026-12-30T13:00:51.933821+00:00",
-  "total_in_dataset": 22,
-  "evaluated_count": 22,
+  "timestamp": "2026-12-30T15:02:57.938335+00:00",
+  "total_in_dataset": 26,
+  "evaluated_count": 26,
   "verified_only": false,
-  "hit_at_1": 0.5455,
-  "hit_at_3": 0.7273,
-  "hit_at_5": 0.8182,
-  "mrr": 0.6591,
+  "hit_at_1": 0.6154,
+  "hit_at_3": 0.8077,
+  "hit_at_5": 0.8462,
+  "mrr": 0.7212,
   "per_question": [
     {
       "id": "ret-cv01",
@@ -20,8 +20,8 @@
         "44",
         "46",
         "45",
-        "764",
-        "issuing:1"
+        "issuing:1",
+        "112"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -45,7 +45,8 @@
       "topic": "civil",
       "lawyer_verified": false,
       "expected_articles": [
-        "44"
+        "44",
+        "111"
       ],
       "retrieved_articles": [
         "481",
@@ -237,8 +238,8 @@
         "227",
         "1105",
         "130",
-        "761",
-        "224"
+        "224",
+        "225"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -517,7 +518,7 @@
         "602",
         "626",
         "666",
-        "528"
+        "627"
       ],
       "hit_at_1": true,
       "hit_at_3": true,
@@ -572,7 +573,9 @@
       "topic": "civil",
       "lawyer_verified": false,
       "expected_articles": [
-        "500"
+        "500",
+        "501",
+        "502"
       ],
       "retrieved_articles": [
         "502",
@@ -581,20 +584,20 @@
         "500",
         "503"
       ],
-      "hit_at_1": false,
-      "hit_at_3": false,
+      "hit_at_1": true,
+      "hit_at_3": true,
       "hit_at_5": true,
-      "reciprocal_rank": 0.25,
+      "reciprocal_rank": 1.0,
       "chat": {
         "sources": [
           "القانون المدني رقم 131 لسنة 1948|502",
           "القانون المدني رقم 131 لسنة 1948|501",
           "القانون المدني رقم 131 لسنة 1948|340"
         ],
-        "best_score": 0.4398,
+        "best_score": 0.4713,
         "refused": false,
         "other_law_sources": 0,
-        "hit": false
+        "hit": true
       }
     },
     {
@@ -689,14 +692,138 @@
         "other_law_sources": 0,
         "hit": true
       }
+    },
+    {
+      "id": "ret-cv23",
+      "question": "هل الجمعية ليها شخصية اعتبارية",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "52"
+      ],
+      "retrieved_articles": [
+        "52",
+        "506",
+        "53",
+        "11",
+        "533"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|52",
+          "القانون المدني رقم 131 لسنة 1948|506",
+          "القانون المدني رقم 131 لسنة 1948|53"
+        ],
+        "best_score": 0.5772,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv24",
+      "question": "إيه أحكام الإثبات في القانون المدني",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "389"
+      ],
+      "retrieved_articles": [
+        "389",
+        "30",
+        "239",
+        "95",
+        "773"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|389",
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004|13",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|21"
+        ],
+        "best_score": 0.5387,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv25",
+      "question": "كفلت صاحبي في دين من غير ورق، ينفع يثبتوا الكفالة بشهود",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "773"
+      ],
+      "retrieved_articles": [
+        "773",
+        "775",
+        "587",
+        "778",
+        "318"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|773",
+          "القانون المدني رقم 131 لسنة 1948|775",
+          "القانون المدني رقم 131 لسنة 1948|587"
+        ],
+        "best_score": 0.6142,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv26",
+      "question": "إيه أحكام عقد التأمين في القانون المدني",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "747"
+      ],
+      "retrieved_articles": [
+        "357",
+        "747",
+        "273",
+        "791",
+        "784"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|357",
+          "القانون المدني رقم 131 لسنة 1948|747",
+          "القانون المدني رقم 131 لسنة 1948|273"
+        ],
+        "best_score": 0.5786,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
     }
   ],
   "chat": {
     "top_k": 3,
     "min_score": 0.4,
     "max_distance": null,
-    "hit": 0.7273,
+    "hit": 0.8077,
     "refused": 1,
-    "questions_with_other_law_sources": 4
+    "questions_with_other_law_sources": 5
   }
 }

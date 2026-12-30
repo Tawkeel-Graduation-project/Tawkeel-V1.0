@@ -20,7 +20,7 @@ from services.intake.summary import (
     update_summary,
 )
 from services.legal.registry import StaleVersionError
-from services.llm.exceptions import BudgetExceededError
+from services.llm.exceptions import BudgetExceededError, LLMError
 from services.llm.factory import get_llm_provider
 from services.llm.fallback import degraded_fields, primary_skipped, track_degraded
 from services.llm.provider import BaseLLMProvider
@@ -43,11 +43,14 @@ from services.requests.send import (
     UNKNOWN_LAWYER,
     LawyerUnavailableError,
     SendConflictError,
+    SendLimitError,
     intake_requests,
     lawyer_cards,
     list_verified_lawyers,
     send_request,
 )
+from services.requests.service import transition_request
+from services.requests.states import InvalidRequestTransitionError, RequestStatus
 from services.workflows.intake import (
     IntakeContextError,
     IntakePhase,
@@ -55,6 +58,7 @@ from services.workflows.intake import (
     find_active_intake,
     start_intake,
 )
+from services.workflows.service import WorkflowNotFoundError
 from services.workflows.states import WorkflowKind
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -86,12 +90,24 @@ from app.client.schemas import (
     UpdateSummaryRequest,
 )
 from app.core.config import Settings, get_settings
+from app.core.error_tracking import report_error
 from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import Case, Conversation, Request, User, Workflow
 from app.db.session import get_db
 
 router = APIRouter(dependencies=[Depends(require_client)])
 logger = logging.getLogger(__name__)
+
+SEND_LIMIT_MESSAGES_AR = {
+    SendLimitError.PER_LAWYER: (
+        "وصلت إلى الحد الأقصى للطلبات المرسلة إلى هذا المحامي خلال 24 ساعة. "
+        "يمكنك اختيار محامٍ آخر أو المحاولة لاحقاً."
+    ),
+    SendLimitError.PER_CLIENT: (
+        "وصلت إلى الحد الأقصى للطلبات التي يمكنك إرسالها خلال 24 ساعة. "
+        "يمكنك المحاولة لاحقاً."
+    ),
+}
 
 
 @router.get("/requests", response_model=list[ClientRequestResponse])
@@ -146,6 +162,29 @@ def get_client_request(
 ) -> ClientRequestResponse:
     """Retrieve a single request owned by the authenticated client."""
     req = verify_request_ownership(db, request_id, current_user)
+    return _with_lawyer_cards(db, [req])[0]
+
+
+@router.post("/requests/{request_id}/cancel", response_model=ClientRequestResponse)
+def cancel_client_request(
+    request_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+) -> ClientRequestResponse:
+    """Cancel a request the lawyer has not answered yet (SCRUM-575).
+
+    409 unless it is still sent. The lawyer is notified and can no longer read
+    the summary; the client may then send the same summary to another lawyer.
+    """
+    req = verify_request_ownership(db, request_id, current_user)
+    try:
+        transition_request(db, req, RequestStatus.CANCELLED, current_user.id)
+    except InvalidRequestTransitionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This request is already {exc.current}",
+        ) from exc
+    db.commit()
     return _with_lawyer_cards(db, [req])[0]
 
 
@@ -495,6 +534,8 @@ def chat_stream_response(
                     yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:  # the response has started: no HTTP error now
             logger.exception("Chat stream failed (%s)", type(exc).__name__)
+            if not isinstance(exc, LLMError):  # those are expected (SCRUM-601)
+                report_error(exc)
             credit.settle(None, state["conversation_id"])
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
         finally:  # the client went away before the reply
@@ -755,8 +796,8 @@ def match_client_intake_lawyers(
     """Verified lawyers for this intake, filtered and ranked by fixed rules
     (SCRUM-352): niche, then budget; rating, then the next free slot. Read from
     the approved summary only (409 before approval). Lawyers who declined this
-    intake are left out. No paid placement. Each lawyer has a fixed Arabic
-    "why suggested" line from profile data only (SCRUM-353)."""
+    intake or let it expire are left out. No paid placement. Each lawyer has a
+    fixed Arabic "why suggested" line from profile data only (SCRUM-353)."""
     run = _owned_intake(db, intake_id, current_user)
     try:
         found = match_intake(db, run, client_id=current_user.id, now=datetime.now(UTC))
@@ -812,7 +853,9 @@ def send_client_intake(
     The server copies the approved snapshot; the browser never sends it. 409 if
     not approved, a request is still sent/accepted, or this lawyer already
     declined this intake; 404 for an unknown or unverified lawyer. After a
-    decline or expiry a new request is created and the old one kept.
+    decline, expiry or cancel a new request is created and the old one kept.
+    429 (``lawyer_request_limit`` or ``client_request_limit``) after too many
+    requests in 24 hours, counting cancelled and closed ones (SCRUM-575).
     """
     _owned_intake(db, intake_id, current_user)
     try:
@@ -825,6 +868,22 @@ def send_client_intake(
         )
     except StaleVersionError as exc:
         raise _stale(exc) from exc
+    except WorkflowNotFoundError as exc:  # its client just deleted their data
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Intake not found"
+        ) from exc
+    except SendLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": exc.code,
+                "message_ar": SEND_LIMIT_MESSAGES_AR[exc.code],
+                "retryable": False,
+                # Also here: a browser on another origin can't read the header.
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
     except LawyerUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
@@ -834,5 +893,4 @@ def send_client_intake(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     db.commit()
-    db.refresh(req)
     return SentRequestResponse.model_validate(req)

@@ -237,6 +237,18 @@ def delete_user_personal_data(
         raise DeletionRefusedError(ADMIN_NOT_DELETABLE)
     if profile is not None and open_case_exists(db, profile.id):
         raise DeletionRefusedError(OPEN_CASES)
+    if profile is not None:
+        # And their clients before anything they share is touched: a client
+        # deleting their data now needs the same requests and notifications.
+        db.execute(
+            select(User.id)
+            .where(
+                User.id.in_(
+                    select(Request.client_id).where(Request.lawyer_id == profile.id)
+                )
+            )
+            .with_for_update(read=True, key_share=True)
+        )
 
     counts: dict[str, int] = {}
 

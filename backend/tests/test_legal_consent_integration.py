@@ -265,6 +265,7 @@ def test_a_new_terms_version_forces_re_consent(api, db, monkeypatch) -> None:
     act_as(user)
     assert client.get("/client/requests").status_code == 200
 
+    accepted = CURRENT["terms"]
     v2 = _bump_terms(monkeypatch)
 
     blocked = client.get("/client/requests")
@@ -274,9 +275,7 @@ def test_a_new_terms_version_forces_re_consent(api, db, monkeypatch) -> None:
         "missing": ["terms"],
         "versions": {"terms": v2},
     }
-    old = client.post(
-        "/me/consents", json={"type": "terms", "version": "terms-2026-12-v1"}
-    )
+    old = client.post("/me/consents", json={"type": "terms", "version": accepted})
     assert old.status_code == 409
     assert old.json()["detail"] == {"code": "stale_version", "versions": {"terms": v2}}
 
@@ -288,7 +287,7 @@ def test_a_new_terms_version_forces_re_consent(api, db, monkeypatch) -> None:
     # The old acceptance is kept: the history is append-only. (Both rows come
     # from one test transaction, so they share consented_at: compare unordered.)
     versions = sorted(c.document_version for c in _consents(db, user.id, "terms"))
-    assert versions == ["terms-2026-12-v1", v2]
+    assert versions == sorted([accepted, v2])
 
 
 def test_admin_without_consents_is_not_blocked(api, db) -> None:

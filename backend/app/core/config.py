@@ -188,6 +188,11 @@ class Settings(BaseSettings):
     # A rejected lawyer's images are kept this long so they can replace just
     # the bad one; then the purge job deletes them (SCRUM-556).
     verification_rejected_retention_days: int = Field(default=14, ge=1, le=90)
+    # Encrypted backups (SCRUM-518, docs/backups.md). Only the backup scripts
+    # read these. The key is the age PUBLIC key; the private one never goes here.
+    backup_dir: Path | None = Field(default=None)
+    backup_public_key: str | None = Field(default=None)
+    backup_retention_days: int = Field(default=14, ge=1, le=365)
     # Saved evaluation runs shown on the admin screens (SCRUM-438, SCRUM-439).
     eval_results_dir: Path = Field(default=BACKEND_ROOT / "data" / "eval" / "results")
 
@@ -252,6 +257,11 @@ class Settings(BaseSettings):
     embedding_model: str = Field(default="snowflake-arctic-embed2")
     embedding_api_base: str | None = Field(default=None)
 
+    # Error tracking (SCRUM-601): Sentry or GlitchTip. No DSN: fully off.
+    sentry_dsn: SecretStr | None = Field(default=None)
+    sentry_environment: str | None = Field(default=None)  # default: APP_ENV
+    sentry_release: str | None = Field(default=None)  # e.g. the git commit
+
     # Browser origins allowed to call the API (the Next.js frontend). Set as a
     # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
     cors_origins: list[str] = Field(
@@ -268,6 +278,11 @@ class Settings(BaseSettings):
     intake_max_questions: int = Field(default=15, ge=10, le=50)
     # An open intake with no activity this long is closed as abandoned.
     intake_abandon_after_hours: float = Field(default=24.0, gt=0, le=720)
+    # scripts.expire_requests closes a request no lawyer answered for this long.
+    request_expire_after_hours: int = Field(default=48, ge=1, le=720)
+    # Requests a client can send in 24 hours: to one lawyer, and in all.
+    request_limit_per_lawyer: int = Field(default=3, ge=1, le=1000)
+    request_limit_per_client: int = Field(default=10, ge=1, le=1000)
 
     model_config = SettingsConfigDict(
         env_file=REPOSITORY_ROOT / ".env",
@@ -314,6 +329,11 @@ class Settings(BaseSettings):
         if len(secret.strip()) < 32:
             raise ValueError(f"{key_name} must be at least 32 characters long")
         return v
+
+    @field_validator("backup_dir", mode="before")
+    @classmethod
+    def empty_backup_dir_is_unset(cls, v: object) -> object:
+        return v or None  # Path("") would be the current folder
 
     @field_validator("llm_provider")
     @classmethod

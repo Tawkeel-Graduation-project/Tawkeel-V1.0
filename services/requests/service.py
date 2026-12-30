@@ -6,13 +6,19 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
 from app.db.models import Case, LawyerProfile, Request, User
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
-from services.requests.states import RequestStatus, assert_transition
+from services.notifications.service import notify
+from services.notifications.types import NotificationType, TargetType
+from services.requests.states import (
+    InvalidRequestTransitionError,
+    RequestStatus,
+    assert_transition,
+)
 
 TRANSITION_ACTIONS: dict[RequestStatus, AuditAction] = {
     RequestStatus.ACCEPTED: AuditAction.REQUEST_ACCEPTED,
@@ -22,6 +28,53 @@ TRANSITION_ACTIONS: dict[RequestStatus, AuditAction] = {
 }
 
 
+def _notify_parties(
+    db: Session,
+    request: Request,
+    target: RequestStatus,
+    actor_id: uuid.UUID,
+    *,
+    by_system: bool,
+) -> None:
+    """Tell the other party about a status change (SCRUM-571), in the same
+    transaction. Every transition comes through here, so the cancel and
+    expiry flows (SCRUM-575) notify without more code. The actor is never
+    notified about their own action."""
+    lawyer = db.scalar(
+        select(LawyerProfile.user_id).where(LawyerProfile.id == request.lawyer_id)
+    )
+    client = request.client_id
+    N = NotificationType
+    declined = N.REQUEST_LAWYER_UNAVAILABLE if by_system else N.REQUEST_DECLINED
+    receivers = {
+        RequestStatus.ACCEPTED: [(client, N.REQUEST_ACCEPTED)],
+        RequestStatus.DECLINED: [(client, declined)],
+        RequestStatus.EXPIRED: [
+            (client, N.REQUEST_EXPIRED),
+            (lawyer, N.REQUEST_EXPIRED),
+        ],
+        RequestStatus.CANCELLED: [(lawyer, N.REQUEST_CANCELLED)],
+    }
+    for user_id, kind in receivers.get(target, []):
+        if user_id is not None and user_id != actor_id:
+            notify(db, user_id, kind, TargetType.REQUEST, request.id)
+
+
+def _hold_parties(db: Session, request: Request) -> None:
+    """Lock the lawyer's profile and the client's user row before the request.
+
+    Lock order, everywhere: lawyer profile, users, intake, requests. Deleting an
+    account takes the same rows FOR UPDATE, so it and a status change wait for
+    each other instead of deadlocking. KEY SHARE is what the notification's and
+    the audit event's foreign keys would take later anyway.
+    """
+    for row in (
+        select(LawyerProfile.id).where(LawyerProfile.id == request.lawyer_id),
+        select(User.id).where(User.id == request.client_id),
+    ):
+        db.execute(row.with_for_update(read=True, key_share=True))
+
+
 def transition_request(
     db: Session,
     request: Request,
@@ -29,21 +82,33 @@ def transition_request(
     actor_id: uuid.UUID,
     *,
     details: dict[str, Any] | None = None,
+    by_system: bool = False,
 ) -> Request:
-    """Move `request` to `target` and log it, in the caller's transaction.
+    """Move `request` to `target`, log it and notify the other party, in the
+    caller's transaction.
 
     The row is re-read under a lock first, so two concurrent decisions (e.g.
     accept and cancel) cannot both pass validation. ``details`` is added to the
-    audit event's ``after``; never put user free text in it. The caller commits.
+    audit event's ``after``; never put user free text in it. ``by_system``: a
+    decline by the platform, not the lawyer (``declined_by_system``, and the
+    client is told the lawyer is no longer available). The caller commits.
 
     Raises:
-        InvalidRequestTransitionError: the move is not allowed.
+        InvalidRequestTransitionError: the move is not allowed, or the request
+            is gone because its client just deleted their data ("deleted").
     """
-    db.refresh(request, with_for_update=True)
+    _hold_parties(db, request)
+    try:
+        db.refresh(request, with_for_update=True)
+    except InvalidRequestError as exc:  # no such row any more
+        raise InvalidRequestTransitionError("deleted", target) from exc
     current = request.status
     assert_transition(current, target)
 
     request.status = RequestStatus(target).value
+    if by_system and request.status == RequestStatus.DECLINED:
+        request.declined_by_system = True
+    _notify_parties(db, request, RequestStatus(target), actor_id, by_system=by_system)
     log_event(
         db,
         actor_id=actor_id,
@@ -94,14 +159,22 @@ def decline_sent_requests(
     lawyer, or to this one again once they are back. Accepted requests and
     cases are untouched. Audit ``request.declined`` with ``{"reason_given":
     false, "system": true}``, by ``actor_id`` (the admin, or the lawyer
-    deleting their data). The caller commits, in the same transaction."""
+    deleting their data). The caller holds the lawyer's profile FOR UPDATE, so
+    no request can be added meanwhile, and commits in the same transaction."""
+    sent = (
+        Request.lawyer_id == lawyer_id,
+        Request.status == RequestStatus.SENT.value,
+    )
+    # The clients before their requests: see _hold_parties.
+    db.execute(
+        select(User.id)
+        .where(User.id.in_(select(Request.client_id).where(*sent)))
+        .with_for_update(read=True, key_share=True)
+    )
     pending = list(
         db.scalars(
             select(Request)
-            .where(
-                Request.lawyer_id == lawyer_id,
-                Request.status == RequestStatus.SENT.value,
-            )
+            .where(*sent)
             .order_by(Request.created_at, Request.id)
             .with_for_update()
         )
@@ -114,12 +187,10 @@ def decline_sent_requests(
             RequestStatus.DECLINED,
             actor_id,
             details={"reason_given": False, "system": True},
+            by_system=True,  # the client: "request_lawyer_unavailable"
         )
         request.responded_at = now
         request.decline_reason = None
-        request.declined_by_system = True
-        # TODO(SCRUM-571): notify(db, request.client_id, "request_declined",
-        # "request", request.id) so the client knows to send it elsewhere.
     return pending
 
 

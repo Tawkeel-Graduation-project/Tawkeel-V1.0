@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 from fastapi import Depends, Header
@@ -660,6 +661,29 @@ def test_scrum_560_a_client_writes_during_their_deletion(calls, credits, write) 
     assert deletion.status_code == 200, deletion.text
     assert _left_behind(calls) == []
     assert written.status_code == 401, written.text
+
+
+@pytest.mark.parametrize("path", ["/client/chat", "/client/chat/stream"])
+def test_scrum_560_a_deletion_between_the_charge_and_the_question(
+    calls, credits, path
+) -> None:
+    deletions = []
+
+    def deleted_first(*args):
+        deletions.append(calls.delete(calls.client).status_code)
+        return start_chat(*args)
+
+    with (
+        patch("services.rag.chat._start", deleted_first),
+        patch("app.client.router.report_error") as reported,
+    ):
+        asked = calls.post(calls.client, path, {"question": SECRET})
+
+    assert deletions == [200]
+    assert asked.status_code == 401, asked.text
+    assert asked.json() == {"detail": "Could not validate credentials"}
+    reported.assert_not_called()
+    assert _left_behind(calls) == []
 
 
 @pytest.mark.parametrize(

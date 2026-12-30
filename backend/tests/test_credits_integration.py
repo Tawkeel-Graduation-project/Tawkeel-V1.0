@@ -508,7 +508,7 @@ def test_stream_events_carry_the_remaining_credits(api, db, kind, left) -> None:
     assert reply["credits_remaining"] == left
 
 
-def _open_stream(db, user, key, events):
+async def _open_stream(db, user, key, events):
     """The stream route called directly (no HTTP), to drive the response by
     hand: which events reach the client, and when it leaves."""
     from app.client.router import ask_legal_assistant_stream
@@ -526,17 +526,15 @@ def _open_stream(db, user, key, events):
         patch("app.client.router.ask_stream", ask_stream),
         patch("app.client.router.bind_usage", lambda provider, **_: provider),
     ):
-        return asyncio.run(
-            ask_legal_assistant_stream(
-                ChatRequest(question="ما حقوقي؟"),
-                db=db,
-                current_user=user,
-                settings=get_settings(),
-                provider=None,
-                embedder=None,
-                cache=None,
-                credit=charge,
-            )
+        return await ask_legal_assistant_stream(
+            ChatRequest(question="ما حقوقي؟"),
+            db=db,
+            current_user=user,
+            settings=get_settings(),
+            provider=None,
+            embedder=None,
+            cache=None,
+            credit=charge,
         )
 
 
@@ -553,9 +551,10 @@ def test_a_disconnect_after_a_claim_keeps_the_credit(db, sent, refunded) -> None
     """SCRUM-542 review: reading the claims then leaving before ``reply`` must
     not give the credit back; leaving before any claim does."""
     user = _client(db)
-    resp = _open_stream(db, user, str(uuid.uuid4()), [STARTED, CLAIM, CLAIM])
 
     async def read_then_leave():
+        events = [STARTED, CLAIM, CLAIM]
+        resp = await _open_stream(db, user, str(uuid.uuid4()), events)
         body = resp.body_iterator
         for _ in range(sent):
             await body.__anext__()
@@ -571,7 +570,10 @@ def test_a_client_gone_before_the_body_starts_gets_the_credit_back(db) -> None:
     """SCRUM-542 review: the charge is taken before the response; if sending
     fails at once, ``lines()`` never runs and the response gives it back."""
     user = _client(db)
-    resp = _open_stream(db, user, str(uuid.uuid4()), [STARTED, CLAIM])
+
+    async def open_then_fail():
+        resp = await _open_stream(db, user, str(uuid.uuid4()), [STARTED, CLAIM])
+        await resp(scope, receive, send)
 
     async def receive():
         return {"type": "http.disconnect"}
@@ -582,7 +584,7 @@ def test_a_client_gone_before_the_body_starts_gets_the_credit_back(db) -> None:
     scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
     with patch("services.credits.service.Policy.from_settings", return_value=POLICY):
         with pytest.raises(Exception):  # noqa: B017 - ClientDisconnect or OSError
-            asyncio.run(resp(scope, receive, send))
+            asyncio.run(open_then_fail())
     assert [r.reason for r in _rows(db, user)] == [
         "monthly_grant",
         "question",

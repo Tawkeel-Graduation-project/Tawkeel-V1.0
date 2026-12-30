@@ -2,7 +2,9 @@
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from services.llm.exceptions import ModelUnverifiedError
 from services.llm.factory import get_llm_provider
+from services.llm.fallback import FallbackProvider, primary_of
 from services.llm.models import LLMParameters
 from services.llm.provider import BaseLLMProvider
 from services.llm.trial import (
@@ -15,6 +17,7 @@ from services.llm.usage import TRIAL, bind_usage, check_budget
 from app.auth.ai_rate_limit import enforce_ai_rate_limit
 from app.auth.dependencies import require_admin
 from app.core.config import Settings, get_settings
+from app.core.readiness import quick_settings
 from app.db.models import User
 
 # Admin only (SCRUM-526): these call the model directly, and with an online
@@ -29,6 +32,22 @@ def get_provider(
     return get_llm_provider(settings)
 
 
+def get_health_provider(
+    settings: Settings = Depends(get_settings),
+) -> BaseLLMProvider:
+    """The same provider for ``GET /llm/health``, with the readiness check's
+    short timeout; the trials keep the normal one."""
+    return get_llm_provider(quick_settings(settings))
+
+
+class FallbackHealthResponse(BaseModel):
+    """The local fallback model (SCRUM-487), checked on its own."""
+
+    provider: str
+    model: str
+    healthy: bool
+
+
 class LLMHealthResponse(BaseModel):
     """Health check outcome for active LLM provider."""
 
@@ -36,6 +55,7 @@ class LLMHealthResponse(BaseModel):
     model: str
     status: str
     healthy: bool
+    fallback: FallbackHealthResponse | None = None
 
 
 class TrialRequest(BaseModel):
@@ -111,15 +131,31 @@ def _to_trial_response(res: TrialResult) -> TrialResponse:
 
 @router.get("/health", response_model=LLMHealthResponse)
 async def check_llm_health(
-    provider: BaseLLMProvider = Depends(get_provider),
+    provider: BaseLLMProvider = Depends(get_health_provider),
 ) -> LLMHealthResponse:
-    """Check connectivity and reachability of the configured LLM provider."""
-    is_healthy = await provider.health_check()
+    """Check connectivity and reachability of the configured LLM provider.
+
+    With a fallback (SCRUM-487), ``healthy`` is the configured provider's own
+    health; the fallback's is in ``fallback``.
+    """
+    try:
+        is_healthy = await provider.health_check()
+        health = "healthy" if is_healthy else "unreachable"
+    except ModelUnverifiedError:
+        is_healthy, health = False, "unverified"
+    fallback = None
+    if isinstance(provider, FallbackProvider):
+        fallback = FallbackHealthResponse(
+            provider=provider.fallback.name,
+            model=provider.fallback.model_name,
+            healthy=await provider.fallback.health_check(),
+        )
     return LLMHealthResponse(
         provider=provider.name,
         model=provider.model_name,
-        status="healthy" if is_healthy else "unreachable",
+        status=health,
         healthy=is_healthy,
+        fallback=fallback,
     )
 
 
@@ -133,7 +169,10 @@ async def trial_model_endpoint(
     provider: BaseLLMProvider = Depends(get_provider),
     current_user: User = Depends(require_admin),
 ) -> TrialResponse:
-    """Trial the configured LLM (local or remote) via the unified interface."""
+    """Trial the configured LLM (local or remote) via the unified interface.
+
+    Never the fallback (SCRUM-487): a failing OpenAI must show as a failure.
+    """
     params = None
     if payload.temperature is not None or payload.max_tokens is not None:
         params = LLMParameters(
@@ -143,7 +182,9 @@ async def trial_model_endpoint(
 
     check_budget(user_id=current_user.id, purpose=TRIAL)  # SCRUM-484
     res = await arun_trial(
-        provider=bind_usage(provider, user_id=current_user.id, purpose=TRIAL),
+        provider=bind_usage(
+            primary_of(provider), user_id=current_user.id, purpose=TRIAL
+        ),
         prompt=payload.prompt,
         parameters=params,
         streaming=payload.streaming,
@@ -169,10 +210,13 @@ async def trial_suite_endpoint(
     provider: BaseLLMProvider = Depends(get_provider),
     current_user: User = Depends(require_admin),
 ) -> list[TrialResponse]:
-    """Execute the standard battery of Egyptian labor law trial questions."""
+    """Execute the standard battery of Egyptian labor law trial questions,
+    on the configured LLM, never the fallback (SCRUM-487)."""
     check_budget(user_id=current_user.id, purpose=TRIAL)  # SCRUM-484
     results = await arun_trial_suite(
-        provider=bind_usage(provider, user_id=current_user.id, purpose=TRIAL),
+        provider=bind_usage(
+            primary_of(provider), user_id=current_user.id, purpose=TRIAL
+        ),
         streaming=streaming,
     )
     return [_to_trial_response(r) for r in results]

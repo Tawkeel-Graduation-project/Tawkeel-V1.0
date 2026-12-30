@@ -276,6 +276,9 @@ def test_client_sees_the_lawyers_answer(api, db) -> None:
         "created_at": answer["created_at"],
         "responded_at": answer["responded_at"],
         "decline_reason": REASON,
+        "lawyer_name": "أ. محامٍ",
+        "lawyer_verified": True,  # SCRUM-550: the current badge
+        "declined_by_system": False,  # the lawyer declined
     }
     (item,) = client.get("/client/requests").json()
     assert item["status"] == "declined"

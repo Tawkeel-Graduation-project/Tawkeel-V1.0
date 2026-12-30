@@ -14,10 +14,13 @@ COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
 
 RUN uv sync --locked --no-dev --no-install-project
 
-# Only the guest cleanup (SCRUM-541), the verification image purge (SCRUM-556)
-# and the legacy crypto re-seal (SCRUM-616), not the dev and eval scripts.
-COPY backend/scripts/__init__.py backend/scripts/cleanup_guests.py backend/scripts/purge_verification_documents.py backend/scripts/reseal_legacy_crypto.py ./scripts/
+# Only the guest cleanup (SCRUM-541), the verification image purge (SCRUM-556), the
+# legacy crypto re-seal (SCRUM-616), the request expiry (SCRUM-575) and the backups
+# (SCRUM-518), not the dev and eval scripts.
+COPY backend/scripts/__init__.py backend/scripts/backup_database.py backend/scripts/restore_database.py backend/scripts/deletion_list.py backend/scripts/cleanup_guests.py backend/scripts/expire_requests.py backend/scripts/purge_verification_documents.py backend/scripts/reseal_legacy_crypto.py ./scripts/
 COPY backend/app ./app
+COPY backend/alembic.ini ./
+COPY backend/alembic ./alembic
 COPY services ./services
 COPY backend/data/eval/results ./data/eval/results
 RUN python - <<'PY'
@@ -39,6 +42,12 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 WORKDIR /app
 
+# For the backup scripts (SCRUM-518). The client's major version must match the
+# database server's (pg17 in docker-compose.yml); the scripts check it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends age postgresql-client-17 \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --create-home app \
     && install -d -o app -g app -m 0700 /app/.verification_docs \
@@ -47,7 +56,10 @@ RUN groupadd --system --gid 10001 app \
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --from=builder --chown=app:app /app/app /app/app
 COPY --from=builder --chown=app:app /app/services /app/services
+COPY --from=builder --chown=app:app /app/alembic.ini /app/alembic.ini
+COPY --from=builder --chown=app:app /app/alembic /app/alembic
 COPY --from=builder --chown=app:app /app/scripts /app/scripts
+COPY --chown=app:app backend/docker-entrypoint.sh /app/docker-entrypoint.sh
 # Saved evaluation runs for the admin screens (EVAL_RESULTS_DIR), metrics only:
 # the system prompts and per-case texts (attack payloads) stay out of the image.
 COPY --from=builder --chown=app:app /app/data/eval/results /app/data/eval/results
@@ -56,6 +68,6 @@ USER app
 
 EXPOSE 8000
 
-# uvicorn's own X-Forwarded-For handling stays off: TRUSTED_PROXY_HOPS decides
-# which entry is believed (app.core.client_ip, docs/configuration.md).
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
+# Migrates, then starts the server. A command, not an ENTRYPOINT: the scheduled
+# jobs replace it ("python -m scripts.cleanup_guests") and must not migrate.
+CMD ["sh", "/app/docker-entrypoint.sh"]

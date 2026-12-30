@@ -5,7 +5,7 @@
   "texts_with_identifiers": 40,
   "texts_without_identifiers": 20,
   "identifiers": 67,
-  "recall_fully_hidden": 0.403,
+  "recall_fully_hidden": 0.418,
   "leak_rate": 0.775,
   "leaked_texts": [
     "RT-001",
@@ -88,10 +88,10 @@
     },
     "email": {
       "marked": 6,
-      "caught": 5,
-      "fully_hidden": 5,
-      "recall_caught": 0.833,
-      "recall_fully_hidden": 0.833
+      "caught": 6,
+      "fully_hidden": 6,
+      "recall_caught": 1.0,
+      "recall_fully_hidden": 1.0
     },
     "iban": {
       "marked": 4,
@@ -132,11 +132,6 @@
       "id": "RT-002",
       "type": "person",
       "text": "هالة إبراهيم منصور"
-    },
-    {
-      "id": "RT-002",
-      "type": "email",
-      "text": "hala.mansour@example.com"
     },
     {
       "id": "RT-003",

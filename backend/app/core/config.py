@@ -128,9 +128,20 @@ class Settings(BaseSettings):
     # Due sessions looked up at a time (each is deleted in its own transaction).
     guest_cleanup_batch_size: int = Field(default=100, ge=1, le=5000)
 
+    # Seconds between two background readiness checks (SCRUM-444). A result older
+    # than three intervals counts as not ready. At least 60: a check can take a
+    # minute, and three shorter intervals could end before the next result.
+    readiness_interval_seconds: int = Field(default=60, ge=60, le=3600)
+
     # AI endpoint rate limiting (SCRUM-520)
     ai_rate_limit_max_requests: int = Field(default=30, ge=1, le=1000)
     ai_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+
+    # Free questions (SCRUM-542): an account's balance is brought up to this
+    # at its first question of each Cairo month; a guest session gets
+    # CREDITS_GUEST_GRANT once. 0 means no free questions.
+    credits_account_monthly: int = Field(default=30, ge=0, le=10_000)
+    credits_guest_grant: int = Field(default=3, ge=0, le=100)
     # LLM provider settings (online vs local)
     llm_provider: str = Field(default="mock")
     llm_model: str = Field(default="tawkeel-legal-v1")
@@ -161,6 +172,15 @@ class Settings(BaseSettings):
     openai_timeout_seconds: float = Field(default=30.0, ge=1.0, le=600.0)
     openai_total_deadline_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
     llm_allow_unredacted: bool = Field(default=False)
+    # SCRUM-487: with LLM_PROVIDER=openai, answer with the local model (LLM_MODEL
+    # at LLM_API_BASE) when OpenAI is down, rate limited, over the monthly
+    # budget or misconfigured. "local" (or "ollama"), or unset for none.
+    llm_fallback_provider: str | None = Field(default=None)
+    # Circuit breaker: after this many consecutive OpenAI failures within the
+    # window, skip OpenAI for the cool-down, then probe it with one call.
+    llm_fallback_failure_threshold: int = Field(default=3, ge=1, le=100)
+    llm_fallback_failure_window_seconds: float = Field(default=60.0, ge=1.0)
+    llm_fallback_cooldown_seconds: float = Field(default=60.0, ge=1.0)
     redaction_encryption_key: SecretStr | None = Field(default=None)
     redaction_hmac_key: SecretStr | None = Field(default=None)
     verification_encryption_key: SecretStr | None = Field(default=None)
@@ -168,6 +188,11 @@ class Settings(BaseSettings):
     # A rejected lawyer's images are kept this long so they can replace just
     # the bad one; then the purge job deletes them (SCRUM-556).
     verification_rejected_retention_days: int = Field(default=14, ge=1, le=90)
+    # Encrypted backups (SCRUM-518, docs/backups.md). Only the backup scripts
+    # read these. The key is the age PUBLIC key; the private one never goes here.
+    backup_dir: Path | None = Field(default=None)
+    backup_public_key: str | None = Field(default=None)
+    backup_retention_days: int = Field(default=14, ge=1, le=365)
     # Saved evaluation runs shown on the admin screens (SCRUM-438, SCRUM-439).
     eval_results_dir: Path = Field(default=BACKEND_ROOT / "data" / "eval" / "results")
 
@@ -235,6 +260,11 @@ class Settings(BaseSettings):
     embedding_model: str = Field(default="snowflake-arctic-embed2")
     embedding_api_base: str | None = Field(default=None)
 
+    # Error tracking (SCRUM-601): Sentry or GlitchTip. No DSN: fully off.
+    sentry_dsn: SecretStr | None = Field(default=None)
+    sentry_environment: str | None = Field(default=None)  # default: APP_ENV
+    sentry_release: str | None = Field(default=None)  # e.g. the git commit
+
     # Browser origins allowed to call the API (the Next.js frontend). Set as a
     # JSON list, e.g. CORS_ORIGINS='["https://tawkeel.example"]'.
     cors_origins: list[str] = Field(
@@ -251,6 +281,11 @@ class Settings(BaseSettings):
     intake_max_questions: int = Field(default=15, ge=10, le=50)
     # An open intake with no activity this long is closed as abandoned.
     intake_abandon_after_hours: float = Field(default=24.0, gt=0, le=720)
+    # scripts.expire_requests closes a request no lawyer answered for this long.
+    request_expire_after_hours: int = Field(default=48, ge=1, le=720)
+    # Requests a client can send in 24 hours: to one lawyer, and in all.
+    request_limit_per_lawyer: int = Field(default=3, ge=1, le=1000)
+    request_limit_per_client: int = Field(default=10, ge=1, le=1000)
 
     model_config = SettingsConfigDict(
         env_file=REPOSITORY_ROOT / ".env",
@@ -298,6 +333,11 @@ class Settings(BaseSettings):
             raise ValueError(f"{key_name} must be at least 32 characters long")
         return v
 
+    @field_validator("backup_dir", mode="before")
+    @classmethod
+    def empty_backup_dir_is_unset(cls, v: object) -> object:
+        return v or None  # Path("") would be the current folder
+
     @field_validator("llm_provider")
     @classmethod
     def validate_llm_provider(cls, v: str) -> str:
@@ -305,6 +345,16 @@ class Settings(BaseSettings):
         if not provider:
             raise ValueError("llm_provider must not be empty")
         return provider
+
+    @field_validator("llm_fallback_provider")
+    @classmethod
+    def validate_llm_fallback_provider(cls, v: str | None) -> str | None:
+        value = (v or "").strip().lower()
+        if value in ("", "none"):
+            return None
+        if value not in ("local", "ollama"):
+            raise ValueError("llm_fallback_provider must be local, ollama or unset")
+        return value
 
     @field_validator("openai_reasoning_effort")
     @classmethod
@@ -375,6 +425,25 @@ class Settings(BaseSettings):
             raise ValueError(
                 "FRONTEND_URL must be an https URL and not localhost when "
                 "APP_ENV=production"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_llm_fallback_base(self) -> "Settings":
+        # SCRUM-487 review: the fallback gets the client's unredacted text, so
+        # it must be a local model on this machine or a private network.
+        from services.llm.fallback import is_private_base
+
+        base = self.llm_api_base or "http://localhost:11434"
+        if (
+            self.llm_provider == "openai"
+            and self.llm_fallback_provider is not None
+            and not is_private_base(base)
+        ):
+            raise ValueError(
+                "LLM_FALLBACK_PROVIDER=local sends unredacted client text to "
+                "LLM_API_BASE, which must be localhost or a loopback/private IP "
+                "address (not a hostname)"
             )
         return self
 

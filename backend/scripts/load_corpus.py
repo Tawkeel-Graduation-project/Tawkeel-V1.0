@@ -74,6 +74,11 @@ SOURCE_NAMES_AR = {
 # never share a source with the law's own articles, which are numbered too.
 ISSUING_SUFFIX = " (مواد الإصدار)"
 
+# A record with this flag stays in the file but is not loaded: notices of repealed
+# articles are nearly identical, and many of them would fill the chat's sources.
+# One notice per repealed block, without the flag, is loaded and names the block.
+NOT_SEARCHABLE = "not_searchable"
+
 # The heading line a Gazette record starts with: «مادة (١) :» or «( المادة الأولى )».
 _ARTICLE_HEADING_RE = re.compile(
     r"^(?:مادة\s*\(\s*[0-9٠-٩]+\s*\)\s*:?|\(\s*المادة\s+[\u0621-\u064a ]+\))$"
@@ -106,7 +111,10 @@ def gazette_article(record: dict) -> Article:
 
 
 def read_corpus(path: Path) -> list[Article]:
-    """Articles from a JSONL file; blank lines and empty texts are skipped."""
+    """Articles from a JSONL file.
+
+    Blank lines, empty texts and ``NOT_SEARCHABLE`` records are skipped.
+    """
     articles: list[Article] = []
     with path.open(encoding="utf-8") as handle:
         for line_no, line in enumerate(handle, start=1):
@@ -117,6 +125,8 @@ def read_corpus(path: Path) -> list[Article]:
             except json.JSONDecodeError as exc:
                 raise ValueError(f"{path}:{line_no}: not valid JSON") from exc
             if "law_number" in record and "part" in record:
+                if NOT_SEARCHABLE in (record.get("flags") or []):
+                    continue
                 article = gazette_article(record)
                 if article.text:
                     articles.append(article)

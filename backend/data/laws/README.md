@@ -7,9 +7,9 @@ Four Egyptian laws, one JSON object per article. The first three were read from 
 | `labor-14-2025.jsonl` | Labour Law 14/2025 | 18 (continued), 3 May 2025 | 311 (13 issuing + 298) | 11 |
 | `personal-data-151-2020.jsonl` | Personal Data Protection Law 151/2020 | 28 bis (هـ), 15 Jul 2020 | 56 (7 issuing + 49) | 3 |
 | `consumer-181-2018.jsonl` | Consumer Protection Law 181/2018 | 37 (continued), 13 Sep 2018 | 81 (5 issuing + 76) | 5 |
-| `civil-131-1948.jsonl` | Civil Code 131/1948 | 108 bis (أ), 29 Jul 1948 | 1,151 (2 issuing + 1,093 + 56 repealed) | 792 |
+| `civil-131-1948.jsonl` | Civil Code 131/1948 | 108 bis (أ), 29 Jul 1948 | 1,151 (2 issuing + 1,068 + 81 repealed) | 800 |
 
-**The Civil Code file is different:** it is not OCR output. It is WIPO Lex's compiled text (amended to 1970), corrected from a scan of the 1948 Gazette (every article was read by Claude, not by a person), plus three changes the copy lacks (articles 377, 502 and 874) with an Arabic note inside the text. Its `status` is `compiled_to_1970_plus_3_amendments`, not `as_published`. Details and limits: [`docs/more-laws.md`](../../../docs/more-laws.md#civil-code-scrum-510-part-2).
+**The Civil Code file is different:** it is not OCR output. It is WIPO Lex's compiled text (amended to 1970), corrected from a scan of the 1948 Gazette (every article was read by Claude, not by a person), plus later changes the copy lacks: articles 377, 502 and 874 have an Arabic note inside the text, and 747–771 are marked repealed. The loader skips 78 of the 81 repeal notices (flag `not_searchable`). Its `status` is `compiled_to_1970_plus_later_amendments`, not `as_published`. Details and limits: [`docs/more-laws.md`](../../../docs/more-laws.md#civil-code-scrum-510-part-2).
 
 ## Status: draft, not loaded into the chat
 

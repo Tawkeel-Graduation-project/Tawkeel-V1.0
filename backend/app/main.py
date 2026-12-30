@@ -93,6 +93,9 @@ app.add_middleware(
         "Idempotency-Key",
         "X-Guest-Token",
     ],
+    # Browsers hide other response headers from the frontend; after a 429 it
+    # waits this long (SCRUM-572).
+    expose_headers=["Retry-After"],
 )
 
 

@@ -6,6 +6,7 @@ import { ChevronRight, Lock } from "lucide-react";
 import { useAuth } from "@/lib/auth/auth-context";
 import { NICHE_LABELS } from "@/lib/intake/fields";
 import { LawyerApiError, getLawyerRequest, lawyerErrorCopy, type LawyerRequest } from "@/lib/lawyer/api";
+import { useOpenedHere } from "@/lib/notifications/opened";
 import { Card, CardBody, ErrorState, PageHeader, PageSkeleton } from "@/components/ui";
 import { RequestStatusBadge, formatRequestDate } from "@/components/requests/request-status-badge";
 import { ApprovedSummaryView } from "./approved-summary";
@@ -41,6 +42,15 @@ export function LawyerRequestDetail({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
+
+  // Quiet: a failed refresh keeps the page that is already shown.
+  const refresh = useCallback(() => {
+    getLawyerRequest(id, token).then(
+      (request) => setState({ status: "success", request }),
+      () => {},
+    );
+  }, [id, token]);
+  useOpenedHere(refresh);
 
   const back = (
     <Link href="/lawyer/requests" className="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline">

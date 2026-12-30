@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { LogOut, Menu, X } from "lucide-react";
 import { Badge, Button } from "@/components/ui";
 import { ConsentGate } from "@/components/legal/consent-gate";
+import { NotificationBell } from "@/components/notifications/notification-bell";
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/lib/auth/auth-context";
 import { roleLabel, type Role } from "@/lib/auth/types";
@@ -101,7 +102,7 @@ function SidebarContent({ role, onNavigate }: { role: Role; onNavigate?: () => v
 }
 
 function Topbar({ role, onOpenMenu }: { role: Role; onOpenMenu: () => void }) {
-  const { signOut } = useAuth();
+  const { user, signOut } = useAuth();
   const router = useRouter();
 
   return (
@@ -117,6 +118,8 @@ function Topbar({ role, onOpenMenu }: { role: Role; onOpenMenu: () => void }) {
       <Brand className="lg:hidden" />
 
       <div className="ms-auto flex items-center gap-2 sm:gap-3">
+        {/* No notification type is sent to admins. */}
+        {role === "admin" ? null : <NotificationBell key={user?.id} role={role} />}
         <Badge tone={role === "lawyer" ? "primary" : role === "admin" ? "info" : "secondary"}>{roleLabel[role]}</Badge>
         <Button
           variant="ghost"

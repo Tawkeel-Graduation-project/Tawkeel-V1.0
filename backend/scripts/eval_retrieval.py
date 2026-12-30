@@ -51,6 +51,8 @@ DEFAULT_EVAL_SET = BACKEND_DIR / "data" / "eval" / "retrieval_eval_set.jsonl"
 DEFAULT_OUTPUT = BACKEND_DIR / "data" / "eval" / "results" / "retrieval_baseline.json"
 
 ARTICLE_REGEX = re.compile(r"\b(\d+)\b")
+# «18 مكررا», «18 مكررا ثانيا» (18 bis, 18 ter): articles of their own, not 18.
+BIS_REGEX = re.compile(r"\b\d+\s+مكرر[اًة]*(?:\s+(ثاني|ثالث|رابع|خامس))?")
 ISSUING_PREFIX = "issuing:"
 # Added after a law's name for its issuing articles, for the Gazette records
 # in data/laws/ (scripts/load_corpus.py, SCRUM-582).
@@ -71,7 +73,8 @@ def normalize_article_number(article: object) -> str | None:
     """Extract standard numeric article string (e.g. '12' from 'المادة 12').
 
     ``"issuing:1"`` keeps its prefix, so issuing article 1 stays apart from
-    body article 1.
+    body article 1. «18 مكررا ثانيا» keeps its suffix («18 مكرر ثاني»), so an added
+    article never counts as the article it was added after.
     """
     if article is None:
         return None
@@ -81,7 +84,10 @@ def normalize_article_number(article: object) -> str | None:
         prefix, text = ISSUING_PREFIX, text[len(ISSUING_PREFIX) :]
     match = ARTICLE_REGEX.search(text)
     if match:
-        return prefix + str(int(match.group(1)))
+        number = prefix + str(int(match.group(1)))
+        if bis := BIS_REGEX.search(text):
+            number += " مكرر" + (f" {bis.group(1)}" if bis.group(1) else "")
+        return number
     return prefix + text if text else None
 
 

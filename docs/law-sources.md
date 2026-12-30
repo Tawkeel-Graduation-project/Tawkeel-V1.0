@@ -22,10 +22,16 @@ We keep to three rules:
 | Personal Data Protection Law 151/2020 | 28 bis (هـ), 15 Jul 2020 | [mcit.gov.eg](https://mcit.gov.eg/Upcont/Documents/Reports%20and%20Documents_1232021000_Law_No_151_2020_Personal_Data_Protection.pdf), the communications ministry | 30 Oct 2026 |
 | Consumer Protection Law 181/2018 | 37 (تابع), 13 Sep 2018 | WIPO Lex, file `eg065ar.pdf` | 30 Sep 2026 |
 | Civil Code 131/1948 | الوقائع المصرية 108 مكرر (أ), 29 Jul 1948 | Text: [WIPO Lex EG026AR](https://www.wipo.int/wipolex/en/legislation/details/8362), compiled to Law 55/1970. Fixes checked on a scan of the 1948 issue from [manshurat.org](https://manshurat.org/node/69432) | Text before 2026; scan 29 Dec 2026 |
+| Law 25/1920, maintenance | الوقائع المصرية 61, 15 Jul 1920 | [manshurat.org](https://manshurat.org/node/879) | 30 Dec 2026 |
+| Decree-law 25/1929, divorce and custody | الوقائع المصرية 27, 25 Mar 1929 | [manshurat.org](https://manshurat.org/node/12369) | 30 Dec 2026 |
+| Law 77/1943, inheritance | الوقائع المصرية 92, 12 Aug 1943 | [manshurat.org](https://manshurat.org/node/12494) | 30 Dec 2026 |
+| Law 1/2000, personal status procedure | 4 (مكرر), 29 Jan 2000 | [manshurat.org](https://manshurat.org/node/27318) | 30 Dec 2026 |
+| Law 10/2004, family courts | 12 تابع (أ), 18 Mar 2004 | [manshurat.org](https://manshurat.org/node/7336) | 30 Dec 2026 |
 
 - **Labour law:** our PDF has 112 pages and is 600 KB. Manshurat lists its download as 934.55 KB, so ours is probably a different file of the same issue.
 - **Which labour text the chat uses:** `backend/data/laws/labor-14-2025.jsonl`, read by OCR from our own PDF (SCRUM-582). `docs/legal/inputs/law-14-2025.txt` comes from the manshurat copy and is only a reference for legal reviews; it is not loaded into the chat.
 - **Civil Code:** the text is not from the Gazette. It is WIPO's compiled text, and every article was read against the 1948 Gazette scan and corrected from it (SCRUM-510; the list of fixes is in Esraa's data-layer repository, `civil_code/source_fixes.csv`). Three changes the WIPO copy lacks (articles 377, 502 and 874) were added. Their list and wording come from a lawyer's website (mohamyeg.com), which names the Gazette issue for each; those issues were not read. Otherwise the website's text was only compared with ours, not copied.
+- **Personal status laws:** the text was typed from the Gazette scans, and the laws that amended them came from the same website (11 more scans). Each record's `source` field lists its pages. Fingerprints of the 16 files are in Esraa's data-layer repository.
 - The `access_date` field in the consumer records says 30 Oct 2026. The file was saved a month earlier, as in the table.
 
 The PDFs are not in this repository. Esraa keeps them in her private data-layer repository (`gazette_pdfs/`); ask her for a copy. File fingerprints (SHA-256), to check a copy is the same file:
@@ -61,4 +67,4 @@ WIPO Lex lists later changes to Law 82/2002 (up to Law 178/2020), and Article 14
 
 - We didn't find or check any terms from the Official Gazette's own publisher.
 - Where our labour PDF was downloaded is unknown.
-- Later amendments to the Gazette laws are not tracked. For the Civil Code, only three are added, and the list may be incomplete.
+- Later amendments to the Gazette laws are not tracked. For the Civil Code, only three are added, and the list may be incomplete. For the personal status laws, ten amending laws and three court rulings are merged in, and that list may be incomplete too.

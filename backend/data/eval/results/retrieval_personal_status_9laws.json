@@ -1,0 +1,801 @@
+{
+  "timestamp": "2026-12-30T00:36:01.550741+00:00",
+  "total_in_dataset": 26,
+  "evaluated_count": 26,
+  "verified_only": false,
+  "hit_at_1": 0.6923,
+  "hit_at_3": 0.8077,
+  "hit_at_5": 0.9231,
+  "mrr": 0.7788,
+  "per_question": [
+    {
+      "id": "ret-ps01",
+      "question": "لحد سن كام الأولاد يفضلوا في حضانة أمهم",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "20"
+      ],
+      "retrieved_articles": [
+        "20",
+        "18 مكرر ثاني",
+        "18 مكرر ثالث",
+        "23",
+        "7"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|20",
+          "قانون العمل رقم 14 لسنة 2025|57",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|18 مكرر ثاني"
+        ],
+        "best_score": 0.4935,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps02",
+      "question": "مين له الحق في الحضانة بعد الأم",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "20"
+      ],
+      "retrieved_articles": [
+        "20",
+        "18 مكرر ثالث",
+        "18 مكرر ثاني"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|20",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|18 مكرر ثالث",
+          "قانون المواريث رقم 77 لسنة 1943|14"
+        ],
+        "best_score": 0.6163,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps03",
+      "question": "أنا جدة وابني عايش، ليا حق أشوف أحفادي",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "20"
+      ],
+      "retrieved_articles": [
+        "18 مكرر ثاني",
+        "20"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "قانون المواريث رقم 77 لسنة 1943|22",
+          "قانون المواريث رقم 77 لسنة 1943|17",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|27"
+        ],
+        "best_score": 0.4103,
+        "refused": false,
+        "other_law_sources": 3,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps04",
+      "question": "جوزي طلقني من غير رضايا، ليا متعة قد ايه",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "18 مكرر"
+      ],
+      "retrieved_articles": [
+        "18 مكرر",
+        "2",
+        "23 مكرر",
+        "11 مكرر",
+        "3"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|18 مكرر",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|2",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|23 مكرر"
+        ],
+        "best_score": 0.4021,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps05",
+      "question": "نفقة الأولاد على أبوهم بتقف امتى",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "18 مكرر ثاني"
+      ],
+      "retrieved_articles": [
+        "18 مكرر ثاني",
+        "20"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|18 مكرر ثاني",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|77",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|76"
+        ],
+        "best_score": 0.5677,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps06",
+      "question": "بعد الطلاق مين ياخد شقة الزوجية الحاضنة ولا الزوج",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "18 مكرر ثالث"
+      ],
+      "retrieved_articles": [
+        "18 مكرر ثالث",
+        "20",
+        "18 مكرر",
+        "11 مكرر",
+        "17"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|18 مكرر ثالث",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|20",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|18 مكرر"
+        ],
+        "best_score": 0.5237,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps07",
+      "question": "جوزي اتجوز عليا، أقدر أطلب الطلاق",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "11 مكرر"
+      ],
+      "retrieved_articles": [
+        "11 مكرر",
+        "1",
+        "18 مكرر",
+        "6",
+        "15"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون أحكام النفقة وبعض مسائل الأحوال الشخصية رقم 25 لسنة 1920|11",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|11 مكرر",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|21"
+        ],
+        "best_score": 0.3949,
+        "refused": true,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps08",
+      "question": "جوزي طلقني غيابي وما قاليش، حقوقي تتحسب من امتى",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "5 مكرر"
+      ],
+      "retrieved_articles": [
+        "13",
+        "23 مكرر"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": false,
+      "reciprocal_rank": 0.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|117",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|13",
+          "القانون المدني رقم 131 لسنة 1948|162"
+        ],
+        "best_score": 0.3248,
+        "refused": true,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps09",
+      "question": "جوزي مسافر بقاله سنتين وسايبني من غير عذر، ينفع أتطلق",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "12"
+      ],
+      "retrieved_articles": [
+        "13",
+        "12",
+        "14",
+        "18 مكرر",
+        "23 مكرر"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|728",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|13",
+          "قانون العمل رقم 14 لسنة 2025|166"
+        ],
+        "best_score": 0.3461,
+        "refused": true,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps10",
+      "question": "جوزي اتحكم عليه بخمس سنين سجن، ينفع أطلب التطليق",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "14"
+      ],
+      "retrieved_articles": [
+        "14",
+        "23 مكرر",
+        "10"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|14",
+          "قانون حماية المستهلك رقم 181 لسنة 2018|71",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|79"
+        ],
+        "best_score": 0.4533,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps11",
+      "question": "متى يحكم بموت المفقود",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "21"
+      ],
+      "retrieved_articles": [
+        "21",
+        "22"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|21",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|22",
+          "قانون المواريث رقم 77 لسنة 1943|1"
+        ],
+        "best_score": 0.6553,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps12",
+      "question": "جالي إنذار طاعة، أعترض خلال كام يوم",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "11 مكرر ثاني"
+      ],
+      "retrieved_articles": [
+        "11 مكرر ثاني",
+        "8",
+        "5 مكرر"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|940",
+          "القانون المدني رقم 131 لسنة 1948|252",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|22"
+        ],
+        "best_score": 0.5235,
+        "refused": false,
+        "other_law_sources": 3,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps13",
+      "question": "هل خروج الزوجة للعمل يسقط نفقتها",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "1"
+      ],
+      "retrieved_articles": [
+        "1",
+        "5",
+        "6",
+        "4",
+        "2"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون أحكام النفقة وبعض مسائل الأحوال الشخصية رقم 25 لسنة 1920|1",
+          "قانون أحكام النفقة وبعض مسائل الأحوال الشخصية رقم 25 لسنة 1920|5",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|16"
+        ],
+        "best_score": 0.5725,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps14",
+      "question": "جوزي قاعد معايا ومش راضي يصرف عليا، القاضي يعمل ايه",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "4"
+      ],
+      "retrieved_articles": [
+        "5",
+        "4",
+        "11",
+        "6"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004 (مواد الإصدار)|1",
+          "قانون أحكام النفقة وبعض مسائل الأحوال الشخصية رقم 25 لسنة 1920|5",
+          "القانون المدني رقم 131 لسنة 1948|272"
+        ],
+        "best_score": 0.3886,
+        "refused": true,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps15",
+      "question": "اكتشفت بعد الجواز ان جوزي عنده مرض مزمن خطير كان مخبيه",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "9"
+      ],
+      "retrieved_articles": [
+        "9",
+        "8",
+        "11"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|132",
+          "قانون أحكام النفقة وبعض مسائل الأحوال الشخصية رقم 25 لسنة 1920|9",
+          "قانون المواريث رقم 77 لسنة 1943|46"
+        ],
+        "best_score": 0.2721,
+        "refused": true,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps16",
+      "question": "عايزة أعمل خلع، هتنازل عن ايه",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "20"
+      ],
+      "retrieved_articles": [
+        "20"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|241",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|20",
+          "قانون العمل رقم 14 لسنة 2025|175"
+        ],
+        "best_score": 0.3932,
+        "refused": true,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps17",
+      "question": "متجوزة عرفي وعايزة أتطلق، المحكمة تقبل الدعوى",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "17"
+      ],
+      "retrieved_articles": [
+        "8",
+        "10",
+        "76 مكرر",
+        "17",
+        "70"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.25,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|890",
+          "القانون المدني رقم 131 لسنة 1948|383",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|18 مكرر"
+        ],
+        "best_score": 0.4659,
+        "refused": false,
+        "other_law_sources": 3,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps18",
+      "question": "ينفع يتحجز على كام في المية من مرتب الزوج للنفقة",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "76"
+      ],
+      "retrieved_articles": [
+        "76",
+        "47",
+        "9",
+        "20",
+        "50"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|76",
+          "قانون أحكام النفقة وبعض مسائل الأحوال الشخصية رقم 25 لسنة 1920|1",
+          "قانون أحكام النفقة وبعض مسائل الأحوال الشخصية رقم 25 لسنة 1920|3 مكرر"
+        ],
+        "best_score": 0.5681,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps19",
+      "question": "طليقي معاه حكم نفقة ومش راضي يدفع، ممكن يتحبس",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "76 مكرر"
+      ],
+      "retrieved_articles": [
+        "20",
+        "19",
+        "18",
+        "76 مكرر"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.25,
+      "chat": {
+        "sources": [
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|20",
+          "القانون المدني رقم 131 لسنة 1948|1009",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|18 مكرر"
+        ],
+        "best_score": 0.5195,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps20",
+      "question": "هل بنك ناصر بيصرف النفقة المحكوم بها",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "72"
+      ],
+      "retrieved_articles": [
+        "74",
+        "75",
+        "73",
+        "72",
+        "71"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.25,
+      "chat": {
+        "sources": [
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|74",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|75",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|73"
+        ],
+        "best_score": 0.6273,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps21",
+      "question": "لازم أروح مكتب تسوية المنازعات قبل ما أرفع قضية أسرة",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "6",
+        "9"
+      ],
+      "retrieved_articles": [
+        "6",
+        "9",
+        "8",
+        "7",
+        "5"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004|6",
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004|9",
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004|8"
+        ],
+        "best_score": 0.6549,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps22",
+      "question": "ما هي اختصاصات محكمة الأسرة",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "3"
+      ],
+      "retrieved_articles": [
+        "3",
+        "1",
+        "4",
+        "12",
+        "5"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004|3",
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004|1",
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004|4"
+        ],
+        "best_score": 0.6604,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps23",
+      "question": "جوزي مات وعندي ولدين، ورثي كام",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "11"
+      ],
+      "retrieved_articles": [
+        "46",
+        "43",
+        "9",
+        "38",
+        "22"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": false,
+      "reciprocal_rank": 0.0,
+      "chat": {
+        "sources": [
+          "قانون المواريث رقم 77 لسنة 1943|46",
+          "قانون المواريث رقم 77 لسنة 1943|43",
+          "قانون المواريث رقم 77 لسنة 1943|9"
+        ],
+        "best_score": 0.3221,
+        "refused": true,
+        "other_law_sources": 0,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-ps24",
+      "question": "اخويا مش راضي يديني نصيبي في ورث أبويا، عليه عقوبة",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "49"
+      ],
+      "retrieved_articles": [
+        "49",
+        "45",
+        "1",
+        "15",
+        "46"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون المواريث رقم 77 لسنة 1943|49",
+          "القانون المدني رقم 131 لسنة 1948|889",
+          "قانون المواريث رقم 77 لسنة 1943|45"
+        ],
+        "best_score": 0.5959,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps25",
+      "question": "هل القاتل يرث من قتله",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "5"
+      ],
+      "retrieved_articles": [
+        "5",
+        "1",
+        "43",
+        "45",
+        "40"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون المواريث رقم 77 لسنة 1943|5",
+          "قانون المواريث رقم 77 لسنة 1943|1",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|25"
+        ],
+        "best_score": 0.5424,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-ps26",
+      "question": "هل يرث غير المسلم من المسلم",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "6"
+      ],
+      "retrieved_articles": [
+        "6",
+        "23",
+        "40",
+        "43",
+        "41"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون المواريث رقم 77 لسنة 1943|6",
+          "القانون المدني رقم 131 لسنة 1948|902",
+          "قانون المواريث رقم 77 لسنة 1943|23"
+        ],
+        "best_score": 0.7076,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    }
+  ],
+  "chat": {
+    "top_k": 3,
+    "min_score": 0.4,
+    "max_distance": null,
+    "hit": 0.5385,
+    "refused": 7,
+    "questions_with_other_law_sources": 20
+  }
+}

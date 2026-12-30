@@ -7,7 +7,7 @@ SCRUM-510 asks for laws beyond labour, so the assistant isn't labour-only. This 
 | Consumer Protection Law 181/2018 (قانون حماية المستهلك) | `consumer-181-2018.jsonl` | 81 (5 issuing + 76) |
 | Personal Data Protection Law 151/2020 (قانون حماية البيانات الشخصية) | `personal-data-151-2020.jsonl` | 56 (7 issuing + 49) |
 
-The Civil Code is part 2, [below](#civil-code-scrum-510-part-2). Personal status, rent and commercial laws are **not done**.
+The Civil Code is part 2, [below](#civil-code-scrum-510-part-2). The personal status laws are part 3, [at the end](#personal-status-laws-scrum-510-part-3). Rent and commercial laws are **not done**.
 
 ## How to load
 
@@ -63,7 +63,7 @@ Full output: `backend/data/eval/results/retrieval_consumer_personal.json` and `r
 ## Not done yet
 
 1. Decide with the team whether to load these two laws on the shared database before the January demo. The numbers above say it is safe for labour questions.
-2. The other laws in the ticket: personal status, rent and commercial laws.
+2. The other laws in the ticket: rent and commercial laws.
 
 ## Civil Code (SCRUM-510, part 2)
 
@@ -151,4 +151,68 @@ Full output: `backend/data/eval/results/retrieval_*_4laws.json`.
   - The review of this PR caught one error in meaning that the full read had missed (445, «حق الارتفاع» → «حق الارتفاق»), so a few more like it are likely.
 - **Amendments:** only three are added. Their list and wording come from a lawyer's website that names the Gazette issues, and those issues were not read. The laws named in the repealed records (384/1956 and 25/1968) come from the same website. The list may be incomplete: the WIPO copy says "amended to 1970" but missed a 1964 change.
 - **Other laws:** the rent laws and Labour Law 14/2025 override parts of the Civil Code, and its text does not say so. The chat could quote a Civil Code lease or employment rule that doesn't apply.
+- Not checked by a lawyer.
+
+## Personal status laws (SCRUM-510, part 3)
+
+Five laws, 203 records, one per article, with the wording in force:
+
+| File | Law | Records |
+|---|---|---|
+| `personal-status-25-1920.jsonl` | Law 25/1920, maintenance | 14 (3 repealed) |
+| `personal-status-25-1929.jsonl` | Decree-law 25/1929: divorce, custody, missing persons | 32 |
+| `personal-status-77-1943.jsonl` | Law 77/1943, inheritance | 51 (2 issuing) |
+| `personal-status-1-2000.jsonl` | Law 1/2000, procedure and khul' | 86 (6 issuing) |
+| `personal-status-10-2004.jsonl` | Law 10/2004, family courts | 20 (5 issuing) |
+
+**Before loading them, check whether the new personal status law has passed.** A 355-article bill was in parliament and [had not passed on 6 December 2026](https://www.cairomubasher.com/262764). If it passes, most of these files are out of date.
+
+### Where the text comes from
+
+- **Gazette scans from [manshurat.org](https://manshurat.org):** 16 files, the five laws and their amendments. Claude typed the text from the page images. No person has checked it.
+- **Check:** each law was compared word by word with copies on law websites, and doubtful differences were settled on the page image.
+- **Amendments merged:** the decree-law of 30-5-1926 and laws 25/1929, 100/1985, 33/1992, 91/2000, 4/2005, 140/2017, 215/2017, 219/2017 and 176/2020. Each changed article has an Arabic note inside its text that names the law and its Gazette issue.
+- **Three Constitutional Court rulings** are noted the same way. The article keeps its printed wording. The rulings were read on websites, not in the Gazette:
+  - 1/2000 art. 21, on proving a divorce ([case 113/26, 2006](https://www.mohamah.net/law/?p=17919))
+  - 25/1929 art. 18 مكررا ثالثا, on housing the children ([case 5/8, 1996](https://manshurat.org/node/21740))
+  - 25/1929 art. 20, on grandparents' visits ([case 37/33, 2013](https://www.mohamah.net/law/?p=17534))
+
+### Code changes
+
+- `load_corpus.py` drops the heading line of «مكررا» articles too, as it does for the others.
+- `eval_retrieval.py` scored «18 مكررا» as article 18. Now each «مكررا» article is its own article. The other question sets have none, so their numbers don't change.
+
+### Results (2026-12-30)
+
+`backend/data/eval/retrieval_eval_set_personal_status.jsonl` has 26 questions (`ret-ps01`–`ret-ps26`), most in client wording. Each right article was chosen by reading it, before any results. All are `lawyer_verified: false`.
+
+"8 laws" is labour, consumer, personal data and these five. "9 laws" adds the Civil Code.
+
+| Questions | Database | Hit@1 | Hit@3 | Hit@5 | Chat: right article in its 3 sources |
+|---|---|---|---|---|---|
+| Personal status (26) | 8 laws | 69% | 81% | 96% | **15/26 (58%)** |
+| Personal status (26) | 9 laws | 69% | 81% | 92% | 14/26 (54%) |
+| Labour 14/2025 (35) | 3 laws → 8 laws | 80% | 91% | 97% | 32/35 → 32/35 |
+| Consumer + personal data (23) | 3 laws → 8 laws | 65% | 91% | 96% | 21/23 → 21/23 |
+| Civil Code (22) | 4 laws → 9 laws | 55% | 73% | 82% | 16/22 → 16/22 |
+
+What this shows:
+
+- **These laws don't hurt the others.** No labour, consumer, personal data or Civil Code question lost its article. In 5 labour questions a personal status article took one of the chat's 3 places, but never the right article's.
+- **The chat answers too few personal status questions.** Of its 11 misses:
+  - **7 are refused**, because the best score is below 0.40. In 4 of them the right article was already in the top 3 (ps07, ps09, ps15, ps16). The questions are in dialect («جوزي اتجوز عليا») and the articles in formal Arabic.
+  - **4 are not refused, but other articles come first** (ps03, ps17, ps19, ps20). The subject is spread over five laws, and Hit@k only looks inside the right one.
+- **Raising `RETRIEVAL_MIN_SCORE` to 0.43 (#567) would make it slightly worse:** 9 refused and 14/26. That value was measured on labour questions only.
+- **Hit@5 is the best case:** it assumes the chat already knows which law to search.
+
+Full output: `backend/data/eval/results/retrieval_*_8laws.json` and `retrieval_*_9laws.json`.
+
+### Limits
+
+- **Don't load for users yet:** 58% is low, and the bill may replace the laws.
+- **The list of amendments and rulings may be incomplete.** It comes from web searches and manshurat's pages, not an official register.
+- **Marriage and divorce rules here are for Muslims.** Law 1/2000 (issuing art. 3) sends non-Muslim couples of the same sect to their own rules. Those are not included, and the chat would not know to say so.
+- **Not included:** wills (71/1946), guardianship of property (119/1952) and ministers' decisions.
+- **The citation check doesn't tell «18» from «18 مكررا».** It compares only the number, so an answer that cites one for the other passes.
+- `ret-ps19` is worded badly («طليقي معاه حكم نفقة» should say the wife holds the judgment). It was left as it is, because the results were already in.
 - Not checked by a lawyer.

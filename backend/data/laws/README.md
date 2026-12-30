@@ -1,6 +1,6 @@
 # Law text from the Official Gazette (OCR output)
 
-Four Egyptian laws, one JSON object per article. The first three were read from Official Gazette (الجريدة الرسمية) pages with Chandra OCR 2, then corrected and split by article. How the OCR engine was chosen and checked: [`docs/ocr-findings.md`](../../../docs/ocr-findings.md).
+Nine Egyptian laws, one JSON object per article. The first three were read from Official Gazette (الجريدة الرسمية) pages with Chandra OCR 2, then corrected and split by article. How the OCR engine was chosen and checked: [`docs/ocr-findings.md`](../../../docs/ocr-findings.md).
 
 | File | Law | Gazette issue | Records | Flagged |
 |---|---|---|---|---|
@@ -8,8 +8,15 @@ Four Egyptian laws, one JSON object per article. The first three were read from 
 | `personal-data-151-2020.jsonl` | Personal Data Protection Law 151/2020 | 28 bis (هـ), 15 Jul 2020 | 56 (7 issuing + 49) | 3 |
 | `consumer-181-2018.jsonl` | Consumer Protection Law 181/2018 | 37 (continued), 13 Sep 2018 | 81 (5 issuing + 76) | 5 |
 | `civil-131-1948.jsonl` | Civil Code 131/1948 | 108 bis (أ), 29 Jul 1948 | 1,151 (2 issuing + 1,093 + 56 repealed) | 792 |
+| `personal-status-25-1920.jsonl` | Law 25/1920, maintenance | الوقائع المصرية 61, 15 Jul 1920 | 14 (3 repealed) | 5 |
+| `personal-status-25-1929.jsonl` | Decree-law 25/1929, divorce and custody | الوقائع المصرية 27, 25 Mar 1929 | 32 | 19 |
+| `personal-status-77-1943.jsonl` | Law 77/1943, inheritance | الوقائع المصرية 92, 12 Aug 1943 | 51 (2 issuing + 49) | 7 |
+| `personal-status-1-2000.jsonl` | Law 1/2000, personal status procedure | 4 bis, 29 Jan 2000 | 86 (6 issuing + 80) | 7 |
+| `personal-status-10-2004.jsonl` | Law 10/2004, family courts | 12 continued (أ), 18 Mar 2004 | 20 (5 issuing + 15) | 1 |
 
 **The Civil Code file is different:** it is not OCR output. It is WIPO Lex's compiled text (amended to 1970), corrected from a scan of the 1948 Gazette (every article was read by Claude, not by a person), plus three changes the copy lacks (articles 377, 502 and 874) with an Arabic note inside the text. Its `status` is `compiled_to_1970_plus_3_amendments`, not `as_published`. Details and limits: [`docs/more-laws.md`](../../../docs/more-laws.md#civil-code-scrum-510-part-2).
+
+**The five personal status files** are not OCR output either. Claude typed them from Gazette scans, with the amendments merged in: each record has the wording in force and an Arabic note naming the law or court ruling that changed it. `status` is `consolidated_from_gazette`. No person has checked them. Details and limits: [`docs/more-laws.md`](../../../docs/more-laws.md#personal-status-laws-scrum-510-part-3).
 
 ## Status: draft, not loaded into the chat
 
@@ -18,7 +25,7 @@ Four Egyptian laws, one JSON object per article. The first three were read from 
 - **The other two files were checked only by sample,** because their PDFs have no usable text to compare with. They probably still have OCR mistakes.
 - **Not checked by a lawyer.** Check any quote against the Gazette page.
 - **Sources and usage terms:** see [`docs/law-sources.md`](../../../docs/law-sources.md).
-- Later amendments to these laws are not included.
+- Later amendments are not included, except in the Civil Code (three) and the personal status files.
 
 ## Fields
 
@@ -27,6 +34,7 @@ Four Egyptian laws, one JSON object per article. The first three were read from 
 - `article_id`, `text`, `page_start`: the article number, its text and the Gazette page image it starts on.
 - `flags`: not empty when the record needs a human check.
 - `law_date`, `gazette_date`: the date of the law and the date it was published.
-- `status`: `as_published`.
+- `status`: `as_published`, except as said above.
+- `heading`: the chapter title (personal status files only).
 
 `scripts/load_corpus.py` expects other field names (`source_name`, `article_number`, `heading`), so these files need a conversion before loading (SCRUM-582).

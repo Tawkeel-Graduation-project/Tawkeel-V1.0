@@ -74,9 +74,11 @@ SOURCE_NAMES_AR = {
 # never share a source with the law's own articles, which are numbered too.
 ISSUING_SUFFIX = " (مواد الإصدار)"
 
-# The heading line a Gazette record starts with: «مادة (١) :» or «( المادة الأولى )».
+# The heading line a Gazette record starts with: «مادة (١) :», «مادة (5 مكررا) :»
+# or «( المادة الأولى )».
 _ARTICLE_HEADING_RE = re.compile(
-    r"^(?:مادة\s*\(\s*[0-9٠-٩]+\s*\)\s*:?|\(\s*المادة\s+[\u0621-\u064a ]+\))$"
+    r"^(?:مادة\s*\(\s*[0-9٠-٩]+(?:\s+مكرر[\u0621-\u064a ]*)?\s*\)\s*:?"
+    r"|\(\s*المادة\s+[\u0621-\u064a ]+\))$"
 )
 
 

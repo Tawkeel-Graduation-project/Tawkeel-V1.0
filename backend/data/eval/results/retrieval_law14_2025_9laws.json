@@ -1,0 +1,1105 @@
+{
+  "timestamp": "2026-12-30T00:37:55.483702+00:00",
+  "total_in_dataset": 35,
+  "evaluated_count": 35,
+  "verified_only": false,
+  "hit_at_1": 0.8,
+  "hit_at_3": 0.9143,
+  "hit_at_5": 0.9714,
+  "mrr": 0.8619,
+  "per_question": [
+    {
+      "id": "ret-001",
+      "question": "أنا شغال تحت الاختبار وصاحب العمل مشاني بعد شهرين، هل يحق له ذلك وهل أستحق تعويض؟",
+      "topic": "contracts_and_probation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "90"
+      ],
+      "retrieved_articles": [
+        "131",
+        "163",
+        "90",
+        "151",
+        "170"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.3333,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|131",
+          "قانون العمل رقم 14 لسنة 2025|163",
+          "القانون المدني رقم 131 لسنة 1948|663"
+        ],
+        "best_score": 0.5181,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-002",
+      "question": "الشركة رافضة تديني نسخة من عقد العمل وموقعناش غير على نسخة واحدة مع الإدارة، إيه موقفي القانوني؟",
+      "topic": "contracts_and_probation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "89"
+      ],
+      "retrieved_articles": [
+        "205",
+        "200",
+        "201",
+        "89",
+        "6"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.25,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|205",
+          "قانون العمل رقم 14 لسنة 2025|200",
+          "القانون المدني رقم 131 لسنة 1948|677"
+        ],
+        "best_score": 0.4893,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-003",
+      "question": "عقدي محدد المدة بسنة وانتهى من شهرين والشركة مكملة معايا وبقبض مرتبي عادي، هل العقد كدة اتجدد ولا لسه مؤقت؟",
+      "topic": "contracts_and_probation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "88"
+      ],
+      "retrieved_articles": [
+        "87",
+        "155",
+        "88",
+        "160",
+        "6"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.3333,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|679",
+          "القانون المدني رقم 131 لسنة 1948|680",
+          "قانون العمل رقم 14 لسنة 2025|87"
+        ],
+        "best_score": 0.5775,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-004",
+      "question": "لو وقعت على إقرار بالتنازل عن جزء من مستحقاتي أو مكافآتي هل الورقة دي قانونية وتلزم المحكمة؟",
+      "topic": "general_provisions_and_scope",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "6"
+      ],
+      "retrieved_articles": [
+        "114"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": false,
+      "reciprocal_rank": 0.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|384",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|55",
+          "القانون المدني رقم 131 لسنة 1948|716"
+        ],
+        "best_score": 0.5135,
+        "refused": false,
+        "other_law_sources": 3,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-005",
+      "question": "أنا شغال في مصنع وعايز أرفع دعوى عمالية ضد الشركة، هل هدفع رسوم قضائية ومصاريف دمغة في المحكمة؟",
+      "topic": "general_provisions_and_scope",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "7"
+      ],
+      "retrieved_articles": [
+        "7",
+        "150",
+        "177",
+        "211",
+        "180"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|7",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|3",
+          "قانون العمل رقم 14 لسنة 2025|150"
+        ],
+        "best_score": 0.6064,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-006",
+      "question": "الشركة تم إعلان إفلاسها وتصفية ممتلكاتها، هل أجور ومستحقات العمال ليها أولوية قبل باقي الدائنين؟",
+      "topic": "general_provisions_and_scope",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "8"
+      ],
+      "retrieved_articles": [
+        "8",
+        "9",
+        "153",
+        "239",
+        "11"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|8",
+          "القانون المدني رقم 131 لسنة 1948|536",
+          "القانون المدني رقم 131 لسنة 1948|525"
+        ],
+        "best_score": 0.5317,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-007",
+      "question": "أنا شغال سائق خاص في بيت صاحب الشركة، هل قانون العمل بينطبق على حالتي ولا مستثنى؟",
+      "topic": "general_provisions_and_scope",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "issuing:1"
+      ],
+      "retrieved_articles": [
+        "issuing:1",
+        "121",
+        "91",
+        "136",
+        "39"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025 (مواد الإصدار)|1",
+          "قانون العمل رقم 14 لسنة 2025|121",
+          "قانون العمل رقم 14 لسنة 2025|91"
+        ],
+        "best_score": 0.5044,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-008",
+      "question": "الشركة أخرت صرف المرتب أكتر من أسبوعين ومفيش موعد محدد للقبض، القانون بيقول إيه في مواعيد صرف الأجور؟",
+      "topic": "wages_and_deductions",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "108"
+      ],
+      "retrieved_articles": [
+        "108",
+        "147",
+        "143",
+        "111",
+        "113"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|108",
+          "قانون العمل رقم 14 لسنة 2025|147",
+          "القانون المدني رقم 131 لسنة 1948|563"
+        ],
+        "best_score": 0.5638,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-009",
+      "question": "صاحب العمل عايز يحولني من موظف براتب شهري ثابت إلى عامل باليومية، هل ده يجوز قانوناً بدون موافقتي؟",
+      "topic": "wages_and_deductions",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "110"
+      ],
+      "retrieved_articles": [
+        "110",
+        "91",
+        "145",
+        "241",
+        "122"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|110",
+          "قانون العمل رقم 14 لسنة 2025|91",
+          "القانون المدني رقم 131 لسنة 1948|692"
+        ],
+        "best_score": 0.6637,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-010",
+      "question": "أخدت سلفة من الشركة والإدارة بتخصم نص المرتب كل شهر عشان تسددها، إيه الحد الأقصى القانوني لخصم السلفة؟",
+      "topic": "wages_and_deductions",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "113"
+      ],
+      "retrieved_articles": [
+        "143",
+        "113",
+        "43",
+        "114",
+        "108"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|143",
+          "قانون العمل رقم 14 لسنة 2025|113",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|76"
+        ],
+        "best_score": 0.5311,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-011",
+      "question": "عليا حكم نفقة زوجية ومحضر التنفيذ نزل حجز على مرتبي في الشركة، يقدروا يحجزوا على نسبة قد إيه من الراتب؟",
+      "topic": "wages_and_deductions",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "114"
+      ],
+      "retrieved_articles": [
+        "114",
+        "113",
+        "84",
+        "43",
+        "145"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|76",
+          "قانون العمل رقم 14 لسنة 2025|114",
+          "القانون المدني رقم 131 لسنة 1948|259"
+        ],
+        "best_score": 0.6221,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-012",
+      "question": "بقالي سنة كاملة شغال في الشركة وعايز أعرف رصيد إجازاتي السنوية كام يوم بالضبط في القانون؟",
+      "topic": "leaves_and_holidays",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "124"
+      ],
+      "retrieved_articles": [
+        "124",
+        "125",
+        "2",
+        "126",
+        "131"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|124",
+          "قانون العمل رقم 14 لسنة 2025|125",
+          "قانون العمل رقم 14 لسنة 2025|2"
+        ],
+        "best_score": 0.628,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-013",
+      "question": "حصلي ظرف طارئ ومقدرتش أروح الشغل يومين، كم يوم إجازة عارضة مسموح بيها في السنة وإيه شروطها؟",
+      "topic": "leaves_and_holidays",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "128"
+      ],
+      "retrieved_articles": [
+        "128",
+        "54",
+        "131",
+        "124",
+        "166"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|128",
+          "قانون العمل رقم 14 لسنة 2025|54",
+          "قانون العمل رقم 14 لسنة 2025|131"
+        ],
+        "best_score": 0.5989,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-014",
+      "question": "شغلتنا الإدارة يوم الجمعة وإجازة العيد الرسمي، هل ليا حق في تعويض مادي إضافي عن أيام الأعياد الرسمية؟",
+      "topic": "leaves_and_holidays",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "129",
+        "121"
+      ],
+      "retrieved_articles": [
+        "129",
+        "121",
+        "124",
+        "111",
+        "127"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|129",
+          "قانون العمل رقم 14 لسنة 2025|121",
+          "قانون العمل رقم 14 لسنة 2025|124"
+        ],
+        "best_score": 0.5946,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-015",
+      "question": "أنا بقالي 6 سنين شغال في المنشأة وطلعت حج القرعة، هل القانون بيلزم صاحب العمل يديني إجازة حج مدفوعة الأجر؟",
+      "topic": "leaves_and_holidays",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "130"
+      ],
+      "retrieved_articles": [
+        "130",
+        "57",
+        "129",
+        "120",
+        "124"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|130",
+          "قانون العمل رقم 14 لسنة 2025|57",
+          "قانون العمل رقم 14 لسنة 2025|129"
+        ],
+        "best_score": 0.6179,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-016",
+      "question": "تعبت وعملت عملية وأخدت إجازة مرضية، هل الإجازة المرضية بتكون مدفوعة الأجر كاملاً ولا نسبة منه؟",
+      "topic": "leaves_and_holidays",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "131"
+      ],
+      "retrieved_articles": [
+        "131",
+        "111",
+        "159",
+        "54",
+        "127"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|131",
+          "قانون العمل رقم 14 لسنة 2025|111",
+          "قانون العمل رقم 14 لسنة 2025|159"
+        ],
+        "best_score": 0.5738,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-017",
+      "question": "الشركة بتشغلنا 10 ساعات كل يوم من غير وقت راحة رسمي، إيه هو الحد الأقصى لساعات العمل اليومية في القانون؟",
+      "topic": "working_hours_and_overtime",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "117",
+        "118",
+        "119"
+      ],
+      "retrieved_articles": [
+        "117",
+        "119",
+        "65",
+        "121",
+        "118"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|117",
+          "قانون العمل رقم 14 لسنة 2025|119",
+          "قانون العمل رقم 14 لسنة 2025|65"
+        ],
+        "best_score": 0.5742,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-018",
+      "question": "اشتغلت ساعات إضافية بعد مواعيد العمل الرسمية وفي وردية ليلية، إيه هي النسبة القانونية لأجر الساعات الإضافية؟",
+      "topic": "working_hours_and_overtime",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "121"
+      ],
+      "retrieved_articles": [
+        "121",
+        "123",
+        "119",
+        "56",
+        "129"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|121",
+          "قانون العمل رقم 14 لسنة 2025|123",
+          "قانون العمل رقم 14 لسنة 2025|119"
+        ],
+        "best_score": 0.5288,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-019",
+      "question": "المدير خصم من مرتبي 10 أيام مرة واحدة بحجة إهمال في العمل، هل يجوز خصم هذا المبلغ في مخالفة واحدة؟",
+      "topic": "penalties_and_investigation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "143"
+      ],
+      "retrieved_articles": [
+        "143",
+        "140",
+        "151",
+        "148",
+        "289"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|143",
+          "قانون العمل رقم 14 لسنة 2025|140",
+          "قانون العمل رقم 14 لسنة 2025|151"
+        ],
+        "best_score": 0.6391,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-020",
+      "question": "حصلت مشكلة في الشغل من شهرين والإدارة لسه بتبدأ تحقق معايا النهاردة، هل سقط حق الشركة في التحقيق معي بمضي المدة؟",
+      "topic": "penalties_and_investigation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "141"
+      ],
+      "retrieved_articles": [
+        "214",
+        "141",
+        "6",
+        "142",
+        "151"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|214",
+          "القانون المدني رقم 131 لسنة 1948|455",
+          "القانون المدني رقم 131 لسنة 1948|526"
+        ],
+        "best_score": 0.5499,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-021",
+      "question": "المدير العام فصلني من الشغل بقرار مباشر منه بدون الرجوع للمحكمة، هل يحق لصاحب العمل الفصل المباشر؟",
+      "topic": "penalties_and_investigation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "148"
+      ],
+      "retrieved_articles": [
+        "148",
+        "145",
+        "150",
+        "91",
+        "146"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|696",
+          "قانون العمل رقم 14 لسنة 2025|148",
+          "قانون العمل رقم 14 لسنة 2025|145"
+        ],
+        "best_score": 0.56,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-022",
+      "question": "إيه هي الأخطاء الجسيمة اللي القانون بيجيز فيها فصل العامل بدون إخطار أو إنذار مسبق؟",
+      "topic": "penalties_and_investigation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "148"
+      ],
+      "retrieved_articles": [
+        "148",
+        "163",
+        "6",
+        "154",
+        "91"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|148",
+          "القانون المدني رقم 131 لسنة 1948|120",
+          "القانون المدني رقم 131 لسنة 1948|696"
+        ],
+        "best_score": 0.6594,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-023",
+      "question": "حصل خلاف كبير بيني وبين الشركة ومش عارفين نوصل لحل، إيه أول إجراء أعمله في مكتب العمل وميعاده؟",
+      "topic": "disputes_and_litigation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "149"
+      ],
+      "retrieved_articles": [
+        "149",
+        "196",
+        "150",
+        "214",
+        "216"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|149",
+          "قانون العمل رقم 14 لسنة 2025|196",
+          "قانون العمل رقم 14 لسنة 2025|150"
+        ],
+        "best_score": 0.513,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-024",
+      "question": "أنا حامل وفي الشهر التاسع وعايزة أعرف مدة إجازة الوضع وشروط استحقاق الأجر خلالها؟",
+      "topic": "women_employment",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "54"
+      ],
+      "retrieved_articles": [
+        "54",
+        "56",
+        "58",
+        "128",
+        "55"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|54",
+          "قانون العمل رقم 14 لسنة 2025|56",
+          "قانون العمل رقم 14 لسنة 2025|58"
+        ],
+        "best_score": 0.6454,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-025",
+      "question": "رجعت الشغل بعد إجازة الوضع، هل يحق لي فترات راحة يومية لرضاعة طفلي وهل بيتخصم من وقت العمل والمرتب؟",
+      "topic": "women_employment",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "56"
+      ],
+      "retrieved_articles": [
+        "56",
+        "54",
+        "55",
+        "65",
+        "128"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|56",
+          "قانون العمل رقم 14 لسنة 2025|54",
+          "قانون العمل رقم 14 لسنة 2025|55"
+        ],
+        "best_score": 0.6564,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-026",
+      "question": "الشركة فيها أكتر من 60 سيدة عاملة، هل القانون بيلزم الإدارة بإنشاء دار حضانة أو رعاية للأطفال؟",
+      "topic": "women_employment",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "60"
+      ],
+      "retrieved_articles": [
+        "60",
+        "57",
+        "272",
+        "59",
+        "236"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|60",
+          "قانون العمل رقم 14 لسنة 2025|57",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|20"
+        ],
+        "best_score": 0.676,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-027",
+      "question": "ابني عنده 13 سنة وعايز ينزل يشتغل تدريب صيفي في ورشة، هل السن ده مسموح بيه في القانون وما هي الضوابط؟",
+      "topic": "child_labor",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "62"
+      ],
+      "retrieved_articles": [
+        "62",
+        "64",
+        "63",
+        "68",
+        "65"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|62",
+          "قانون العمل رقم 14 لسنة 2025|64",
+          "قانون العمل رقم 14 لسنة 2025|63"
+        ],
+        "best_score": 0.5825,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-028",
+      "question": "الورشة بتشغل صبي عنده 15 سنة ورديات ليلية وفترات متصلة طويلة، إيه ساعات وتشغيل الأطفال قانوناً؟",
+      "topic": "child_labor",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "65"
+      ],
+      "retrieved_articles": [
+        "65",
+        "62",
+        "66",
+        "117",
+        "64"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|65",
+          "قانون العمل رقم 14 لسنة 2025|62",
+          "قانون العمل رقم 14 لسنة 2025|66"
+        ],
+        "best_score": 0.6519,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-029",
+      "question": "شغال بعقد غير محدد المدة والشركة بلغتني شفوياً بالاستغناء عني فوراً، إيه مهلة الإخطار القانونية للإنهاء؟",
+      "topic": "termination_and_resignation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "156"
+      ],
+      "retrieved_articles": [
+        "156",
+        "154",
+        "241",
+        "164",
+        "157"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|156",
+          "قانون العمل رقم 14 لسنة 2025|154",
+          "قانون العمل رقم 14 لسنة 2025|241"
+        ],
+        "best_score": 0.6611,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-030",
+      "question": "خلال مهلة الإخطار هل بفضل استلم مرتبي كامل ولا بينقص وهل العقد بيفضل ساري؟",
+      "topic": "termination_and_resignation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "160"
+      ],
+      "retrieved_articles": [
+        "160",
+        "158",
+        "163",
+        "161",
+        "164"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|160",
+          "قانون العمل رقم 14 لسنة 2025|158",
+          "القانون المدني رقم 131 لسنة 1948|142"
+        ],
+        "best_score": 0.597,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-031",
+      "question": "الشركة أخطرتني بإنهاء العقد، هل يحق لي التغيب يوم في الأسبوع للبحث عن وظيفة أخرى مع صرف المرتب؟",
+      "topic": "termination_and_resignation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "162"
+      ],
+      "retrieved_articles": [
+        "162",
+        "166",
+        "241",
+        "58",
+        "164"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|162",
+          "قانون العمل رقم 14 لسنة 2025|166",
+          "قانون العمل رقم 14 لسنة 2025|241"
+        ],
+        "best_score": 0.6659,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-032",
+      "question": "اتعرضت لفصل تعسفي ظالم بدون أي مبرر، إيه الحد الأدنى للتعويض اللي بتحكم بيه المحكمة العمالية؟",
+      "topic": "termination_and_resignation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "165"
+      ],
+      "retrieved_articles": [
+        "148",
+        "150",
+        "106",
+        "165",
+        "114"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.25,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|696",
+          "قانون العمل رقم 14 لسنة 2025|148",
+          "القانون المدني رقم 131 لسنة 1948|695"
+        ],
+        "best_score": 0.5565,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-033",
+      "question": "قدمت استقالتي كتابياً لظروف خاصة وبعد 3 أيام حبيت أرجع عنها، هل القانون بيديني فرصة للعدول عن الاستقالة؟",
+      "topic": "termination_and_resignation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "167"
+      ],
+      "retrieved_articles": [
+        "167",
+        "6",
+        "204",
+        "146",
+        "166"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|167",
+          "قانون العمل رقم 14 لسنة 2025|6",
+          "قانون العمل رقم 14 لسنة 2025|204"
+        ],
+        "best_score": 0.5747,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-034",
+      "question": "عقدي انتهى وطالبت الشركة بشهادة خبرة تفيد فترة عملي ومسماي الوظيفي ورفضوا، هل القانون بيلزمهم يدوها لي مجاناً؟",
+      "topic": "termination_and_resignation",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "175"
+      ],
+      "retrieved_articles": [
+        "175",
+        "262",
+        "241",
+        "157",
+        "55"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|175",
+          "قانون العمل رقم 14 لسنة 2025|262",
+          "قانون العمل رقم 14 لسنة 2025|241"
+        ],
+        "best_score": 0.5208,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-035",
+      "question": "وصلت سن المعاش 60 سنة وعايز أعرف شروط إنهاء الخدمة واستحقاق مكافأة نهاية الخدمة عن سنوات العمل؟",
+      "topic": "end_of_service_and_retirement",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "171",
+        "172"
+      ],
+      "retrieved_articles": [
+        "172",
+        "171",
+        "154",
+        "241",
+        "173"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|172",
+          "قانون العمل رقم 14 لسنة 2025|171",
+          "قانون العمل رقم 14 لسنة 2025|154"
+        ],
+        "best_score": 0.6103,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    }
+  ],
+  "chat": {
+    "top_k": 3,
+    "min_score": 0.4,
+    "max_distance": null,
+    "hit": 0.8286,
+    "refused": 0,
+    "questions_with_other_law_sources": 16
+  }
+}

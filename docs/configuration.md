@@ -40,6 +40,9 @@ Settings are loaded from environment variables or the root `.env` file:
 | `APP_ENV` | `development` | Runtime environment name. `production` adds HSTS and refuses `EMAIL_PROVIDER=console` and a localhost or non-`https` `FRONTEND_URL` |
 | `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the app that append to `X-Forwarded-For` (0 to 10). The client IP is the Nth entry from the right; `0` ignores the header. **Must be set behind a proxy**, see [Client IP behind a proxy](#client-ip-behind-a-proxy) |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
+| `SENTRY_DSN` | unset | Address of the Sentry or GlitchTip project that receives errors, without personal data (`docs/monitoring.md`). Unset: tracking is off and nothing is sent |
+| `SENTRY_ENVIRONMENT` | `APP_ENV` | Environment name on each error report |
+| `SENTRY_RELEASE` | unset | Deployed version on each error report, for example the git commit |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
 | `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
 | `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |

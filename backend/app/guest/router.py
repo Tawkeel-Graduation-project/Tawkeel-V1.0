@@ -34,7 +34,7 @@ from services.guest.sessions import (
     notice_accepted,
 )
 from services.legal.registry import CURRENT, GUEST_NOTICE, StaleVersionError
-from services.llm.exceptions import BudgetExceededError
+from services.llm.exceptions import BudgetExceededError, LLMError
 from services.llm.fallback import degraded_fields, track_degraded
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, bind_usage, check_budget
@@ -67,6 +67,7 @@ from app.client.router import (
 )
 from app.client.schemas import ChatRequest, ChatResponse
 from app.core.config import Settings, get_settings
+from app.core.error_tracking import report_error
 from app.core.timestamps import UTCDateTime
 from app.db.models import Conversation, GuestSession, User
 from app.db.session import get_db
@@ -416,6 +417,8 @@ async def ask_legal_assistant_stream_as_guest(
         raise guest_session_busy() from exc
     except Exception as exc:
         logger.exception("Guest chat stream failed (%s)", type(exc).__name__)
+        if not isinstance(exc, LLMError):  # as in chat_stream_response
+            report_error(exc)
         return chat_stream_error(exc)
     return chat_stream_response(_with_first(first, events), bound)
 

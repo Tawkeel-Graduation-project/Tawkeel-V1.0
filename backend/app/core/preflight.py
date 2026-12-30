@@ -20,6 +20,7 @@ from services.rag.embedder import build_embedder, uses_openai_embeddings
 from services.security.verification_storage import require_verification_key
 
 from app.core.config import Settings, get_settings
+from app.core.error_tracking import init_error_tracking
 from app.core.logging import configure_logging
 from app.llm.metering import build_meter
 
@@ -57,6 +58,7 @@ def main() -> None:
     try:
         settings = get_settings()
         configure_logging(settings.log_level)
+        init_error_tracking(settings)  # a malformed SENTRY_DSN stops the app too
         register_redaction(settings)
         check_config(settings)
     except Exception as exc:  # whatever it is, the app could not start either

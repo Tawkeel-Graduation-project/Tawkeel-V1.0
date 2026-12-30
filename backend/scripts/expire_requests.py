@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 
@@ -32,6 +31,7 @@ from services.requests.expiry import expire_requests  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
+from app.core.error_tracking import report_error, report_script_errors  # noqa: E402
 from app.db.session import get_engine  # noqa: E402
 
 
@@ -41,10 +41,19 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", help="only count what would expire"
     )
     args = parser.parse_args(argv)
-    after = timedelta(hours=get_settings().request_expire_after_hours)
-    with Session(get_engine()) as db:
-        result = expire_requests(db, after=after, dry_run=args.dry_run)
-    print(json.dumps({"dry_run": args.dry_run, **asdict(result)}, sort_keys=True))
+    settings = get_settings()
+    after = timedelta(hours=settings.request_expire_after_hours)
+    with report_script_errors(settings):
+        with Session(get_engine()) as db:
+            result = expire_requests(db, after=after, dry_run=args.dry_run)
+        if result.first_error:  # once per run, however many failed
+            report_error(result.first_error)
+    counts = {
+        "expired": result.expired,
+        "failed": result.failed,
+        "retry_later": result.retry_later,
+    }
+    print(json.dumps({"dry_run": args.dry_run, **counts}, sort_keys=True))
     return 1 if result.failed else 0
 
 

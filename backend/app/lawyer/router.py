@@ -238,7 +238,8 @@ def list_lawyer_requests(
 ) -> list[LawyerRequestResponse]:
     """The lawyer's inbox, newest first (SCRUM-358).
 
-    ``?status=sent`` filters by status (422 if not a request status). Each
+    ``?status=sent`` filters by status (422 if not a request status);
+    ``declined`` leaves out the requests the platform closed. Each
     item carries only the approved summary snapshot the client sent.
     """
     profile = _get_lawyer_profile(db, current_user)

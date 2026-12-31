@@ -24,10 +24,14 @@ def lawyer_inbox(
     """This lawyer's requests (``lawyer_profiles.id``), newest first.
 
     ``id`` breaks ties so pages don't overlap when timestamps are equal.
+    ``declined`` means declined by the lawyer: a request the platform closed
+    (SCRUM-550) is listed only without a filter.
     """
     stmt = select(Request).where(Request.lawyer_id == lawyer_id)
     if status is not None:
         stmt = stmt.where(Request.status == RequestStatus(status).value)
+        if status == RequestStatus.DECLINED:
+            stmt = stmt.where(Request.declined_by_system.is_(False))
     stmt = (
         stmt.order_by(Request.created_at.desc(), Request.id.desc())
         .limit(limit)

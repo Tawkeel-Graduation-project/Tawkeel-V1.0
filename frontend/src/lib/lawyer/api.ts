@@ -211,8 +211,7 @@ const real = {
       401: "unauthorized",
       404: "no_profile",
     })) as RequestResponse[];
-    // The server's "declined" includes the ones the platform closed.
-    return data.map(fromResponse).filter((r) => status === null || r.status === status);
+    return data.map(fromResponse);
   },
   async get(id: string, token: string | null) {
     const data = (await callJson(`/lawyer/requests/${encodeURIComponent(id)}`, token, {

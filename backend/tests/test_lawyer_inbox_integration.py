@@ -17,6 +17,7 @@ from services.intake.summary import (
     get_approved_summary,
     update_summary,
 )
+from services.requests.inbox import INBOX_DEFAULT_LIMIT
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 
@@ -190,6 +191,42 @@ def test_inbox_limit_and_offset(api, db) -> None:
     assert _ids(client.get("/lawyer/requests?limit=100")) == ids
     for bad in ("limit=0", "limit=101", "offset=-1", "status=pending"):
         assert client.get(f"/lawyer/requests?{bad}").status_code == 422
+
+
+def test_scrum_550_platform_closed_requests_never_hide_a_real_decline(api, db) -> None:
+    """More than a page of newer requests the platform closed."""
+    client, act_as = api
+    owner, mine = _user(db), _lawyer(db)
+    newest = datetime(2026, 11, 28, 8, 0)
+
+    def add(minutes: int, by_system: bool) -> Request:
+        request = Request(
+            client_id=owner.id,
+            lawyer_id=mine.id,
+            status="declined",
+            declined_by_system=by_system,
+            created_at=newest - timedelta(minutes=minutes),
+        )
+        db.add(request)
+        return request
+
+    closed = [add(n, by_system=True) for n in range(INBOX_DEFAULT_LIMIT + 1)]
+    declined = [add(100 + n, by_system=False) for n in range(3)]
+    db.commit()
+    closed_ids, declined_ids = (
+        [str(r.id) for r in rows] for rows in (closed, declined)
+    )
+    act_as(_lawyer_user(db, mine))
+
+    def get(query: str) -> list[str]:
+        return _ids(client.get(f"/lawyer/requests?{query}"))
+
+    assert get("status=declined") == declined_ids
+    # Pages count only what the filter shows.
+    assert get("status=declined&limit=2") == declined_ids[:2]
+    assert get("status=declined&limit=2&offset=2") == declined_ids[2:]
+    # Without a filter they are all still there.
+    assert get("limit=100") == closed_ids + declined_ids
 
 
 def test_inbox_is_lawyer_only(api, db) -> None:

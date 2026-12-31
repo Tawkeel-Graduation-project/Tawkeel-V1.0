@@ -132,7 +132,7 @@ Only verified lawyers, whose account isn't deleted, appear in suggestions or can
 | `GET /client/cases`, `GET /client/cases/{id}` | `lawyer_id`, `lawyer_name`, `lawyer_verified` (new) |
 | `GET/PATCH /lawyer/profile` (the lawyer's own) and the admin lawyer views | `verified` (unchanged) |
 
-Show the badge when it is `true`. `declined_by_system: true` (on client requests and the intake's requests) means the platform declined it because the lawyer is no longer available: show "the lawyer is no longer available", not "declined", and offer another lawyer. The frontend does this (`requestStatusLabel`, `requestStatusMessage`), and leaves these requests out of `declinedLawyerIds`. The lawyer's own requests (`/lawyer/requests…`) carry the same flag and nothing about who or why: their screens show the request as closed by the platform (`LAWYER_STATUS_HINT.closed`), not as their own answer.
+Show the badge when it is `true`. `declined_by_system: true` (on client requests and the intake's requests) means the platform declined it because the lawyer is no longer available: show "the lawyer is no longer available", not "declined", and offer another lawyer. The frontend does this (`requestStatusLabel`, `requestStatusMessage`), and leaves these requests out of `declinedLawyerIds`. The lawyer's own requests (`/lawyer/requests…`) carry the same flag and nothing about who or why: their screens show the request as closed by the platform (`LAWYER_STATUS_HINT.closed`), not as their own answer. `GET /lawyer/requests?status=declined` leaves these requests out; without a filter they are listed.
 
 ## Audit log
 

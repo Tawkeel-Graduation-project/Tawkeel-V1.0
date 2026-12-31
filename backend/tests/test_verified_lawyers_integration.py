@@ -357,11 +357,13 @@ def test_scrum_550_the_lawyer_is_told_who_declined_and_nothing_more(api, db) -> 
     assert (item["status"], item["declined_by_system"]) == ("declined", True)
     assert item["decline_reason"] is None
     assert item["summary"] is None
-    listed = client.get("/lawyer/requests?status=declined").json()
+    listed = client.get("/lawyer/requests").json()
     assert {r["id"]: r["declined_by_system"] for r in listed} == {
         by_lawyer: False,
         by_system: True,
     }
+    declined = client.get("/lawyer/requests?status=declined").json()
+    assert [r["id"] for r in declined] == [by_lawyer]
 
 
 def test_after_a_real_decline_the_same_lawyer_is_still_409(api, db) -> None:

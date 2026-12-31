@@ -472,6 +472,12 @@ def _apply_proposal(
                 if mentioned != value:
                     dropped.append(f"ungrounded_part:{f.value}")
                     value = mentioned
+                    if last_target is f:
+                        # A part may fail only because the model reworded it
+                        # («الفواتير» -> «فاتورة»). The client was answering
+                        # this question, so keep their own words instead.
+                        own = _validated_value(f, client_text)
+                        value = (own and keep_in_field(f, own)) or mentioned
         if f is IntakeField.NICHE and value == Niche.UNSURE.value:
             # Unclear niche stays missing so the client is shown the list,
             # unless they were already asked to choose.

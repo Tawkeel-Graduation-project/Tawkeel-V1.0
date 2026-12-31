@@ -104,6 +104,15 @@ class TestGroundDocuments:
         value = "عقد العمل وخطاب الفصل"
         assert ground_documents(value, "معايا عقد العمل وخطاب الفصل") == value
 
+    def test_invented_document_joined_by_and_does_not_drop_the_real_ones(self) -> None:
+        value = "عقد العمل وكشف المرتب ووثيقة إجازة سنوية"
+        assert ground_documents(value, DOCS_ANSWER) == "عقد العمل، كشف المرتب"
+
+    def test_a_word_starting_with_waw_is_not_split(self) -> None:
+        # «وفاة» is one word: «شهادة» alone must not survive as a document.
+        value = "عقد العمل، شهادة وفاة الأب"
+        assert ground_documents(value, "معايا عقد العمل وشهادة خبرة") == "عقد العمل"
+
 
 # --- turn by turn ----------------------------------------------------------------
 
@@ -127,9 +136,44 @@ class TestTurn:
         )
         assert out.state["fields"]["documents"] == {
             "status": "provided",
-            "value": "عقد العمل، كشف المرتب",
+            "value": DOCS_ANSWER,  # the client's own words, nothing invented
         }
         assert "ungrounded_part:documents" in " ".join(out.overrides)
+
+    @pytest.mark.parametrize(
+        ("said", "proposed"),
+        [
+            ("معايا العقد والفواتير", "العقد، فاتورة"),
+            ("معايا عقد العمل ومفردات المرتب", "عقد العمل، كشف المرتب"),
+            ("معايا عقد الزواج وشهادة ميلاد ابني", "عقد الزواج، شهادة ميلاد الطفل"),
+        ],
+    )
+    async def test_reworded_document_is_not_lost(self, said, proposed) -> None:
+        out = await run_turn(
+            model(documents=proposed), asked(F.DOCUMENTS, facts="x"), said
+        )
+        assert out.state["fields"]["documents"]["value"] == said
+        # The final summary, reworded the same way, does not lose it either.
+        summary = summarize(out.state, proposed, [said])
+        assert summary["fields"]["documents"]["value"] == said
+
+    async def test_budget_in_the_same_answer_stays_out_of_documents(self) -> None:
+        out = await run_turn(
+            model(documents="العقد، فاتورة"),
+            asked(F.DOCUMENTS, facts="x"),
+            "معايا العقد والفواتير والميزانية 500 جنيه",
+        )
+        value = out.state["fields"]["documents"]["value"]
+        assert value == "معايا العقد، الفواتير"
+
+    async def test_other_question_asked_keeps_only_the_mentioned_ones(self) -> None:
+        # The message answers another question, so it is not a documents list.
+        out = await run_turn(
+            model(documents=f"عقد العمل، {INVENTED}"),
+            asked(F.FACTS),
+            f"{STORY} ومعايا عقد العمل",
+        )
+        assert out.state["fields"]["documents"]["value"] == "عقد العمل"
 
     async def test_mentioned_documents_are_saved_unchanged(self) -> None:
         out = await run_turn(
@@ -187,6 +231,13 @@ class TestSummary:
         intake = intake_with([STORY, DOCS_ANSWER], documents="عقد العمل وكشف المرتب")
         out = summarize(intake, INVENTED, ["رصيد ٣٠ ايام من اجازاتي"])
         assert out["fields"]["documents"]["value"] == "عقد العمل وكشف المرتب"
+
+    def test_partly_invented_rewrite_only_adds_to_the_turn_by_turn_value(self) -> None:
+        intake = intake_with([STORY, DOCS_ANSWER], documents="عقد العمل")
+        out = summarize(
+            intake, f"عقد العمل، كشف المرتب، {INVENTED}", ["معايا عقد العمل"]
+        )
+        assert out["fields"]["documents"]["value"] == "عقد العمل، كشف المرتب"
 
     def test_mentioned_documents_go_through(self) -> None:
         intake = intake_with([STORY, DOCS_ANSWER])

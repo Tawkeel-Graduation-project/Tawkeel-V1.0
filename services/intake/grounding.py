@@ -218,6 +218,13 @@ _DOC_TYPE_WORDS = frozenset(
 _PREFIX = re.compile(r"^(?:و|ب|ف|ل)?(?:ال)?")
 
 
+# «و» joining two documents («عقد العمل وكشف المرتب»), but not the first letter
+# of a word common in document names («شهادة وفاة», «صورة وكالة»).
+_AND_SPLIT = re.compile(
+    r"\s+و(?!(?:ثيق|ثائق|رق|كال|صل|صول|صي|فاة|فاه|لاد|راث|زار|احد|اتس|ظيف)\w*)(?=\w)"
+)
+
+
 def _is_doc_type(word: str) -> bool:
     return word in _DOC_TYPE_WORDS or _PREFIX.sub("", word, count=1) in _DOC_TYPE_WORDS
 
@@ -246,10 +253,26 @@ def document_grounded(document: str, said: str) -> bool:
 def ground_documents(value: str, said: str) -> str | None:
     """``value`` with only the documents the client mentioned, or None if none."""
     parts = [p.strip() for p in _PART_SPLIT.split(value) if p.strip()]
-    kept = [p for p in parts if document_grounded(p, said)]
-    if len(kept) == len(parts):
+    if all(document_grounded(p, said) for p in parts):
         return value
+    kept: list[str] = []
+    for part in parts:
+        if document_grounded(part, said):
+            kept.append(part)
+        else:
+            # Several documents may be joined by «و»: one invented document
+            # must not take the real ones down with it.
+            pieces = [p.strip() for p in _AND_SPLIT.split(part)]
+            kept += [p for p in pieces if p and document_grounded(p, said)]
     return "، ".join(kept) or None
+
+
+def add_documents(current: str, new: str) -> str:
+    """``current`` plus the documents of ``new`` it does not already name."""
+    parts = [p.strip() for p in _PART_SPLIT.split(new) if p.strip()]
+    return "، ".join(
+        [current, *(p for p in parts if not document_grounded(p, current))]
+    )
 
 
 def keep_in_field(field: IntakeField, value: str) -> str | None:

@@ -47,7 +47,11 @@ from services.intake.fields import (
     IntakeField,
     Urgency,
 )
-from services.intake.grounding import ground_documents, is_placeholder
+from services.intake.grounding import (
+    add_documents,
+    ground_documents,
+    is_placeholder,
+)
 from services.intake.niches import NICHE_LABELS, parse_niche
 from services.llm.models import LLMMessage
 from services.llm.provider import BaseLLMProvider
@@ -351,6 +355,7 @@ def apply_proposal(
             overrides.append(f"unsupported_quote:{f.value}")
         supported = supported[:MAX_QUOTES_PER_FIELD]
         value = _clean_value(f, proposed.value)
+        provided = draft["status"] == FieldStatus.PROVIDED.value
         if proposed.value is not None and value is None:
             overrides.append(f"invalid_value:{f.value}")
         if f is IntakeField.DOCUMENTS and value is not None:
@@ -361,9 +366,12 @@ def apply_proposal(
                 overrides.append(f"ungrounded:{f.value}")
             elif mentioned != value:
                 overrides.append(f"ungrounded_part:{f.value}")
+                if provided and draft.get("value"):
+                    # The part cut may be a real document the model reworded:
+                    # keep the turn-by-turn value and only add to it.
+                    mentioned = add_documents(draft["value"], mentioned)
             value = mentioned
 
-        provided = draft["status"] == FieldStatus.PROVIDED.value
         if value is not None and supported:
             if value != draft.get("value"):
                 overrides.append(f"{'rewrote' if provided else 'filled'}:{f.value}")

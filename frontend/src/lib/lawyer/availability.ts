@@ -40,6 +40,7 @@ export type AvailabilityErrorCode =
   | "no_profile"
   | "invalid"
   | "not_found"
+  | "meeting_booked"
   | "consent_required"
   | "network"
   | "unknown";
@@ -55,6 +56,7 @@ export const availabilityErrorCopy: Record<AvailabilityErrorCode, string> = {
   no_profile: "لا يوجد ملف محامٍ مرتبط بحسابك. تواصل مع فريق توكيل.",
   invalid: "لم يقبل الخادم بعض الأوقات. راجعها ثم أعد الحفظ.",
   not_found: "لم يعد هذا الوقت موجوداً. حدّث الصفحة.",
+  meeting_booked: "لديك موعد محجوز في هذا الوقت. ألغِ الموعد أولاً.",
   consent_required: "يجب الموافقة على الشروط المحدّثة أولاً. بعد الموافقة، أعد المحاولة.",
   network: "تعذّر الاتصال بالخادم. تحقّق من اتصالك بالإنترنت ثم أعد المحاولة.",
   unknown: "حدث خطأ غير متوقع. يرجى المحاولة مرة أخرى.",
@@ -164,6 +166,7 @@ async function call(
       401: "unauthorized",
       403: oneBlock ? "not_found" : "unknown",
       404: oneBlock ? "not_found" : "no_profile",
+      409: "meeting_booked", // time off over a booked meeting (SCRUM-381)
       422: "invalid",
     };
     throw new AvailabilityApiError(codes[res.status] ?? "unknown");

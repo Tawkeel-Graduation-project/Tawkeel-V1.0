@@ -1,7 +1,7 @@
 """Meetings, under /client and /lawyer (SCRUM-381, SCRUM-506)."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from services.accounts.live import AccountDeletedError
@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.dependencies import require_client, require_lawyer
 from app.auth.ownership import verify_request_ownership
+from app.core.timestamps import utc_clock
 from app.db.models import Meeting, User
 from app.db.session import get_db
 from app.meetings.schemas import BookMeetingBody, MeetingResponse
@@ -36,11 +37,6 @@ MESSAGES_AR = {
 LIMIT_MESSAGE_AR = (
     "وصلت إلى الحد الأقصى لحجز المواعيد لهذا الطلب خلال 24 ساعة. حاول لاحقاً."
 )
-
-
-def meeting_clock() -> datetime:
-    """The time now; tests replace it."""
-    return datetime.now(UTC)
 
 
 def _conflict(exc: MeetingConflictError) -> HTTPException:
@@ -70,7 +66,7 @@ def book_client_meeting(
     response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
-    now: datetime = Depends(meeting_clock),
+    now: datetime = Depends(utc_clock),
 ) -> MeetingResponse:
     """Book a meeting with the lawyer who accepted this request. No approval by
     the lawyer. A request has one meeting; after a cancellation the client can
@@ -133,7 +129,7 @@ def cancel_client_meeting(
     meeting_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_client),
-    now: datetime = Depends(meeting_clock),
+    now: datetime = Depends(utc_clock),
 ) -> MeetingResponse:
     """Cancel your own meeting until it starts (SCRUM-506). The time is free
     again, and you can book another. Cancelling twice changes nothing."""
@@ -149,7 +145,7 @@ def cancel_lawyer_meeting(
     meeting_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_lawyer),
-    now: datetime = Depends(meeting_clock),
+    now: datetime = Depends(utc_clock),
 ) -> MeetingResponse:
     """Cancel a meeting with a client until it starts (SCRUM-506). The client
     can book another time. Cancelling twice changes nothing."""

@@ -1,6 +1,7 @@
 """A lawyer's weekly availability and time off (SCRUM-378).
 
-Storage and validation only: no booking logic (that is the scheduling epic).
+Storage and validation only; booking is ``services.meetings.service``. The caller
+holds the lawyer's profile, so no meeting is booked while hours or time off change.
 Weekly slots are local Africa/Cairo wall-clock times (see ``slots``); blocks
 are absolute instants stored as naive UTC, like every other timestamp column.
 
@@ -12,10 +13,10 @@ from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.orm import Session
 
-from app.db.models import AvailabilityBlock, AvailabilitySlot, LawyerProfile
+from app.db.models import AvailabilityBlock, AvailabilitySlot, LawyerProfile, Meeting
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.availability.slots import WeeklySlot, check_slots
@@ -34,6 +35,10 @@ class BlockNotFoundError(LookupError):
 
 class BlockForbiddenError(PermissionError):
     """The block belongs to another lawyer (HTTP 403)."""
+
+
+class BlockOverlapsMeetingError(Exception):
+    """A booked meeting is in this time off (HTTP 409)."""
 
 
 def weekly_slots(db: Session, lawyer_id: uuid.UUID) -> list[AvailabilitySlot]:
@@ -157,6 +162,17 @@ def add_block(
     reason = (reason or "").strip() or None
     if reason is not None and (len(reason) > BLOCK_REASON_MAX or "\x00" in reason):
         raise BlockValidationError(f"reason is at most {BLOCK_REASON_MAX} characters")
+    if db.scalar(
+        select(
+            exists().where(
+                Meeting.lawyer_id == profile.id,
+                Meeting.status == "booked",
+                Meeting.starts_at < ends,
+                Meeting.ends_at > max(starts, now),  # one that is over may stay
+            )
+        )
+    ):
+        raise BlockOverlapsMeetingError
     block = AvailabilityBlock(
         lawyer_id=profile.id, starts_at=starts, ends_at=ends, reason=reason
     )

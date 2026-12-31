@@ -36,11 +36,11 @@ from app.account.router import get_verification_store
 from app.auth.guest_abuse import GuestAbuseLimiter, get_guest_abuse_limiter
 from app.auth.rate_limit import InMemoryRateLimiter, get_login_rate_limiter
 from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
+from app.core.timestamps import utc_clock
 from app.db.models import GuestSession, LawyerProfile, User
 from app.db.session import create_app_engine, get_db
 from app.guest.router import get_captcha_verifier
 from app.main import app
-from app.meetings.router import meeting_clock
 from scripts.seed import DEMO_PASSWORD, seed
 
 test_db_url = os.environ.get("TEST_DATABASE_URL")
@@ -298,7 +298,7 @@ def serve(engine, images: Path):
     guest_limiter = GuestAbuseLimiter()
     overrides = {
         get_db: session,
-        meeting_clock: lambda: datetime(2027, 1, 10, 10, tzinfo=UTC),
+        utc_clock: lambda: datetime(2027, 1, 10, 10, tzinfo=UTC),
         get_login_rate_limiter: lambda: login_limiter,
         get_guest_abuse_limiter: lambda: guest_limiter,
         get_captcha_verifier: lambda: None,

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from services.security.deletion import delete_user_personal_data
 from sqlalchemy import select, update
 from test_request_send_integration import (  # skips without a database
     _lawyer,
@@ -15,6 +16,7 @@ from test_request_send_integration import (  # skips without a database
     test_engine,  # noqa: F401
 )
 
+from app.core.timestamps import utc_clock
 from app.db.models import (
     AuditEvent,
     AvailabilityBlock,
@@ -27,7 +29,6 @@ from app.db.models import (
     User,
 )
 from app.main import app
-from app.meetings.router import meeting_clock
 
 NOW = datetime(2027, 1, 10, 10, tzinfo=UTC)  # Sunday, 12:00 in Cairo
 MONDAY_TEN = datetime(2027, 1, 11, 8, tzinfo=UTC)  # 10:00 in Cairo
@@ -101,7 +102,7 @@ class World:
 def world(api, db):  # noqa: F811
     http, act_as = api
     world = World(http, act_as, db)
-    app.dependency_overrides[meeting_clock] = lambda: world.now
+    app.dependency_overrides[utc_clock] = lambda: world.now
     return world
 
 
@@ -482,6 +483,123 @@ def test_scrum_381_all_of_it_or_none_of_it(world, monkeypatch, failing) -> None:
     assert [(str(m.id), m.status) for m in world.meetings()] == [(kept["id"], "booked")]
     assert _recorded(world) == []
     assert _told(world, world.client) == []
+
+
+# --- Time off and weekly hours -------------------------------------------------------
+
+
+def _take_off(world, start: datetime, end: datetime):
+    world.act_as(world.db.get(User, world.lawyer.user_id))
+    return world.http.post(
+        "/lawyer/availability/blocks", json={"start_at": z(start), "end_at": z(end)}
+    )
+
+
+def test_scrum_381_no_time_off_over_a_booked_meeting(world) -> None:
+    meeting = world.booked()
+    start, end = MONDAY_TEN, MONDAY_TEN + HALF_HOUR
+    minute = timedelta(minutes=1)
+
+    for off in ((start, end), (start - minute, start + minute), (end - minute, end)):
+        refused(_take_off(world, *off), "block_overlaps_meetings")
+    assert world.db.scalars(select(AvailabilityBlock)).all() == []
+
+    # Right before and right after are free.
+    assert _take_off(world, start - HALF_HOUR, start).status_code == 201
+    assert _take_off(world, end, end + HALF_HOUR).status_code == 201
+    # So is another lawyer's day, and this one once the meeting is cancelled.
+    mine, world.lawyer = world.lawyer, world.new_lawyer()
+    assert _take_off(world, start, end).status_code == 201
+    world.lawyer = mine
+    assert world.cancel(meeting["id"], "lawyer").status_code == 200
+    assert _take_off(world, start, end).status_code == 201
+
+
+def test_scrum_381_a_meeting_that_is_over_does_not_stop_time_off(world) -> None:
+    world.booked()
+    end_of_day = MONDAY_TEN + timedelta(hours=8)
+    world.now = MONDAY_TEN + HALF_HOUR - timedelta(seconds=1)
+    refused(_take_off(world, MONDAY_TEN, end_of_day), "block_overlaps_meetings")
+    world.now = MONDAY_TEN + HALF_HOUR
+    assert _take_off(world, MONDAY_TEN, end_of_day).status_code == 201
+
+
+def test_scrum_381_new_weekly_hours_leave_booked_meetings_alone(world) -> None:
+    meeting = world.booked()
+    world.act_as(world.db.get(User, world.lawyer.user_id))
+    done = world.http.put("/lawyer/availability/slots", json={"slots": []})
+    assert done.status_code == 200
+    assert world.meetings()[0].status == "booked"
+    # The lawyer is no longer free, so once it is cancelled the time is gone.
+    world.cancel(meeting["id"])
+    refused(world.book(), "slot_unavailable")
+
+
+# --- Deleted accounts ----------------------------------------------------------------
+
+
+def _delete_data(world, user_id) -> dict:
+    counts = delete_user_personal_data(world.db, user_id=user_id, now=world.now).counts
+    world.db.commit()
+    return counts
+
+
+def test_scrum_381_a_deleted_client_frees_the_time_and_the_lawyer_is_told(
+    world,
+) -> None:
+    lawyer_user = world.db.get(User, world.lawyer.user_id)
+    world.booked()
+    # Cancelled already: nothing more to say.
+    world.cancel(world.booked(MONDAY_TEN + HALF_HOUR, world.accepted())["id"])
+
+    counts = _delete_data(world, world.client.id)
+
+    assert (counts["meetings"], world.meetings()) == (2, [])
+    ((kind, text, link),) = _told(world, lawyer_user)
+    assert (kind, link) == ("meeting_cancelled", "/lawyer")
+    assert text == "تم إلغاء أحد مواعيدك. الموعد: الاثنين ١١ يناير ٢٠٢٧، ١٠:٠٠ ص."
+    (row,) = world.db.scalars(
+        select(Notification).where(Notification.user_id == lawyer_user.id)
+    )
+    assert (row.request_id, row.target_id) == (None, None)
+    assert row.params == {"starts_at": "2027-01-11T08:00Z"}
+    world.booked(request=world.accepted(client=_user(world.db)))
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_scrum_381_no_news_of_a_meeting_that_is_over(world, over) -> None:
+    lawyer_user = world.db.get(User, world.lawyer.user_id)
+    world.booked()
+    world.now = MONDAY_TEN + HALF_HOUR - timedelta(seconds=0 if over else 1)
+    _delete_data(world, world.client.id)
+    assert len(_told(world, lawyer_user)) == (0 if over else 1)
+
+
+def test_scrum_381_a_deleted_lawyer_cancels_what_has_not_started(world) -> None:
+    """Only possible without an open case, so the cases were closed after."""
+    started = world.booked()
+    other = _user(world.db)
+    coming = world.booked(MONDAY_TEN + HALF_HOUR, world.accepted(client=other))
+    world.db.execute(update(Case).values(status="closed"))
+    world.db.commit()
+    world.now = MONDAY_TEN
+
+    counts = _delete_data(world, world.lawyer.user_id)
+
+    assert counts["meetings_cancelled"] == 1
+    assert {str(m.id): m.status for m in world.meetings()} == {
+        started["id"]: "booked",
+        coming["id"]: "cancelled",
+    }
+    assert _told(world, world.client) == []
+    ((kind, text, _link),) = _told(world, other)
+    assert kind == "meeting_cancelled"
+    assert text.startswith("تم إلغاء موعدك مع المحامي. الموعد: ")
+    event = world.db.scalars(
+        select(AuditEvent).where(AuditEvent.action == "meeting.cancelled")
+    ).one()
+    assert event.actor_id == world.lawyer.user_id
+    assert event.after["meeting_id"] == coming["id"]
 
 
 # --- The limit --------------------------------------------------------------------

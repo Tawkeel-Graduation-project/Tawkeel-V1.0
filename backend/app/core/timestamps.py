@@ -11,6 +11,11 @@ from typing import Annotated
 from pydantic import AfterValidator, PlainSerializer
 
 
+def utc_clock() -> datetime:
+    """The time now, as a dependency: tests replace it (SCRUM-381)."""
+    return datetime.now(UTC)
+
+
 def as_utc(value: datetime) -> datetime:
     """Naive values are UTC (how the schema stores them); aware ones convert."""
     if value.tzinfo is None:

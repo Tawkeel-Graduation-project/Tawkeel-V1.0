@@ -147,7 +147,7 @@ def service(monkeypatch):
     """The deletion service as the route sees it; records its calls."""
     calls = []
 
-    def fake(db, *, user_id):
+    def fake(db, *, user_id, now):
         calls.append(user_id)
         db.get(User, user_id).deleted_at = datetime(2026, 12, 10, 12, 0)
         return DeletionResult({"conversations": 2})
@@ -245,7 +245,7 @@ def test_lawyer_files_are_purged_after_the_commit(api, monkeypatch) -> None:
     db.commit.side_effect = lambda: order.append(("commit", None))
     app.dependency_overrides[get_verification_store] = lambda: store
 
-    def fake(db, *, user_id):
+    def fake(db, *, user_id, now):
         db.get(User, user_id).deleted_at = datetime(2026, 12, 10)
         return DeletionResult({}, lawyer_profile_id=profile_id)
 

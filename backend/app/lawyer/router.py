@@ -2,6 +2,7 @@
 
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -61,6 +62,7 @@ from app.availability.schemas import (
     ReplaceSlotsRequest,
 )
 from app.core.config import get_settings
+from app.core.timestamps import utc_clock
 from app.db.models import Case, Conversation, LawyerProfile, Request, User
 from app.db.session import get_db
 from app.lawyer.schemas import (
@@ -140,6 +142,9 @@ def update_own_profile(
 # --- availability (SCRUM-378) ------------------------------------------------
 
 
+BLOCK_OVERLAPS_MESSAGE_AR = "لديك موعد محجوز في هذا الوقت. ألغِ الموعد أولاً."
+
+
 def _block(block) -> BlockResponse:
     return BlockResponse(
         id=block.id, start_at=block.starts_at, end_at=block.ends_at, reason=block.reason
@@ -204,8 +209,10 @@ def create_own_block(
     payload: CreateBlockRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_lawyer),
+    now: datetime = Depends(utc_clock),
 ) -> BlockResponse:
-    """Add time off (end after start, at most a year ahead)."""
+    """Add time off (end after start, at most a year ahead). 409 if a booked
+    meeting is in it: the lawyer cancels that first (SCRUM-381)."""
     profile = _own_locked_profile(db, current_user)
     try:
         block = availability.add_block(
@@ -215,9 +222,19 @@ def create_own_block(
             payload.end_at,
             payload.reason,
             actor_id=current_user.id,
+            now=now,
         )
     except availability.BlockValidationError as exc:
         raise _unprocessable(exc) from exc
+    except availability.BlockOverlapsMeetingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "block_overlaps_meetings",
+                "message_ar": BLOCK_OVERLAPS_MESSAGE_AR,
+                "retryable": False,
+            },
+        ) from exc
     db.commit()
     return _block(block)
 

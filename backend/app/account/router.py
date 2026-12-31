@@ -24,7 +24,7 @@ from app.auth.dependencies import bearer_scheme, get_current_user
 from app.auth.email import normalize_email
 from app.auth.rate_limit import RateLimiter, get_login_rate_limiter
 from app.auth.security import decode_access_token, revoke_token, verify_password
-from app.core.timestamps import UTCDateTime
+from app.core.timestamps import UTCDateTime, utc_clock
 from app.db.models import User
 from app.db.session import get_db
 
@@ -74,6 +74,7 @@ def delete_my_data(
     db: Session = Depends(get_db),
     limiter: RateLimiter = Depends(get_login_rate_limiter),
     store: EncryptedVerificationStore = Depends(get_verification_store),
+    now: datetime = Depends(utc_clock),
 ) -> DeleteDataResponse:
     """Delete the signed-in user's data and leave an anonymized tombstone.
     Every token of the user stops working; signing in is no longer possible."""
@@ -97,7 +98,7 @@ def delete_my_data(
     limiter.complete_success(decision.reservation)
 
     try:
-        result = delete_user_personal_data(db, user_id=user_id)
+        result = delete_user_personal_data(db, user_id=user_id, now=now)
     except DeletionRefusedError as exc:
         db.rollback()
         raise HTTPException(

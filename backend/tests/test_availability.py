@@ -107,6 +107,7 @@ CAIRO = timezone(timedelta(hours=2))
 def _add(start, end, reason=None):
     db = Mock(spec=Session)
     db.scalars.return_value = []
+    db.scalar.return_value = False  # no booked meeting in the way
     return add_block(
         db,
         LawyerProfile(id=uuid.uuid4()),

@@ -193,14 +193,19 @@ def _record(
 
 
 def _tell(
-    db: Session, meeting: Meeting, type_: NotificationType, user_id: uuid.UUID
+    db: Session,
+    meeting: Meeting,
+    type_: NotificationType,
+    user_id: uuid.UUID,
+    *,
+    link: bool = True,
 ) -> None:
     notify(
         db,
         user_id,
         type_,
         TargetType.REQUEST,
-        meeting.request_id,
+        meeting.request_id if link else None,
         {"starts_at": meeting_time_param(meeting.starts_at)},
     )
 
@@ -259,6 +264,14 @@ def book_meeting(
     return meeting, True
 
 
+def _cancel(
+    db: Session, meeting: Meeting, *, actor_id: uuid.UUID, tell: uuid.UUID
+) -> None:
+    meeting.status = CANCELLED
+    _record(db, meeting, AuditAction.MEETING_CANCELLED, actor_id)
+    _tell(db, meeting, NotificationType.MEETING_CANCELLED, tell)
+
+
 def cancel_meeting(
     db: Session,
     request: Request,
@@ -282,11 +295,64 @@ def cancel_meeting(
         return meeting
     if meeting.starts_at <= _naive(now):
         raise MeetingConflictError(MeetingError.MEETING_STARTED)
-    meeting.status = CANCELLED
-    _record(db, meeting, AuditAction.MEETING_CANCELLED, actor_id)
     other = profile.user_id if actor_id == request.client_id else request.client_id
-    _tell(db, meeting, NotificationType.MEETING_CANCELLED, other)
+    _cancel(db, meeting, actor_id=actor_id, tell=other)
     return meeting
+
+
+def hold_lawyers_of_client(db: Session, client_id: uuid.UUID) -> None:
+    """Before a client's user row is locked to delete their data: the lawyers
+    who may have to be told, in the lock order above. Every lawyer with an
+    accepted request, so also one whose booking is being saved right now."""
+    db.execute(
+        select(LawyerProfile.id)
+        .where(
+            LawyerProfile.id.in_(
+                select(Request.lawyer_id).where(
+                    Request.client_id == client_id,
+                    Request.status == RequestStatus.ACCEPTED,
+                )
+            )
+        )
+        .with_for_update(read=True, key_share=True)
+    )
+
+
+def tell_lawyers_of_deleted_client(
+    db: Session, client_id: uuid.UUID, *, now: datetime
+) -> None:
+    """The meetings are about to be deleted with the client's requests. Each
+    lawyer hears the time of theirs and nothing about the client."""
+    rows = db.execute(
+        select(Meeting, LawyerProfile.user_id)
+        .join(LawyerProfile, LawyerProfile.id == Meeting.lawyer_id)
+        .where(
+            Meeting.client_id == client_id,
+            Meeting.status == BOOKED,
+            Meeting.ends_at > _naive(now),
+        )
+    )
+    for meeting, lawyer_user_id in rows.all():
+        _tell(
+            db, meeting, NotificationType.MEETING_CANCELLED, lawyer_user_id, link=False
+        )
+
+
+def cancel_meetings_of_deleted_lawyer(
+    db: Session, profile: LawyerProfile, *, now: datetime
+) -> int:
+    """Cancel what has not started and tell the clients; how many. The caller
+    holds the profile and the clients."""
+    meetings = db.scalars(
+        select(Meeting).where(
+            Meeting.lawyer_id == profile.id,
+            Meeting.status == BOOKED,
+            Meeting.starts_at > _naive(now),
+        )
+    ).all()
+    for meeting in meetings:
+        _cancel(db, meeting, actor_id=profile.user_id, tell=meeting.client_id)
+    return len(meetings)
 
 
 def meetings_by_request(

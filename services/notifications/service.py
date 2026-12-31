@@ -64,8 +64,9 @@ def notify(
 
     Raises NotificationError for an unknown type, a type not sent to this
     receiver's role, the wrong target type, a target that is not the
-    receiver's, or params that are not ids/codes. Returns None, writing
-    nothing, when the receiver deleted their account.
+    receiver's, or params that are not ids/codes. A cancelled meeting may have
+    no target: its request went with the client's account (SCRUM-381). Returns
+    None, writing nothing, when the receiver deleted their account.
     """
     try:
         kind = NotificationType(type)
@@ -83,7 +84,9 @@ def notify(
 
     render(kind, receiver.role)  # this type is sent to this role
     request_id = None
-    if target is TargetType.REQUEST:
+    if target_id is None and kind is NotificationType.MEETING_CANCELLED:
+        pass
+    elif target is TargetType.REQUEST:
         req = _own_request(db, receiver, target_id)
         request_id = req.id
         if req.intake_id is not None:

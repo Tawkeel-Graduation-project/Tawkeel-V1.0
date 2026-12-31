@@ -48,6 +48,11 @@ from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.guest.deletion import delete_guest_session_data
 from services.lawyers.verification_states import VerificationStatus
+from services.meetings.service import (
+    cancel_meetings_of_deleted_lawyer,
+    hold_lawyers_of_client,
+    tell_lawyers_of_deleted_client,
+)
 from services.requests.service import decline_sent_requests
 from services.requests.states import RequestStatus
 from services.security.verification_storage import EncryptedVerificationStore
@@ -85,7 +90,11 @@ POLICY: dict[str, tuple[str, str]] = {
         "the user's documents (uploads, contract text, verification) and the "
         "documents of deleted cases",
     ),
-    "meetings": (DELETE, "meetings of deleted requests"),
+    "meetings": (
+        DELETE,
+        "client: all their meetings, and the lawyer is told the time of a coming "
+        "one; lawyer: coming ones are cancelled and the clients told, history stays",
+    ),
     "notifications": (
         DELETE,
         "the user's notifications and every notification about a deleted request",
@@ -225,11 +234,13 @@ def delete_user_personal_data(
         LookupError: no such user.
         DeletionRefusedError: an admin, or a lawyer with an open case.
     """
-    now = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None)
+    now = now or datetime.now(UTC)
     # The profile first: the lock order in services.requests.service.
     profile = db.scalar(
         select(LawyerProfile).where(LawyerProfile.user_id == user_id).with_for_update()
     )
+    if profile is None:
+        hold_lawyers_of_client(db, user_id)
     # Read again under the lock: an empty name in the copy the request signed in
     # with would hide one saved since, and leave it behind (SCRUM-560).
     user = db.get(User, user_id, with_for_update=True, populate_existing=True)
@@ -314,6 +325,7 @@ def delete_user_personal_data(
             or_(Notification.user_id == user_id, Notification.request_id.in_(req_ids))
         ),
     )
+    tell_lawyers_of_deleted_client(db, user_id, now=now)
     run("meetings", delete(Meeting).where(Meeting.request_id.in_(req_ids)))
     run(
         "documents",
@@ -383,6 +395,9 @@ def delete_user_personal_data(
         # Declined by the system, as for an unverify (SCRUM-550).
         pending = decline_sent_requests(db, profile.id, actor_id=user_id)
         counts["requests_declined"] = len(pending)
+        counts["meetings_cancelled"] = cancel_meetings_of_deleted_lawyer(
+            db, profile, now=now
+        )
         run(
             "availability_slots",
             delete(AvailabilitySlot).where(AvailabilitySlot.lawyer_id == profile.id),
@@ -410,7 +425,7 @@ def delete_user_personal_data(
     user.full_name = None
     user.phone = None
     user.password_hash = "!deleted"  # not an Argon2 hash: never verifies
-    user.deleted_at = user.deleted_at or now
+    user.deleted_at = user.deleted_at or now.astimezone(UTC).replace(tzinfo=None)
     counts["users_anonymized"] = 0 if already_deleted else 1
     db.flush()
     return DeletionResult(counts, profile.id if profile is not None else None)

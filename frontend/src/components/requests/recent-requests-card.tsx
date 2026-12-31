@@ -23,24 +23,32 @@ type LoadState =
  * SCRUM-606: the «طلباتك الأخيرة» card on the client home page. Shows the
  * newest requests the client sent, with their status, and links to each
  * request page. The list comes from the same endpoint as «طلباتي»
- * (GET /client/requests, already newest first).
+ * (GET /client/requests, already newest first), and like that page it is
+ * re-read when the tab regains focus, so the two show the same statuses.
  */
 export function RecentRequestsCard() {
   const { token } = useAuth();
   const [state, setState] = useState<LoadState>({ status: "loading" });
 
-  const load = useCallback(async () => {
-    setState({ status: "loading" });
-    try {
-      setState({ status: "success", requests: await listClientRequests(token) });
-    } catch (err) {
-      setState({ status: "error", message: intakeErrorMessage(err) });
-    }
-  }, [token]);
+  const load = useCallback(
+    async (quiet = false) => {
+      if (!quiet) setState({ status: "loading" });
+      try {
+        setState({ status: "success", requests: await listClientRequests(token) });
+      } catch (err) {
+        // A failed background refresh keeps what is already shown.
+        if (!quiet) setState({ status: "error", message: intakeErrorMessage(err) });
+      }
+    },
+    [token],
+  );
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
+    const onFocus = () => void load(true);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [load]);
 
   const hasMore = state.status === "success" && state.requests.length > RECENT_REQUESTS_LIMIT;

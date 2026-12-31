@@ -107,4 +107,27 @@ describe("RecentRequestsCard (SCRUM-606)", () => {
     await screen.findByRole("list", { name: "طلباتك الأخيرة" });
     await waitFor(() => expect(listClientRequests).toHaveBeenCalledTimes(2));
   });
+
+  it("re-reads the statuses when the tab regains focus, without the loading state", async () => {
+    listClientRequests
+      .mockResolvedValueOnce([request({ status: "sent" })])
+      .mockResolvedValueOnce([request({ status: "accepted" })]);
+    const { container } = render(<RecentRequestsCard />);
+    await screen.findByRole("list", { name: "طلباتك الأخيرة" });
+    fireEvent.focus(window);
+    expect(screen.queryByRole("status")).toBeNull();
+    await waitFor(() => expect(container.querySelector('[data-request-status="accepted"]')).toBeTruthy());
+    expect(container.querySelector('[data-request-status="sent"]')).toBeNull();
+  });
+
+  it("keeps the shown list when a background refresh fails", async () => {
+    listClientRequests.mockResolvedValueOnce([request()]).mockRejectedValueOnce(new Error("network down"));
+    render(<RecentRequestsCard />);
+    await screen.findByRole("list", { name: "طلباتك الأخيرة" });
+    fireEvent.focus(window);
+    await waitFor(() => expect(listClientRequests).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(screen.getByRole("list", { name: "طلباتك الأخيرة" })).toBeTruthy();
+    expect(screen.queryByText("تعذّر تحميل طلباتك")).toBeNull();
+  });
 });

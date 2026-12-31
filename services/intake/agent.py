@@ -53,6 +53,7 @@ from services.intake.fields import (
 )
 from services.intake.grounding import (
     STATED_URGENCY,
+    documents_overlap,
     ground_documents,
     grounded,
     keep_in_field,
@@ -692,6 +693,23 @@ async def run_turn(
                 if by_code:
                     changed += by_code
                     overrides.append(f"answer_by_code:{last_target.value}")
+            # A longer answer to the documents question whose documents were
+            # all reworded by the model («الكونتراكت» -> «عقد العمل»): keep the
+            # client's own words, but only if the model's list shares a word
+            # with them, so unrelated long text is not saved.
+            elif (
+                last_target is IntakeField.DOCUMENTS
+                and not opening
+                and _status(fields, last_target) is FieldStatus.MISSING
+                and f"ungrounded:{last_target.value}" in dropped
+                and not (client_message or "").strip().endswith(("؟", "?"))
+            ):
+                own = _validated_value(last_target, client_message)
+                own = own and keep_in_field(last_target, own)
+                if own and documents_overlap(proposal.fields.documents or "", own):
+                    _set(fields, last_target, FieldStatus.PROVIDED, own)
+                    changed.append(last_target.value)
+                    overrides.append(f"own_words:{last_target.value}")
         elif last_target is not None and not opening:
             changed = _apply_raw_answer(fields, last_target, client_message or "")
 

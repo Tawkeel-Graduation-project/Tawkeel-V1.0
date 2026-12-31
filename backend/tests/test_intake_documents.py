@@ -157,6 +157,55 @@ class TestTurn:
         summary = summarize(out.state, proposed, [said])
         assert summary["fields"]["documents"]["value"] == said
 
+    async def test_long_answer_with_every_document_reworded_is_not_lost(self) -> None:
+        said = "معايا الكونتراكت اللي مضيته وكشوفات القبض بتاعة كل شهر"
+        proposed = "عقد العمل، كشوفات المرتب"
+        out = await run_turn(
+            model(documents=proposed), asked(F.DOCUMENTS, facts="x"), said
+        )
+        assert out.state["fields"]["documents"] == {"status": "provided", "value": said}
+        assert "own_words:documents" in out.overrides
+        summary = summarize(out.state, proposed, [said])
+        assert summary["fields"]["documents"]["value"] == said
+
+    async def test_budget_is_cut_from_a_long_reworded_answer(self) -> None:
+        out = await run_turn(
+            model(documents="عقد العمل، كشوفات المرتب"),
+            asked(F.DOCUMENTS, facts="x"),
+            "معايا الكونتراكت اللي مضيته وكشوفات القبض، والميزانية 500 جنيه",
+        )
+        value = out.state["fields"]["documents"]["value"]
+        assert value == "معايا الكونتراكت اللي مضيته وكشوفات القبض"
+
+    @pytest.mark.parametrize(
+        ("target", "said", "proposed"),
+        [
+            # No shared word: the long message is not about these documents.
+            (
+                F.DOCUMENTS,
+                "المدير كلمني امبارح وقالي متجيش تاني وانا مش فاهم السبب",
+                "عقد العمل، كشف حساب بنكي",
+            ),
+            # A question back to us is not an answer.
+            (
+                F.DOCUMENTS,
+                "هو انا محتاج اجيب كشوفات القبض بتاعة كل شهر ولا مش لازم؟",
+                "كشوفات المرتب",
+            ),
+            # Another question was asked, so the message is not a documents list.
+            (
+                F.FACTS,
+                "معايا الكونتراكت اللي مضيته وكشوفات القبض بتاعة كل شهر",
+                "عقد العمل، كشوفات المرتب",
+            ),
+        ],
+    )
+    async def test_long_text_that_is_not_a_documents_answer_is_not_saved(
+        self, target, said, proposed
+    ) -> None:
+        out = await run_turn(model(documents=proposed), asked(target), said)
+        assert out.state["fields"]["documents"]["value"] is None
+
     async def test_budget_in_the_same_answer_stays_out_of_documents(self) -> None:
         out = await run_turn(
             model(documents="العقد، فاتورة"),

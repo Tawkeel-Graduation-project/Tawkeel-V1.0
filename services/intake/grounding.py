@@ -267,6 +267,17 @@ def ground_documents(value: str, said: str) -> str | None:
     return "، ".join(kept) or None
 
 
+def documents_overlap(value: str, said: str) -> bool:
+    """The model's list shares at least one real word with the client's words.
+
+    Too weak to trust the list itself, but enough to tell that the client was
+    naming documents and the model reworded them all.
+    """
+    if is_placeholder(value) or has_foreign_script(value):
+        return False
+    return _shares_a_word(value, said)
+
+
 def add_documents(current: str, new: str) -> str:
     """``current`` plus the documents of ``new`` it does not already name."""
     parts = [p.strip() for p in _PART_SPLIT.split(new) if p.strip()]

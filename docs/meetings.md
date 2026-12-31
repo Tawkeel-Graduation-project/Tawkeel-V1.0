@@ -103,4 +103,4 @@ A person then decides which meeting is real, and cancels the others: `UPDATE mee
 - **Screens** and the endpoint that lists the times (SCRUM-380, SCRUM-383, SCRUM-506).
 - **Reminders, a place or a link, moving a meeting** (cancel and book again).
 - **The next free time in the lawyer suggestions** does not look at booked meetings yet.
-- Closing a case leaves a coming meeting booked; either side can cancel it.
+- **Closing a case.** Nothing in the product closes a case yet; `case_closed` only covers a status changed by hand. The code that adds closing must cancel the coming meeting in the same transaction and tell the client, with the locks above.

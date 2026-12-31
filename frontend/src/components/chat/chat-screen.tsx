@@ -9,6 +9,8 @@ import { ChatApiError, askLegalAssistantStream, chatUsesBackend, failedFields, s
 import { balanceAfterFailure, creditsLabel, newQuestionKey } from "@/lib/chat/credits";
 import { useCredits } from "@/lib/chat/use-credits";
 import { useAuth } from "@/lib/auth/auth-context";
+import { saveLawyerRequest } from "@/lib/guest/lawyer-request";
+import { refreshGuestSession } from "@/lib/guest/session";
 import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy, intakeErrorMessage } from "@/lib/intake/copy";
 import { Button } from "@/components/ui";
@@ -52,7 +54,7 @@ function isAnswer(m: ChatMessage) {
 
 /**
  * Guest mode (SCRUM-539): questions go to /guest with the guest token, and
- * "Request a lawyer" is not offered here (it needs an account, SCRUM-540).
+ * "Request a lawyer" first asks for an account (#393, SCRUM-540).
  */
 export interface GuestChatOptions {
   token: string;
@@ -149,9 +151,12 @@ export function ChatScreen({
     if (showExhausted && el) el.scrollTo({ top: el.scrollHeight });
   }, [showExhausted]);
 
+  const mountedRef = useRef(false);
   // Clean up abort controller on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       abortControllerRef.current?.abort();
     };
   }, []);
@@ -391,6 +396,18 @@ export function ChatScreen({
     setRequestError(null);
     setRequestRetryable(true);
     setRequestOpen(true);
+    if (guest) {
+      void refreshGuestSession(guest.token).then((active) => {
+        // Already on the login page: a new guest session must not start there.
+        if (!active && mountedRef.current) guest.onSessionInvalid();
+      });
+    }
+  }
+
+  function handleGuestAccount(path: "/login" | "/register?role=client") {
+    saveLawyerRequest(intakeConversationId, messages);
+    setRequestOpen(false); // not still open if they come back
+    router.push(path);
   }
 
   const closeRequestLawyer = useCallback(() => {
@@ -439,7 +456,7 @@ export function ChatScreen({
   return (
     <div className={`flex flex-col ${heightClassName} min-h-[550px] w-full max-w-4xl mx-auto`}>
       {/* Header toolbar */}
-      <div className="flex items-center justify-between border-b border-border/80 pb-3 mb-3 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3 mb-3 shrink-0">
         <div className="flex items-center gap-2.5">
           <span className="flex size-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
             <Scale aria-hidden className="size-5" />
@@ -468,7 +485,7 @@ export function ChatScreen({
 
         {messages.length > 0 ? (
           <div className="flex items-center gap-2">
-            {latestAnswerId && !guest ? (
+            {latestAnswerId ? (
               <Button
                 size="sm"
                 onClick={openRequestLawyer}
@@ -528,7 +545,7 @@ export function ChatScreen({
                 onRetry={showExhausted ? undefined : handleRetry}
                 onRephrase={showExhausted ? undefined : () => setInput(lastQuery)}
                 onRequestLawyer={
-                  message.id === latestAnswerId && !isBusy && !guest ? openRequestLawyer : undefined
+                  message.id === latestAnswerId && !isBusy ? openRequestLawyer : undefined
                 }
                 allowLawyerCta={!guest}
               />
@@ -604,6 +621,7 @@ export function ChatScreen({
         error={requestError}
         canRetry={requestRetryable}
         onConfirm={handleConfirmRequestLawyer}
+        onAccount={guest ? handleGuestAccount : undefined}
         onCancel={closeRequestLawyer}
       />
 

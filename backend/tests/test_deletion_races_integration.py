@@ -22,7 +22,7 @@ from test_request_limits_and_deletion_integration import (  # noqa: F401 (fixtur
 from test_request_send_integration import VALUES, _intake
 
 from app.auth.email_tokens import RESET_PASSWORD, VERIFY_EMAIL, issue_token
-from app.db.models import Case, EmailToken, User, Workflow
+from app.db.models import Case, Conversation, EmailToken, Message, User, Workflow
 
 SECRET = "ملاحظة خاصة عن الموكل"
 
@@ -271,3 +271,72 @@ def test_scrum_560_the_intake_changes_during_the_deletion(calls, review, call) -
     assert deletion.status_code == 200, deletion.text
     assert changed.status_code == 404, changed.text
     assert changed.json() == {"detail": "Intake not found"}
+
+
+# --- Starting an intake: the deletion collects the client's chats and intakes ------
+
+
+def _start_from_saved_chat(calls):
+    with Session(calls.engine) as db:
+        chat = Conversation(user_id=calls.client, type="qa")
+        db.add(chat)
+        db.flush()
+        for sender, content in (("user", SECRET), ("assistant", "إجابة")):
+            db.add(Message(conversation_id=chat.id, sender=sender, content=content))
+        db.commit()
+        body = {"conversation_id": str(chat.id)}
+    return lambda: calls.post(calls.client, "/client/intakes", body)
+
+
+def _start_from_browser_chat(calls):
+    messages = [
+        {"role": "user", "content": SECRET},
+        {"role": "assistant", "content": "إجابة"},
+    ]
+    return lambda: calls.post(calls.client, "/client/intakes", {"messages": messages})
+
+
+STARTS = pytest.mark.parametrize(
+    "start", [_start_from_saved_chat, _start_from_browser_chat]
+)
+
+
+def _chats_left(calls) -> int:
+    with calls.engine.connect() as conn:
+        return conn.scalar(
+            text(
+                "SELECT (SELECT count(*) FROM conversations WHERE user_id = :u) + "
+                "(SELECT count(*) FROM messages WHERE content = :t) + "
+                "(SELECT count(*) FROM workflows WHERE state::text LIKE :like)"
+            ),
+            {"u": calls.client, "t": SECRET, "like": f"%{SECRET}%"},
+        )
+
+
+@STARTS
+@pytest.mark.parametrize("at", [LOCKS_USER, ("DELETE FROM workflows",)])
+def test_scrum_560_an_intake_started_during_the_deletion(calls, start, at) -> None:
+    """The account is gone: the 401 of any later request."""
+    deletion, started = calls.meet(
+        "delete-data", lambda: calls.delete(calls.client), start(calls), at=at
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert started.status_code == 401, started.text
+    assert _chats_left(calls) == 0
+
+
+@STARTS
+@pytest.mark.parametrize(
+    "at", [("INSERT INTO workflows",), ("INSERT INTO audit_events",)]
+)
+def test_scrum_560_a_deletion_while_an_intake_starts(calls, start, at) -> None:
+    """The deletion waits for the whole start, then deletes it too."""
+    started, deletion = calls.meet(
+        "intakes", start(calls), lambda: calls.delete(calls.client), at=at
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert started.status_code == 201, started.text
+    assert started.json()["status"] == "running"
+    assert _chats_left(calls) == 0

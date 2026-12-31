@@ -173,7 +173,7 @@ async def take_turn(
         max_questions=max_questions,
     )
 
-    run = get_run(session, run_id, lock=True, actor_id=actor_id)
+    run = get_run(session, run_id, lock=True, lock_actor_id=actor_id)
     try:
         _ensure_open(run)
         if len(intake_state(run)["turns"]) != seen_turns:
@@ -271,7 +271,7 @@ def close_if_abandoned(
     """
     if not is_abandoned(run, after=after, now=now):
         return run
-    run = get_run(session, run.id, lock=True, actor_id=actor_id)
+    run = get_run(session, run.id, lock=True, lock_actor_id=actor_id)
     if not is_abandoned(run, after=after, now=now):  # someone answered meanwhile
         session.rollback()
         return run

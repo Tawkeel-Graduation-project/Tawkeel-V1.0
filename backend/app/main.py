@@ -8,6 +8,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from services.accounts.live import AccountDeletedError
 from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
 from services.llm.fallback import FallbackProvider, warn_if_unreachable
@@ -140,6 +141,17 @@ async def budget_exceeded_handler(_request: Request, exc: BudgetExceededError):
             }
         },
         headers=headers,
+    )
+
+
+@app.exception_handler(AccountDeletedError)
+async def account_deleted_handler(_request: Request, _exc: AccountDeletedError):
+    """The user deleted their data after this request signed in (SCRUM-560):
+    the 401 their next request gets."""
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "Could not validate credentials"},
+        headers={"WWW-Authenticate": "Bearer"},
     )
 
 

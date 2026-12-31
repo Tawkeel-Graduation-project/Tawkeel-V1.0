@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "tawkeel",
+  "name": "tawkeel-v1-0",
   "main": ".open-next/worker.js",
   "compatibility_date": "2026-12-30",
   "compatibility_flags": ["nodejs_compat"],

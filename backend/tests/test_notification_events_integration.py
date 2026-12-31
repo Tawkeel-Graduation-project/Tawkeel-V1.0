@@ -272,7 +272,7 @@ def test_approval_notifies_the_lawyer_once(api, db, path) -> None:
 
     [item] = _feed(api, lawyer)
     assert item["type"] == "verification_approved"
-    assert item["link"] == "/lawyer/profile"
+    assert item["link"] == "/lawyer/verification"
     assert item["target_id"] == str(profile.id)
     # A replay (409 for the queue, a no-op for /verify) emits nothing new.
     act_as(admin)
@@ -298,5 +298,5 @@ def test_a_rejection_carries_the_code_never_the_note(api, db) -> None:
     assert item["type"] == "verification_rejected"
     assert REJECTION_LINES["mismatch_name"] in item["message"]
     assert NOTE not in item["message"] and NOTE not in str(row.params)
-    assert item["link"] == "/lawyer/profile"
+    assert item["link"] == "/lawyer/verification"
     assert _rows(db, admin) == []

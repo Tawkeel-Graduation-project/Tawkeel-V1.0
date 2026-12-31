@@ -166,7 +166,9 @@ def link_for(notification: Notification, role: str) -> str:
             return f"/lawyer/requests/{target_id}"
         if target == TargetType.CASE and target_id:
             return f"/lawyer/cases/{target_id}"
-        if target in (TargetType.VERIFICATION, TargetType.PROFILE):
+        if target == TargetType.VERIFICATION:
+            return "/lawyer/verification"
+        if target == TargetType.PROFILE:
             return "/lawyer/profile"
         return "/lawyer"
     return "/"

@@ -18,6 +18,9 @@
  * POST {API}/guest/chat and /guest/chat/stream, with the guest token
  * (lib/guest/session.ts). A guest 401 is `guest_session_invalid` and a 403
  * `notice_required` means the guest notice must be accepted (again).
+ *
+ * Credits (SCRUM-543, docs/credits.md): every question carries an
+ * `Idempotency-Key`, and `started` and `reply` carry `credits_remaining`.
  */
 
 import type { ChatClaim, ChatErrorType, ChatMessage, ChatNotice, ChatReplyKind, Citation } from "./types";
@@ -60,6 +63,7 @@ interface ReplyResponse {
 
 interface ChatResponse {
   conversation_id: string;
+  credits_remaining?: number | null;
   reply: ReplyResponse;
 }
 
@@ -130,7 +134,11 @@ export type ChatApiErrorKind =
   | "service"
   // Guests only (SCRUM-539): the session ended / the notice is not accepted.
   | "guest_session_invalid"
-  | "notice_required";
+  | "notice_required"
+  // SCRUM-543: no free questions left (402) / this Idempotency-Key was
+  // already charged (409).
+  | "credits_exhausted"
+  | "duplicate_request";
 
 /**
  * Thrown when no answer came back. `message` is the kind: "network",
@@ -147,10 +155,21 @@ export class ChatApiError extends Error {
     public messageAr?: string,
     public retryable?: boolean,
     public code?: string,
+    /** credits_exhausted only: when an account's questions renew. */
+    public resetsAt: string | null = null,
   ) {
     super(kind);
   }
 }
+
+/**
+ * 409 duplicate_request: an earlier try reached the server, and its answer
+ * can't be read back here (no endpoint returns saved messages). A retry is
+ * sent as a new question, so the text says it counts as one.
+ */
+export const DUPLICATE_TITLE_AR = "وصلنا هذا السؤال من قبل";
+export const DUPLICATE_MESSAGE_AR =
+  "ربما حُسب السؤال من رصيدك دون أن تظهر لك إجابته. إعادة المحاولة ترسله كسؤال جديد يُحسب من رصيدك.";
 
 /** The error fields of the assistant message when no answer came back. */
 export type FailedFields = Required<Pick<ChatMessage, "errorType" | "errorMessage">> &
@@ -187,6 +206,14 @@ export function failedFields(err: unknown): FailedFields {
       notice: { kind: "temporarily_unavailable", message: CONSENT_REQUIRED_MESSAGE_AR, retryable: false, showLawyerCta: false },
     };
   }
+  if (kind === "duplicate_request") {
+    return {
+      errorType: "general",
+      errorMessage: DUPLICATE_MESSAGE_AR,
+      errorTitle: DUPLICATE_TITLE_AR,
+      notice: { kind: "temporarily_unavailable", message: DUPLICATE_MESSAGE_AR, retryable: true, showLawyerCta: false },
+    };
+  }
   if (kind === "notice_required") {
     return { errorType: "general", errorMessage: GUEST_NOTICE_REQUIRED_AR };
   }
@@ -217,6 +244,7 @@ interface ServiceError {
   code?: unknown;
   message_ar?: unknown;
   retryable?: unknown;
+  resets_at?: unknown;
 }
 
 /** A backend-explained failure, or null if `data` isn't one. Exported for tests. */
@@ -249,7 +277,15 @@ export async function failure(res: Response): Promise<ChatApiError> {
   let explained: ChatApiError | null = null;
   try {
     const body = (await res.clone().json()) as { detail?: ServiceError };
-    explained = serviceError(body?.detail);
+    const detail = body?.detail;
+    explained = serviceError(detail);
+    if (res.status === 402 && detail?.code === "credits_exhausted") {
+      const resetsAt = typeof detail.resets_at === "string" ? detail.resets_at : null;
+      return new ChatApiError("credits_exhausted", explained?.messageAr, false, "credits_exhausted", resetsAt);
+    }
+    if (res.status === 409 && detail?.code === "duplicate_request") {
+      return new ChatApiError("duplicate_request", explained?.messageAr, true, "duplicate_request");
+    }
   } catch {
     /* not JSON */
   }
@@ -258,13 +294,25 @@ export async function failure(res: Response): Promise<ChatApiError> {
   return new ChatApiError("general");
 }
 
+export interface ChatAnswer {
+  conversationId: string;
+  fields: AssistantFields;
+  /** Free questions left, any refund included; null when unlimited. */
+  creditsRemaining?: number | null;
+}
+
+/**
+ * `idempotencyKey`: a new UUID per question, and the same one when resending
+ * a question that got no answer, so it is never charged twice.
+ */
 export async function askLegalAssistant(
   question: string,
   conversationId: string | null,
   token: string | null,
   signal?: AbortSignal,
   audience: ChatAudience = "client",
-): Promise<{ conversationId: string; fields: AssistantFields }> {
+  idempotencyKey?: string,
+): Promise<ChatAnswer> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}/${audience}/chat`, {
@@ -273,6 +321,7 @@ export async function askLegalAssistant(
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       },
       body: JSON.stringify({ question, ...(conversationId ? { conversation_id: conversationId } : {}) }),
     });
@@ -282,12 +331,16 @@ export async function askLegalAssistant(
   }
   if (!res.ok) throw await failure(res);
   const data = (await res.json()) as ChatResponse;
-  return { conversationId: data.conversation_id, fields: toAssistantFields(data.reply) };
+  return {
+    conversationId: data.conversation_id,
+    fields: toAssistantFields(data.reply),
+    creditsRemaining: data.credits_remaining,
+  };
 }
 
 export interface StreamHandlers {
-  /** The conversation the question was saved in (sent first). */
-  onStarted?: (conversationId: string) => void;
+  /** The conversation the question was saved in and the balance after charging it (sent first). */
+  onStarted?: (conversationId: string, creditsRemaining?: number | null) => void;
   /** One more sentence of the answer, already checked against the sources. */
   onClaim?: (claim: ChatClaim) => void;
 }
@@ -303,7 +356,8 @@ export async function askLegalAssistantStream(
   handlers: StreamHandlers,
   signal?: AbortSignal,
   audience: ChatAudience = "client",
-): Promise<{ conversationId: string; fields: AssistantFields }> {
+  idempotencyKey?: string,
+): Promise<ChatAnswer> {
   let res: Response;
   try {
     res = await fetch(`${API_URL}/${audience}/chat/stream`, {
@@ -312,6 +366,7 @@ export async function askLegalAssistantStream(
       headers: {
         "Content-Type": "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       },
       body: JSON.stringify({ question, ...(conversationId ? { conversation_id: conversationId } : {}) }),
     });
@@ -344,14 +399,14 @@ export async function askLegalAssistantStream(
         buffer = buffer.slice(newline + 1);
         if (!line) continue;
         const event = JSON.parse(line) as
-          | { type: "started"; conversation_id: string }
+          | { type: "started"; conversation_id: string; credits_remaining?: number | null }
           | { type: "claim"; claim: { text: string; source_ids: string[]; supported: boolean } }
-          | { type: "reply"; reply: ReplyResponse }
+          | { type: "reply"; reply: ReplyResponse; credits_remaining?: number | null }
           // The model failed after the answer started: a short Arabic message.
           | { type: "error"; error: ServiceError };
         if (event.type === "started") {
           started = event.conversation_id;
-          handlers.onStarted?.(started);
+          handlers.onStarted?.(started, event.credits_remaining);
         } else if (event.type === "claim") {
           handlers.onClaim?.({
             text: event.claim.text,
@@ -359,7 +414,11 @@ export async function askLegalAssistantStream(
             supported: event.claim.supported,
           });
         } else if (event.type === "reply") {
-          return { conversationId: started, fields: toAssistantFields(event.reply) };
+          return {
+            conversationId: started,
+            fields: toAssistantFields(event.reply),
+            creditsRemaining: event.credits_remaining,
+          };
         } else if (event.type === "error") {
           throw serviceError(event.error) ?? new ChatApiError("general");
         }

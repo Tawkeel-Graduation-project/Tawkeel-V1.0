@@ -55,6 +55,7 @@ DECISION_KEYS = {
     "intake_id",
     "responded_at",
     "case_id",
+    "declined_by_system",
 }
 
 

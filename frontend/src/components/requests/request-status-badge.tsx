@@ -1,27 +1,28 @@
 import { CheckCircle2, Clock, Send, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui";
 import {
-  REQUEST_STATUS_LABELS,
+  LAWYER_REQUEST_STATUS_LABELS,
   REQUEST_STATUS_TONES,
-  type RequestStatus,
+  type LawyerRequestStatus,
 } from "@/lib/requests/status";
 
-const ICONS: Record<RequestStatus, typeof Send> = {
+const ICONS: Record<LawyerRequestStatus, typeof Send> = {
   sent: Send,
   pending: Send,
   accepted: CheckCircle2,
   declined: XCircle,
   expired: Clock,
   cancelled: XCircle,
+  closed: XCircle,
 };
 
 /** Colored badge for a request's status (SCRUM-349). */
-export function RequestStatusBadge({ status, label }: { status: RequestStatus; label?: string }) {
+export function RequestStatusBadge({ status, label }: { status: LawyerRequestStatus; label?: string }) {
   const Icon = ICONS[status];
   return (
-    <Badge tone={REQUEST_STATUS_TONES[status]} data-request-status={status}>
+    <Badge tone={status === "closed" ? "neutral" : REQUEST_STATUS_TONES[status]} data-request-status={status}>
       <Icon aria-hidden className="size-3" />
-      {label ?? REQUEST_STATUS_LABELS[status]}
+      {label ?? LAWYER_REQUEST_STATUS_LABELS[status]}
     </Badge>
   );
 }

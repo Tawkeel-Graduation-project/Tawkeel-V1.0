@@ -42,8 +42,12 @@ All routes need a signed-in user (any role) and the current terms and privacy co
 | `request_expired` | client, lawyer | request | the lawyer's to the client; the client's to the lawyer only once accepted |
 | `request_cancelled` | lawyer | request | only once accepted |
 | `request_lawyer_unavailable` | client | request | no (the platform declined it: the lawyer was unverified or deleted their data; no reason, no blame) |
+| `meeting_booked` | lawyer | request | the client's |
+| `meeting_cancelled` | the party who did not cancel | request; none if the client deleted their account | the other party's; no name if the account was deleted |
 | `verification_approved` | lawyer | verification (their profile) | no |
 | `verification_rejected` | lawyer | verification (their profile) | no; one short line per reason code (`params.reason_code`), never the admin's note |
+
+The two meeting types also store the meeting's start (`params.starts_at`) and end with it, in Egypt time: "الموعد: الاثنين ١١ يناير ٢٠٢٧، ١٠:٠٠ ص." They say nothing about the case.
 
 Names are looked up when the notification is read, so the rule follows the request's current status, and once a user deletes their data (SCRUM-560) their name disappears from everyone's notifications, which fall back to the wording without a name. Target types: `request`, `case`, `intake`, `verification`, `profile`.
 
@@ -51,7 +55,7 @@ Names are looked up when the notification is read, so the rule follows the reque
 
 | Target | Client | Lawyer |
 |---|---|---|
-| request | `/client/requests/{intake_id}` (`/client/requests` for old requests with no intake) | `/lawyer/requests/{request_id}` |
+| request | `/client/requests/{intake_id}` (`/client/requests` for old requests with no intake) | `/lawyer/requests/{request_id}` (`/lawyer` if the client deleted their account) |
 | case | `/client` | `/lawyer/cases/{case_id}` |
 | intake | `/client/requests/{intake_id}` | `/lawyer` |
 | verification, profile | `/client/profile` | `/lawyer/profile` |
@@ -69,6 +73,10 @@ Every notification is written in the **same transaction** as the change it repor
 | Request sent (`POST /client/intakes/{id}/send`, also a re-send) | `services.requests.send.send_request` | lawyer | `request_received` | `/lawyer/requests/{request_id}` |
 | Lawyer accepts | `transition_request` → accepted | client | `request_accepted` | `/client/requests/{intake_id}` |
 | Lawyer declines | `transition_request` → declined | client | `request_declined` | `/client/requests/{intake_id}` |
+| Client books (`POST /client/requests/{id}/meeting`) | `services.meetings.service.book_meeting` | lawyer | `meeting_booked` | `/lawyer/requests/{request_id}` |
+| Client or lawyer cancels a meeting | `services.meetings.service.cancel_meeting` | the other party | `meeting_cancelled` | as above, per role |
+| Client deletes their data with a meeting to come | `services.security.deletion` | lawyer | `meeting_cancelled` | `/lawyer` |
+| Lawyer deletes their data with a meeting to come | `services.security.deletion` | client | `meeting_cancelled` | `/client/requests/{intake_id}` |
 | Platform declines (lawyer unverified, or the lawyer deleted their data) | `decline_sent_requests` → `transition_request(by_system=True)` | client | `request_lawyer_unavailable` | `/client/requests/{intake_id}` |
 | Request expires (`scripts.expire_requests`, SCRUM-575) | `transition_request` → expired | client and lawyer | `request_expired` | as above, per role |
 | Client cancels (`POST /client/requests/{id}/cancel`, SCRUM-575) | `transition_request` → cancelled | lawyer | `request_cancelled` | `/lawyer/requests/{request_id}` |
@@ -76,5 +84,3 @@ Every notification is written in the **same transaction** as the change it repor
 | Verification rejected | `services.lawyers.verification.reject` | lawyer | `verification_rejected` | `/lawyer/profile` |
 
 Every status change of a request goes through `services.requests.service.transition_request`, so the cancel and expiry flows notify without code of their own. Unverifying a lawyer sends the lawyer nothing (only their clients hear, through `request_lawyer_unavailable`).
-
-**Booking (SCRUM-381, not built):** no booking code exists, so nothing is emitted. When it lands, add its types to `NotificationType` (the marked place in `services/notifications/types.py`), their templates and targets, a migration for the type CHECK, and call `notify` in the same transaction as each booking change, for the other party only.

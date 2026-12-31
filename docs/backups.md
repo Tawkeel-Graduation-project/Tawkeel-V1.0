@@ -8,7 +8,7 @@ Every day one script makes an encrypted backup of the database and the lawyers' 
 
 | Needed | Where it is | In the backup? |
 |---|---|---|
-| The database, with the `vector` extension (pgvector) | `db`, PostgreSQL 17 | Yes: `database.dump.age` |
+| The database, with the `vector` (pgvector) and `btree_gist` extensions | `db`, PostgreSQL 17 | Yes: `database.dump.age` |
 | The verification images (already encrypted by the app) | `VERIFICATION_STORAGE_DIR` | Yes: `images.tar.age` |
 | `deletions.json`: what was deleted, so it does not come back | `BACKUP_DIR` | Next to it, copied every 10 minutes |
 | `VERIFICATION_ENCRYPTION_KEY`: without it no image can be opened | `.env` on the server | **No. Keep it in the password manager** |

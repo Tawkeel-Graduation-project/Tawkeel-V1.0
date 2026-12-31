@@ -34,6 +34,7 @@ by the contract tests (section 4).
 | 11 | Client sees the status | `/client/requests`, `/client/requests/{id}` | `intake/api.ts` `listClientRequests`, `getIntake` | `GET /client/requests`, `GET /client/intakes/{id}` | `test_request_status_integration` |
 | — | Cancel an unanswered request, or it expires (SCRUM-575) | screen: SCRUM-576 | — | `POST /client/requests/{id}/cancel`, `scripts.expire_requests` (`docs/request-expiry.md`) | `test_request_cancel_expiry_integration` |
 | 12 | Case opened | `/lawyer/cases`, `/lawyer/cases/{id}` | `lawyer/cases.ts` | `GET /lawyer/cases`, `GET /lawyer/cases/{id}`, `PATCH /lawyer/cases/{id}/notes` | `test_case_creation`, `test_case_creation_integration` |
+| — | Book or cancel a meeting (SCRUM-381, SCRUM-506) | screens: SCRUM-383, SCRUM-506 | — | `POST /client/requests/{id}/meeting`, `POST /client/meetings/{id}/cancel`, `POST /lawyer/meetings/{id}/cancel` (`docs/meetings.md`) | `test_meetings_integration`, `test_meeting_races_integration` |
 | 13 | Audit trail | `/client/requests/{id}`, `/lawyer/requests/{id}`, `/lawyer/cases/{id}` | `audit/timeline.ts` | `GET /audit/timeline?request_id=` or `?case_id=` | `test_audit_timeline`, `test_audit_timeline_integration`, `test_audit_service` |
 | — | Ownership on every step | — | `403` and `404` shown the same | all `/client/*`, `/lawyer/*`, `/audit/*` | `test_ownership`, `test_security_authorization`, `test_rbac_middleware` |
 

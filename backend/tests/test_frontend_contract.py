@@ -38,6 +38,7 @@ from services.lawyers.verification_states import (
     RejectionReason,
     VerificationStatus,
 )
+from services.meetings.service import MeetingError
 from services.requests.states import RequestStatus
 from services.security.verification_storage import (
     DOC_KINDS,
@@ -49,6 +50,7 @@ from app.auth.schemas import MAX_PASSWORD_LENGTH, UserRegister
 from app.core.versioning import without_version
 from app.lawyer.router import UPLOAD_TYPES
 from app.main import app
+from app.meetings.router import MESSAGES_AR
 
 FRONTEND_LIB = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib"
 needs_frontend = pytest.mark.skipif(
@@ -87,6 +89,7 @@ _LAWYER_PROFILE = (
     "verified",
     "bar_card_number",
 )
+_MEETING_READS = ("id", "request_id", "starts_at", "ends_at", "status")
 _VERIFICATION_STATE = (
     "status",
     "submitted_at",
@@ -637,6 +640,48 @@ FRONTEND_CALLS: tuple[Call, ...] = (
 )
 
 
+# Agreed with the screens that are not built yet (docs/meetings.md). When a screen
+# is, give its call the real file and move it up.
+AGREED_CALLS = [
+    Call(
+        "SCRUM-383",
+        "POST",
+        "/client/requests/{request_id}/meeting",
+        201,
+        sends=("starts_at",),
+        reads=_MEETING_READS,
+    ),
+    Call(
+        "SCRUM-383",
+        "GET",
+        "/client/requests/{request_id}",
+        200,
+        reads=tuple(f"meeting.{field}" for field in _MEETING_READS),
+    ),
+    *(
+        Call(
+            "SCRUM-506",
+            "POST",
+            f"/{side}/meetings/{{meeting_id}}/cancel",
+            200,
+            reads=_MEETING_READS,
+        )
+        for side in ("client", "lawyer")
+    ),
+    *(
+        Call(
+            "SCRUM-506",
+            "GET",
+            f"/{side}/requests",
+            200,
+            reads=tuple(f"meeting.{field}" for field in _MEETING_READS),
+        )
+        for side in ("client", "lawyer")
+    ),
+]
+CALLS = [*FRONTEND_CALLS, *AGREED_CALLS]
+
+
 def _call_id(call: Call) -> str:
     return f"{call.method} {call.path}"
 
@@ -704,7 +749,7 @@ def _json_schema(container: dict[str, Any]) -> dict[str, Any] | None:
 # --- Each frontend call exists and returns what the frontend reads ----------
 
 
-@pytest.mark.parametrize("call", FRONTEND_CALLS, ids=_call_id)
+@pytest.mark.parametrize("call", CALLS, ids=_call_id)
 def test_route_exists_with_method(call: Call) -> None:
     paths = _spec()["paths"]
     assert call.path in paths, f"{call.source} calls {call.path}: route missing"
@@ -713,7 +758,7 @@ def test_route_exists_with_method(call: Call) -> None:
     )
 
 
-@pytest.mark.parametrize("call", FRONTEND_CALLS, ids=_call_id)
+@pytest.mark.parametrize("call", CALLS, ids=_call_id)
 def test_success_status_matches_frontend(call: Call) -> None:
     documented = {
         code for code in _operation(call)["responses"] if code.startswith("2")
@@ -724,7 +769,7 @@ def test_success_status_matches_frontend(call: Call) -> None:
     )
 
 
-@pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.sends], ids=_call_id)
+@pytest.mark.parametrize("call", [c for c in CALLS if c.sends], ids=_call_id)
 def test_backend_accepts_body_fields_frontend_sends(call: Call) -> None:
     body = _operation(call).get("requestBody")
     assert body is not None, f"{_call_id(call)} takes no JSON body"
@@ -734,7 +779,7 @@ def test_backend_accepts_body_fields_frontend_sends(call: Call) -> None:
     assert not missing, f"{call.source} sends {missing} to {_call_id(call)}"
 
 
-@pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.sends], ids=_call_id)
+@pytest.mark.parametrize("call", [c for c in CALLS if c.sends], ids=_call_id)
 def test_frontend_sends_every_required_body_field(call: Call) -> None:
     """A field the backend requires but the frontend never sends is a 422 on
     every call (SCRUM-559: sign-up broke when register gained the consents)."""
@@ -747,7 +792,7 @@ def test_frontend_sends_every_required_body_field(call: Call) -> None:
     )
 
 
-@pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.query], ids=_call_id)
+@pytest.mark.parametrize("call", [c for c in CALLS if c.query], ids=_call_id)
 def test_backend_accepts_query_params_frontend_sends(call: Call) -> None:
     accepted = {
         p["name"] for p in _operation(call).get("parameters", []) if p["in"] == "query"
@@ -756,7 +801,7 @@ def test_backend_accepts_query_params_frontend_sends(call: Call) -> None:
     assert not missing, f"{call.source} sends ?{missing} to {_call_id(call)}"
 
 
-@pytest.mark.parametrize("call", [c for c in FRONTEND_CALLS if c.reads], ids=_call_id)
+@pytest.mark.parametrize("call", [c for c in CALLS if c.reads], ids=_call_id)
 def test_response_has_fields_frontend_reads(call: Call) -> None:
     response = _operation(call)["responses"][str(call.status)]
     schema = _json_schema(response)
@@ -874,6 +919,13 @@ def test_frontend_handles_every_request_status() -> None:
 
 
 @needs_frontend
+def test_scrum_381_every_refusal_is_documented_and_has_a_message() -> None:
+    documented = (FRONTEND_LIB.parents[2] / "docs" / "meetings.md").read_text("utf-8")
+    assert set(MESSAGES_AR) == set(MeetingError)
+    for code in (*MeetingError, "booking_limit", "block_overlaps_meetings"):
+        assert f"`{code}`" in documented, code
+
+
 def test_scrum_381_the_timeline_names_every_meeting_event() -> None:
     timeline = FRONTEND_LIB.parent / "components" / "audit" / "activity-timeline.tsx"
     source = timeline.read_text(encoding="utf-8")

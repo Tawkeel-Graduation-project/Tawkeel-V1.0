@@ -1,6 +1,6 @@
 # Usage counts
 
-How many people ask, sign up, send a request and get a lawyer, for the business model (SCRUM-603). The numbers come from two read-only queries in [backend/scripts/analytics.sql](../backend/scripts/analytics.sql), over rows the app already keeps. Nothing extra is recorded about anyone: no analytics table, no cookies, no outside service.
+How many people ask, sign up, send a request, get a lawyer and book a meeting, for the business model (SCRUM-603). The numbers come from two read-only queries in [backend/scripts/analytics.sql](../backend/scripts/analytics.sql), over rows the app already keeps. Nothing extra is recorded about anyone: no analytics table, no cookies, no outside service.
 
 **Don't publish or share the daily numbers.** On a day with one sign-up or one acceptance, the date alone can point to a person. Share totals for a month or more, and leave out any count below 10.
 
@@ -16,11 +16,12 @@ A day is a day in Cairo, summer time included. Each thing counts once, on the da
 | `sign_up` | `client`, `lawyer` | An account that was created. The email may not be verified yet, and a lawyer may not be approved yet | A sign-up that failed. Admins and the system user |
 | `lawyer_request` | `client` | A request sent to a lawyer. Sending the same intake to another lawyer after a decline is a new request | A refused or failed send. What happens to it later (declined, expired, cancelled) changes nothing |
 | `acceptance` | `lawyer` | A request a lawyer accepted | A refused or failed accept |
+| `booking` | `client` | A meeting that was booked ([meetings.md](meetings.md)). After a cancellation, a new booking counts again | A refused or failed booking, or the same one sent twice. A later cancellation changes nothing |
 
 - **Credits used and questions answered are the same number today,** because a question costs one credit. They are counted separately, so both stay right if a question ever costs more.
 - **A cut-off stream** counts once the app has handed over the first part of the answer, exactly when the credit is kept ([credits.md](credits.md)).
 - **A question still being answered** counts until it is given back, so today's number can still go down a little. Use days that are over.
-- **Demo accounts** (every `.test` address, from `scripts.seed`) are left out. Nobody can sign up with such an address. Demo and real accounts can't send each other requests (SCRUM-443). In rows from before that, a demo client's request to a real lawyer counts nowhere, and a real client's request to a demo lawyer counts as sent, not as accepted. **Test accounts made with a normal email address count like real ones:** the code cannot tell them apart.
+- **Demo accounts** (every `.test` address, from `scripts.seed`) are left out. Nobody can sign up with such an address. Demo and real accounts can't send each other requests (SCRUM-443). In rows from before that, a demo client's request to a real lawyer counts nowhere, and a real client's request to a demo lawyer counts as sent (and booked), not as accepted. **Test accounts made with a normal email address count like real ones:** the code cannot tell them apart.
 
 ## Run the queries
 
@@ -36,6 +37,7 @@ The first result has one row per day, event and `who`; a day without an event ha
     day     |       event       |   who   | count
 ------------+-------------------+---------+-------
  2026-11-01 | acceptance        | lawyer  |    13
+ 2026-11-01 | booking           | client  |     9
  2026-11-01 | credits_used      | account |   320
  2026-11-01 | credits_used      | guest   |   123
  2026-11-01 | lawyer_request    | client  |    24
@@ -51,6 +53,7 @@ The first result has one row per day, event and `who`; a day without an event ha
     3 | question_answered | account |  8977
     4 | lawyer_request    | client  |   653
     5 | acceptance        | lawyer  |   415
+    6 | booking           | client  |   301
 ```
 
 On a made-up year (223,000 ledger rows, 263,000 audit events, 5,400 users) each query took 1.0 to 1.7 seconds. They read whole tables, so run them by hand, not from a page.
@@ -86,8 +89,8 @@ Inside the `db` container no password is asked. To connect from anywhere else, s
 ## Changing the queries
 
 - **The definitions are in the file twice,** once per query. Change both; a test compares them.
-- **Renaming** `request.created`, `request.accepted`, a ledger reason or the ledger keys fails `tests/test_analytics_integration.py`. Without that, a count would silently drop to zero. Old rows keep the old name, so the queries then need both.
-- **Bookings (SCRUM-381, not built):** nothing creates a meeting yet, so there is no count. Don't count `meetings` rows: delete-my-data deletes them, and they don't say when the booking was made. Write an audit event (for example `meeting.booked`) in the same transaction as the booking, then add it to `events` in both queries, as step 6 of the funnel, and to the tests.
+- **Renaming** `request.created`, `request.accepted`, `meeting.booked`, a ledger reason or the ledger keys fails `tests/test_analytics_integration.py`. Without that, a count would silently drop to zero. Old rows keep the old name, so the queries then need both.
+- **Don't count `meetings` rows for bookings.** Delete-my-data deletes them. The audit event `meeting.booked` stays.
 - **Browser events (SCRUM-604):** the backend has no endpoint and no table for them. Agree on what is needed before starting, for example which events, and why these counts are not enough.
 
 **Move to a table of hourly counts** (an hour, an event, `who`, a number, filled by a scheduled script from these queries) when one of these is true: ledger or audit rows will be deleted after some time, someone needs the numbers without access to the real tables, or the queries become too slow.

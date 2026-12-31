@@ -7,7 +7,7 @@ SCRUM-510 asks for laws beyond labour, so the assistant isn't labour-only. This 
 | Consumer Protection Law 181/2018 (قانون حماية المستهلك) | `consumer-181-2018.jsonl` | 81 (5 issuing + 76) |
 | Personal Data Protection Law 151/2020 (قانون حماية البيانات الشخصية) | `personal-data-151-2020.jsonl` | 56 (7 issuing + 49) |
 
-The Civil Code is part 2, [below](#civil-code-scrum-510-part-2). Personal status, rent and commercial laws are **not done**.
+The Civil Code is part 2, [below](#civil-code-scrum-510-part-2). The personal status laws are part 3, [at the end](#personal-status-laws-scrum-510-part-3). Rent and commercial laws are **not done**.
 
 ## How to load
 
@@ -63,7 +63,7 @@ Full output: `backend/data/eval/results/retrieval_consumer_personal.json` and `r
 ## Not done yet
 
 1. Decide with the team whether to load these two laws on the shared database before the January demo. The numbers above say it is safe for labour questions.
-2. The other laws in the ticket: personal status, rent and commercial laws.
+2. The other laws in the ticket: rent and commercial laws.
 
 ## Civil Code (SCRUM-510, part 2)
 
@@ -183,4 +183,109 @@ Full output: `backend/data/eval/results/retrieval_*_4laws.json`.
 - **377(1) shows the old 3 years** with a note under it. The sites that give the 1953 wording don't agree on which paragraph it replaced, so it was not copied.
 - **Insurance questions** now need Law 155/2024, which is not in the corpus.
 - **Other laws:** the rent laws and Labour Law 14/2025 override parts of the Civil Code, and its text does not say so. The chat could quote a Civil Code lease or employment rule that doesn't apply.
-- **No lawyer checked the text, and none agreed to the choice of laws.** SCRUM-510 says the laws are "agreed with a lawyer". We have no record of that, so it is still open. Personal status, rent and commercial laws are the ticket's other parts.
+- **No lawyer checked the text, and none agreed to the choice of laws.** SCRUM-510 says the laws are "agreed with a lawyer". We have no record of that, so it is still open. Rent and commercial laws are the ticket's other parts.
+
+## Personal status laws (SCRUM-510, part 3)
+
+Five laws, 203 records, one per article, with the wording in force:
+
+| File | Law | Records |
+|---|---|---|
+| `personal-status-25-1920.jsonl` | Law 25/1920, maintenance | 14 (3 repealed) |
+| `personal-status-25-1929.jsonl` | Decree-law 25/1929: divorce, custody, missing persons | 32 |
+| `personal-status-77-1943.jsonl` | Law 77/1943, inheritance | 51 (2 issuing) |
+| `personal-status-1-2000.jsonl` | Law 1/2000, procedure and khul' | 86 (6 issuing) |
+| `personal-status-10-2004.jsonl` | Law 10/2004, family courts | 20 (5 issuing) |
+
+**Before loading them, check whether the new personal status law has passed.** A 355-article bill was in parliament and [had not passed on 6 December 2026](https://www.cairomubasher.com/262764). If it passes, most of these files are out of date.
+
+### Where the text comes from
+
+- **Gazette scans from [manshurat.org](https://manshurat.org):** 16 files, the five laws and their amendments. Claude typed the text from the page images. No person has checked it.
+- **Check:** each law was compared word by word with copies on law websites, and doubtful differences were settled on the page image.
+- **Amendments merged:** the decree-law of 30-5-1926 and laws 25/1929, 100/1985, 33/1992, 91/2000, 4/2005, 140/2017, 215/2017, 219/2017 and 176/2020. Each changed article has an Arabic note inside its text that names the law and its Gazette issue.
+- **Three Constitutional Court rulings** are noted the same way. The article keeps its printed wording. The rulings were read on websites, not in the Gazette:
+  - 1/2000 art. 21, on proving a divorce ([case 113/26, 2006](https://www.mohamah.net/law/?p=17919))
+  - 25/1929 art. 18 مكررا ثالثا, on housing the children ([case 5/8, 1996](https://manshurat.org/node/21740))
+  - 25/1929 art. 20, on grandparents' visits ([case 37/33, 2013](https://www.mohamah.net/law/?p=17534))
+
+- **Where Law 10/2004 moved the case to the family court**, the article has a note that says so: 11 مكررا ثانيا of 25/1929, and issuing art. 1 and arts 3, 6, 9, 10, 11, 24, 33, 56, 62 and 63 of 1/2000.
+
+### Reading remarks
+
+The 14 records with the flag `reading_remark`, and what was doubtful in the scan:
+
+| Article | What the scan shows, and how it was read |
+|---|---|
+| 25/1920 art. 1 | Printed «منسوب بإساءة استعمال الحق»; read as «مشوب» |
+| 25/1929 art. 8 | Printed «بحث الحكمين» and «ويخطر المحكمة»; read as «بعث» (as in art. 6) and «وتخطر» |
+| 25/1929 art. 11 | Printed «وتبين لهما»; read as «وتبين لها» (the court) |
+| 25/1929 art. 15 | Faded print; a few letters read from context |
+| 25/1929 art. 19 | Faded print; a few letters read from context |
+| 25/1929 art. 20 | Printed «ون علت»; read as «وإن علت» |
+| 25/1929 art. 24 | Faded print; a few letters read from context |
+| 77/1943 art. 8 | Printed «الأخوات لأب الأم» without the comma, and no comma after «الزوج»; both added |
+| 77/1943 art. 27 | Printed «أعلى منهما»; read as «أعلى منها» (the son's daughter) |
+| 77/1943 art. 31 | Fourth group printed «وبنات أبنائه»; read as «وبنات أبنائهم» as in the second and sixth groups |
+| 77/1943 art. 36 | Printed «وما صاب»; read as «وما أصاب» |
+| 77/1943 art. 39 | Printed «مورث أمة»; read as «مورث أمه» |
+| 77/1943 art. 40 | Printed «معتقة»; read as «معتقه» |
+| 1/2000 art. 19 | Printed «فإن اختلف»; read as «فإن اختلفا» |
+
+### Code changes
+
+- **Notes are never cut** (`services/rag/notes.py`). The prompt keeps every «(ملاحظة: …)» whole, on top of `RAG_CHAT_SOURCE_CHARS`, and the API returns them whole in their own field (`citations[].notes`), apart from the law's text (`excerpt`). The source panel shows them outside the quote, as our notes, and an article with a note no longer gets the «تشريع ساري» badges. A repealed article has no quote at all. Before this, the chat could present a rule that a court struck down as current law.
+- **A list stays with the line that introduces it** in the shortened article, such as the order of custody in art. 20. Of a numbered list, the first item stays with that line. If the list opens the article, it stays only when it takes half of the space or less, so it can't push out the sentence that answers the question.
+- **The citation check** (`services/rag/citations.py`):
+  - «18 مكررا ثالثا» is its own article, not article 18. «18 مكرر (ثالثا)» and «18 مكرر 3» are read as the same article. A suffix it doesn't know («18 مكررا (أ)») never passes for «18 مكررا».
+  - When a claim names the law too, the law must match the source's. «المادة 18 من القانون رقم 1 لسنة 2000» is marked unsupported if the source is article 18 of Law 25/1929.
+  - An article of another law is accepted when the claim names that law and the cited text points to the same article, as the notes do («المادة 14 من القانون رقم 10 لسنة 2004»). «المادة 14» alone is still marked unsupported, and so is an article of the law's executive regulations («المادة 14 من اللائحة التنفيذية للقانون…»).
+- `load_corpus.py` drops the heading line of «مكررا» articles too, as it does for the others.
+- `eval_retrieval.py` scored «18 مكررا» as article 18. Now each «مكررا» article is its own article, read by the same function as the citation check. The other question sets have none, so their numbers don't change.
+- `eval_retrieval.py` also reports how often the answer is still in the shortened article. Each question's `answer_text` holds the words that answer it.
+
+### Results (2026-12-31)
+
+`backend/data/eval/retrieval_eval_set_personal_status.jsonl` has 27 questions (`ret-ps01`–`ret-ps27`), most in client wording. Each right article was chosen by reading it, before any results. ret-ps27, on proving an oral divorce (1/2000 art. 21), was added after review: its answer is in our note on the court ruling. All are `lawyer_verified: false`.
+
+"8 laws" is labour, consumer, personal data and these five. "9 laws" adds the Civil Code.
+
+| Questions | Database | Hit@1 | Hit@3 | Hit@5 | Chat: right article in its 3 sources |
+|---|---|---|---|---|---|
+| Personal status (27) | 8 laws | 70% | 81% | 96% | **16/27 (59%)** |
+| Personal status (27) | 9 laws | 70% | 81% | 93% | 15/27 (56%) |
+| Labour 14/2025 (35) | 3 laws → 8 laws | 80% | 91% | 97% | 32/35 → 32/35 |
+| Consumer + personal data (23) | 3 laws → 8 laws | 65% | 91% | 96% | 21/23 → 21/23 |
+| Civil Code (26) | 4 laws → 9 laws | 65% | 85% | 88% | 22/26 → 22/26 |
+
+What this shows:
+
+- **These laws don't hurt the others.** No labour, consumer, personal data or Civil Code question lost its article. In 5 labour questions a personal status article took one of the chat's 3 places, but never the right article's.
+- **The chat answers too few personal status questions.** Of its 11 misses:
+  - **7 are refused**, because the best score is below 0.40. In 4 of them the right article was already in the top 3 (ps07, ps09, ps15, ps16). The questions are in dialect («جوزي اتجوز عليا») and the articles in formal Arabic.
+  - **4 are not refused, but other articles come first.** In ps03, ps17 and ps19 they come mostly from other laws, because the subject is spread over five laws. In ps20 they are neighbours of the right article (73, 74 and 75 before 72).
+- **Raising `RETRIEVAL_MIN_SCORE` to 0.43 (#567) would make it slightly worse:** 9 refused and 15/27. That value was measured on labour questions only.
+- **Hit@k looks inside the right law only,** so it is higher than what the chat gets. It is not an upper limit either: it filters a limited list of nearest articles from all laws, so some questions had fewer than 5 to score (ps16 had 2). A search inside one law could do better.
+
+- **When the chat finds the article, the answer reaches the model:** in all 16 found questions (8 laws). Before lists were kept with their lead-in, ps02 (who has custody after the mother) lost its list.
+
+These numbers are from the re-run on 31-12-2026, after the note on art. 33 and ret-ps27 were added. On the first 26 questions no score changed (15/26 and 14/26).
+
+Full output: `backend/data/eval/results/retrieval_*_8laws.json` and `retrieval_*_9laws.json`.
+
+### Limits
+
+- **Don't load for users yet:** 59% is low, the model can state a struck-down rule (below), and the bill may replace the laws.
+- **3 مكررة of 25/1920 may not be in force.** Law 25/1929 doesn't list it among the repealed articles, but its art. 18 covers the same subject. The record says both; keeping it is our reading.
+- **The list of amendments and rulings may be incomplete.** It comes from web searches and manshurat's pages, not an official register.
+- **Marriage and divorce rules here are for Muslims.** Law 1/2000 (issuing art. 3) sends non-Muslim couples of the same sect to their own rules. Those are not included, and the chat would not know to say so.
+- **Not included:** wills (71/1946), guardianship of property (119/1952) and ministers' decisions.
+- **The model can still state a rule that a court struck down.** The ruling is now in the prompt and on the citation card, but the local models ignore it. In a small check (30-12-2026, the right article given, no search):
+  - Grandparents' visits (art. 20): `qwen2.5:7b` still gave the struck-down limit. `qwen2.5:3b` answered about custody instead.
+  - Proving an oral divorce (1/2000 art. 21): `qwen2.5:3b` still gave the struck-down rule.
+  - With `qwen2.5:3b`, putting the notes first and adding a rule to the prompt didn't fix it, so neither was kept.
+
+  The safe fix is for the app itself to show the ruling next to the answer. That is not built.
+- **Two articles of 1/2000 still name the old courts with no note** (all 80 were searched again on 31-12-2026, after art. 33 was found without one): art. 34 (the judge who permits entering a home) and art. 53 (deadlines that differ by court). Law 10/2004 doesn't say how they apply in the family court.
+- `ret-ps19` is worded badly («طليقي معاه حكم نفقة» should say the wife holds the judgment). It was left as it is, because the results were already in.
+- **No lawyer checked the text, and none agreed to these five laws** or to leaving out wills and guardianship of property. SCRUM-510 says "agreed with a lawyer". We have no record of that, so it is still open.

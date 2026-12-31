@@ -96,6 +96,44 @@ class TestFocusText:
         text = focus_text("أ" * 500 + ". ب", "سؤال", 100)
         assert len(text) <= 101 and text.endswith("…")
 
+    def test_notes_are_kept_whole_on_top_of_the_limit(self) -> None:
+        note = "(ملاحظة: قضت المحكمة (العليا) بعدم دستورية المادة. المصدر: حكم؛ جريدة)"
+        text = focus_text(f"{self.ARTICLE}\n{note}", "إجازة سنوية", 160)
+        assert text == f"{focus_text(self.ARTICLE, 'إجازة سنوية', 160)}\n{note}"
+        short = f"{self.ARTICLE}\n{note}"
+        assert focus_text(short, "س", len(self.ARTICLE)) == short
+        long_start = focus_text("أ" * 500 + f"\n{note}", "س", 100)
+        assert long_start.endswith(f"…\n{note}")
+
+    def test_a_list_stays_with_the_line_that_introduces_it(self) -> None:
+        article = (
+            "تنظم المادة الحضانة. "
+            "تثبت الحضانة على الترتيب التالي:\nالجدة، فالأخت، فالخالة.\n"
+            "تنشر القرارات في الجريدة الرسمية بعد اعتمادها من الوزير المختص."
+        )
+        text = focus_text(article, "ترتيب الحضانة", 100)
+        assert "على الترتيب التالي: الجدة، فالأخت، فالخالة." in text
+        assert "الجريدة الرسمية" not in text
+
+    def test_an_opening_list_leaves_room_for_the_answer(self) -> None:
+        listed = "حق في كذا، " * 84 + "وحق أخير."  # about 930 characters
+        deadline = "ميعاد الاعتراض ثلاثون يوما من تاريخ الإعلان."
+        article = f"تكون الحقوق الآتية:\n{listed}\n{deadline}"
+        assert 900 < len(listed) < 960
+        text = focus_text(article, "ميعاد الاعتراض كام يوم؟", 1000)
+        assert deadline in text
+        assert len(text) <= 1000
+
+    def test_a_list_number_stays_with_its_item(self) -> None:
+        article = (
+            "يجوز الفصل في الحالات الآتية : 1. إذا قدم العامل مستندات مزورة . "
+            "2. إذا أفشى العامل الأسرار . 3. إذا تغيب العامل عن العمل مدة طويلة ."
+        )
+        text = focus_text(article, "أفشى الأسرار", 130)
+        assert "الآتية : 1. إذا قدم" in text
+        assert "2. إذا أفشى العامل الأسرار" in text
+        assert "3." not in text
+
     def test_prompt_uses_focused_text_but_labels_stay(self) -> None:
         context = SourceContext.from_chunks([(Chunk("47", self.ARTICLE), 0.1)])
         focused = focused_context(context, "إجازة سنوية", 160)

@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from services.audit.actions import AuditAction
 from services.workflows import intake as intake_mod
 from services.workflows.intake import (
@@ -21,6 +22,7 @@ from services.workflows.states import WorkflowKind, WorkflowStatus
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
+from app.client.schemas import MAX_MESSAGE_CHARS, IntakeCitation
 from app.db.models import Conversation, Message, User
 from app.db.session import get_db
 from app.main import app
@@ -366,3 +368,12 @@ class TestGetIntakeEndpoint:
         client, _, db = api
         db.scalar.return_value = None
         assert client.get(f"/client/intakes/{uuid.uuid4()}").status_code == 404
+
+
+def test_citation_notes_have_limits() -> None:
+    longest = "م" * MAX_MESSAGE_CHARS
+    assert IntakeCitation(id="S1").notes is None
+    assert len(IntakeCitation(id="S1", notes=[longest] * 20).notes) == 20
+    for notes in ([longest + "م"], ["م"] * 21):
+        with pytest.raises(ValidationError):
+            IntakeCitation(id="S1", notes=notes)

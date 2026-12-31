@@ -5,8 +5,8 @@ the answer, so the chat path makes both smaller and shows the answer as it
 is written:
 
 - ``focus_text``: each article is cut to the sentences that share the most
-  words with the question (its first sentence is always kept), so the model
-  reads less;
+  words with the question (its first sentence and its notes are always kept),
+  so the model reads less;
 - ``MAX_CLAIMS_RULE``: the model is asked for a few short claims;
 - ``ClaimStreamParser``: the model's JSON is read while it is being written,
   and every finished claim is checked against the sources and handed to
@@ -40,6 +40,7 @@ from services.llm.structured import (
 )
 from services.rag.citations import _ground_claim, ground_answer, language_problem
 from services.rag.embedder import normalize_for_embedding
+from services.rag.notes import split_notes
 from services.rag.prompts import build_messages
 from services.rag.schemas import (
     AnswerStatus,
@@ -53,6 +54,9 @@ from services.rag.sources import LabeledSource, SourceContext
 logger = logging.getLogger(__name__)
 
 ELLIPSIS = " … "
+# Raise it when ``focus_text`` changes: answers saved from the old shorter text
+# are then not reused (see ``prompt_version``).
+FOCUS_VERSION = 2
 MAX_CLAIMS_RULE = (
     "11. اكتب {n} ادعاءات على الأكثر. كل ادعاء جملة كاملة بلغة بسيطة يفهمها أي "
     "شخص. لا تقطع جملة المادة ولا تحذف شروطها (إذا، إلا إذا، بشرط، في حالة): "
@@ -78,6 +82,8 @@ FALLBACK_CLARIFICATION = "ممكن توضّح سؤالك أكتر؟ احكي ب�
 # client, such as "هل السؤال ي refer إلى …".
 _LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!؟?؛:])\s+|\n+")
+# A list number cut off from its item: "1." alone.
+_BARE_ITEM_RE = re.compile(r"\d{1,2}\.")
 _WORD_RE = re.compile(r"[\w؀-ۿ]+")
 
 
@@ -99,18 +105,59 @@ def _overlap(sentence_words: set[str], question_words: set[str]) -> int:
     return hits
 
 
+def _sentences(text: str, max_chars: int) -> list[str]:
+    """The text's sentences; a line ending in ":" stays with what it introduces.
+
+    «على الترتيب التالي:» means nothing without its list, and the list rarely
+    shares words with the question. Only the next sentence is joined (of a
+    numbered list, the first item), and only if both fit in ``max_chars``. The
+    article's first sentence is always kept, so with its list it may take half of
+    ``max_chars`` at most: the rest is for what answers the question. A list
+    number («1.») always stays with its item.
+    """
+    parts: list[str] = []
+    for part in _SENTENCE_SPLIT_RE.split(text):
+        part = (part or "").strip()
+        if not part:
+            continue
+        if parts and _BARE_ITEM_RE.fullmatch(parts[-1]):
+            parts[-1] += " " + part
+        else:
+            parts.append(part)
+    joined: list[str] = []
+    for part in parts:
+        room = max_chars // 2 if len(joined) == 1 else max_chars
+        if (
+            joined
+            and joined[-1].endswith(":")
+            and len(joined[-1]) + 1 + len(part) <= room
+        ):
+            joined[-1] += " " + part
+        else:
+            joined.append(part)
+    return joined
+
+
 def focus_text(text: str, question: str, max_chars: int) -> str:
     """The parts of an article most related to the question, in article order.
 
     Text within ``max_chars`` is returned unchanged. Otherwise the first
     sentence (it names the subject) is kept, then the sentences sharing the most
     words with the question, until ``max_chars``. Skipped parts become " … ".
+
+    Notes («(ملاحظة: …)») are always kept whole, on top of ``max_chars``: a note
+    can say that a court struck the rule down.
     """
     if max_chars < 1:
         raise ValueError("max_chars must be at least 1")
-    if len(text) <= max_chars:
+    body, notes = split_notes(text)
+    if len(body) <= max_chars:
         return text
-    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.split(text) if s and s.strip()]
+    return "\n".join([_focus_body(body, question, max_chars), *notes])
+
+
+def _focus_body(text: str, question: str, max_chars: int) -> str:
+    sentences = _sentences(text, max_chars)
     if not sentences:
         return text[:max_chars]
     question_words = _words(question)
@@ -239,11 +286,13 @@ def chat_prompt_start(max_claims: int | None) -> list[LLMMessage]:
 def prompt_version(max_claims: int | None, source_chars: int | None) -> str:
     """Short fingerprint of everything that shapes an answer besides the sources.
 
-    The prompt start (rules, chat rules, JSON schema) and the article length the
-    model reads. Saved answers are reused only under the same fingerprint, so
-    changing a rule never serves answers written under the old one.
+    The prompt start (rules, chat rules, JSON schema), the article length the
+    model reads and how articles are shortened. Saved answers are reused only
+    under the same fingerprint, so changing a rule never serves answers written
+    under the old one.
     """
     text = chat_prompt_start(max_claims)[0].content + f"|chars={source_chars}"
+    text += f"|focus={FOCUS_VERSION}"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 

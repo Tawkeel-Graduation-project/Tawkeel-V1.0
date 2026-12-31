@@ -191,6 +191,10 @@ class IntakeCitation(BaseModel):
     )
     title: str | None = Field(default=None, max_length=500)
     text: str | None = Field(default=None, max_length=MAX_MESSAGE_CHARS)
+    # The editor's notes on the article (repealed, amended, struck down).
+    notes: list[Annotated[str, Field(max_length=MAX_MESSAGE_CHARS)]] | None = Field(
+        default=None, max_length=20
+    )
     url: str | None = Field(default=None, max_length=2000)
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")

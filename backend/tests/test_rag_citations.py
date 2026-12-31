@@ -283,6 +283,55 @@ def test_source_article_number_digits_are_normalized() -> None:
     assert grounded.claims[0].supported
 
 
+@pytest.mark.parametrize(
+    ("text", "supported"),
+    [
+        ("وفقاً للمادة 18 مكررا ثالثا.", True),
+        ("وفقاً للمادة ١٨ مكرراً ثالثاً.", True),
+        ("وفقاً للمادة (18) مكرر ثالثا.", True),
+        ("وفقاً للمادة 18.", False),
+        ("وفقاً للمادة 18 مكررا.", False),
+        ("وفقاً للمادة 18 مكررا ثانيا.", False),
+    ],
+)
+def test_bis_articles_are_told_apart(text: str, supported: bool) -> None:
+    context = SourceContext.from_chunks([_chunk("18 مكررا ثالثا")])
+
+    claim = ground_answer(_answer(("أ", ["S1"]), (text, ["S1"])), context).claims[1]
+
+    assert claim.supported is supported
+
+
+@pytest.mark.parametrize(
+    ("text", "supported"),
+    [
+        ("لا نقض طبقاً للمادة 14 من القانون رقم 10 لسنة 2004.", True),
+        ("لا نقض طبقاً للمادة (١٤) من قانون محاكم الأسرة رقم ١٠ لسنة ٢٠٠٤.", True),
+        ("لا نقض طبقاً للمادة 14.", False),
+        ("لا نقض طبقاً للمادة 14 من القانون رقم 1 لسنة 2000.", False),
+        ("لا نقض طبقاً للمادة 15 من القانون رقم 10 لسنة 2004.", False),
+        ("يراجع المادة 250 من قانون المرافعات.", False),
+        ("المادة 14 من اللائحة التنفيذية للقانون رقم 10 لسنة 2004.", False),
+        ("المادة 14 من لائحة القانون رقم 10 لسنة 2004.", False),
+        ("المادة 14 من قرار وزير العدل بالقانون رقم 10 لسنة 2004.", False),
+        ("المادة 14 من القانون ولائحته التنفيذية رقم 10 لسنة 2004.", False),
+    ],
+)
+def test_another_laws_article_needs_its_law(text: str, supported: bool) -> None:
+    """An article that the cited text itself points to, as in a note."""
+    source = _chunk("62").model_copy(
+        update={
+            "text": "مواعيد النقض. (ملاحظة: لا نقض، مع مراعاة المادة 250 من قانون "
+            "المرافعات. المصدر: المادة 14 من القانون رقم 10 لسنة 2004، الجريدة)"
+        }
+    )
+    context = SourceContext.from_chunks([source])
+
+    claim = ground_answer(_answer(("أ", ["S1"]), (text, ["S1"])), context).claims[1]
+
+    assert claim.supported is supported
+
+
 def test_multiple_sources_one_matching_article_is_supported(
     context: SourceContext,
 ) -> None:
@@ -571,3 +620,89 @@ async def test_non_arabic_output_twice_falls_back_to_answer_failed(
     reply = present_outcome(outcome)
     assert reply.kind == ReplyKind.ANSWER_FAILED
     assert "中" not in reply.model_dump_json()
+
+
+def _card(text: str):
+    context = SourceContext.from_chunks([_chunk("3").model_copy(update={"text": text})])
+    return ground_answer(_answer(("أ", ["S1"])), context).citations[0]
+
+
+def test_card_keeps_the_notes_whole_and_out_of_the_law_text() -> None:
+    note = "قضت المحكمة الدستورية العليا (حكم 5) بعدم دستورية هذه المادة"
+    body = "كلمة " * 200
+
+    card = _card(f"{body}\n(ملاحظة: {note})")
+    assert (card.excerpt, card.notes) == (make_excerpt(body), [note])
+    plain = _card(body)
+    assert (plain.excerpt, plain.notes) == (make_excerpt(body), [])
+
+
+def test_card_of_a_repealed_article_quotes_nothing() -> None:
+    notice = "المادة 3 من القانون رقم 25 لسنة 1920 ملغاة."
+
+    card = _card(f"{notice}\n(ملاحظة: ملغاة بالمادة 24. المصدر: الجريدة)")
+
+    assert card.excerpt == ""
+    assert card.notes == [notice, "ملغاة بالمادة 24. المصدر: الجريدة"]
+    # A law's own words about another repealed article stay law text.
+    own = "تعتبر المادة 3 من القانون رقم 25 لسنة 1920 ملغاة."
+    assert _card(own).excerpt == own
+
+
+@pytest.mark.parametrize(
+    ("named", "source", "supported"),
+    [
+        ("18 مكرر (ثالثا)", "18 مكررا ثالثا", True),
+        ("18 مكرر 3", "18 مكررا ثالثا", True),
+        ("١٨ مكررا (٣)", "18 مكررا ثالثا", True),
+        ("(18) مكرر/3", "18 مكررا ثالثا", True),
+        ("18 مكرر (ثالثا)", "18 مكررا", False),
+        ("18 مكرر 3", "18 مكررا", False),
+        ("18 مكرر 9", "18 مكررا", False),
+        ("18 مكررا (أ)", "18 مكررا", False),
+        ("18 مكررا سابعا", "18 مكررا", False),
+        ("18 مكررا", "18 مكررا", True),
+        ("18 مكررا (الفقرة الثالثة)", "18 مكررا", True),
+        ("18 مكررا، 3 سنوات", "18 مكررا", True),
+    ],
+)
+def test_every_spelling_of_a_bis_article_is_its_own_article(
+    named: str, source: str, supported: bool
+) -> None:
+    context = SourceContext.from_chunks([_chunk(source)])
+    answer = _answer(("أ", ["S1"]), (f"وفقاً للمادة {named}.", ["S1"]))
+
+    assert ground_answer(answer, context).claims[1].supported is supported
+
+
+@pytest.mark.parametrize(
+    ("text", "supported"),
+    [
+        ("المادة 18 من القانون رقم 25 لسنة 1929.", True),
+        ("المادة 18 من المرسوم بقانون رقم ٢٥ لسنة ١٩٢٩.", True),
+        ("المادة 18.", True),
+        # The number after «المعدل بـ» is the amending law's.
+        ("المادة 18 من القانون المعدل بالقانون رقم 100 لسنة 1985.", True),
+        ("المادة 18 من القانون رقم 25 لسنة 1929 المعدل بالقانون 100/1985.", True),
+        ("المادة 18 من القانون رقم 1 لسنة 2000.", False),
+        ("المادة 18 من القانون رقم 25 لسنة 1920.", False),
+    ],
+)
+def test_a_named_law_must_be_the_cited_sources_law(text: str, supported: bool) -> None:
+    chunk = _chunk("18").model_copy(
+        update={"source_name": "المرسوم بقانون الخاص بالأحوال رقم 25 لسنة 1929"}
+    )
+    context = SourceContext.from_chunks([chunk])
+
+    claim = ground_answer(_answer(("أ", ["S1"]), (text, ["S1"])), context).claims[1]
+
+    assert claim.supported is supported
+
+
+def test_a_source_without_a_law_number_is_matched_by_article_only() -> None:
+    chunk = _chunk("18").model_copy(update={"source_name": "الدستور المصري"})
+    answer = _answer(("المادة 18 من القانون رقم 1 لسنة 2000.", ["S1"]))
+
+    grounded = ground_answer(answer, SourceContext.from_chunks([chunk]))
+
+    assert grounded.claims[0].supported

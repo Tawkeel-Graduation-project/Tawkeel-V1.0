@@ -10,7 +10,10 @@ Two steps run after the model answers:
 
 A claim is unsupported when it cites no known source, or when it names an
 article ("مادة 69", "المادة ١١١", "للمادة (47)") whose number is not the
-``article_number`` of any source it cites. Only the singular forms مادة/ماده are
+``article_number`` of any source it cites. «18 مكررا ثالثا» is an article of its
+own, not article 18. If the claim also names the law ("المادة 14 من القانون رقم 10
+لسنة 2004"), the source must be that article of that law, or its text must name
+that same article of that same law. Only the singular forms مادة/ماده are
 recognised; dual and plural forms (المادتين، المواد) are not checked.
 
 One stored notice can cover a block of repealed articles («وكل المواد من 54 إلى 80
@@ -27,6 +30,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 
+from services.rag.notes import law_text_and_notes
 from services.rag.schemas import (
     AnswerStatus,
     Citation,
@@ -46,8 +50,31 @@ ELLIPSIS = "…"
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 # Harakat, superscript alef, and tatweel, which can sit between letters.
 _DIACRITICS_RE = re.compile(r"[ً-ْٰـ]")
-_ARTICLE_RE = re.compile(r"ماد[ةه]\s*(?:رقم\s*)?[(\[]?\s*(\d+)")
-_LEADING_NUMBER_RE = re.compile(r"\d+")
+# «18», «18 مكررا», «18 مكررا ثالثا», «18 مكرر (ثالثا)», «18 مكرر 3», «(18) مكرر»;
+# the tanween is already removed. A suffix outside the list below («مكررا (أ)»,
+# «مكررا 9») stays in the key, so it never passes for the plain «مكررا».
+_BIS_NTH = {"2": "ثاني", "3": "ثالث", "4": "رابع", "5": "خامس"}
+_NUMBER = (
+    r"(?P<number>\d+)"
+    r"(?:\s*[)\]]?\s*(?P<bis>مكرر[اةه]?)\b"
+    r"(?:\s*[)\]]?\s*[-/(\[]?\s*(?:"
+    r"(?P<nth>ثاني|ثالث|رابع|خامس|سادس|سابع|ثامن|تاسع|عاشر)[اةه]?\b"
+    r"|(?P<digit>\d{1,2})(?![\d/])"
+    r"|(?<=[(\[])(?P<letter>[ء-ي])\s*(?=[)\]])"
+    r"))?)?"
+)
+_ARTICLE_RE = re.compile(rf"ماد[ةه]\s*(?:رقم\s*)?[(\[]?\s*{_NUMBER}")
+_SOURCE_ARTICLE_RE = re.compile(_NUMBER)
+# After an article: "من القانون رقم 10 لسنة 2004" (the law's number and year). What
+# follows «من» must be the law itself: an article of its executive regulations
+# («من اللائحة التنفيذية للقانون رقم …») or of a decision is not the law's. The
+# number after «المعدل بالقانون رقم …» is the amending law's, so it doesn't count.
+_OF_LAW_RE = re.compile(
+    r"\s*[)\]]?\s*من\s+(?:القانون|قانون|(?:ال)?مرسوم\s+بقانون)\b"
+    r"(?:(?!لائح|قرار|معدل|مضاف)[^\d.،؛:\n]){0,80}?(\d+)\s*(?:لسنة|/)\s*(\d{4})"
+)
+# The law's number in a stored source name: «قانون العمل رقم 14 لسنة 2025».
+_LAW_NUMBER_RE = re.compile(r"(\d+)\s*(?:لسنة|/)\s*(\d{4})")
 # The block a repeal notice covers, in the law files' own wording.
 _REPEALED_BLOCK_RE = re.compile(
     r"المواد\s+من\s+(\d+)\s+إلى\s+(\d+)[^.\n]{0,80}?\s+ملغاة\b"
@@ -96,48 +123,95 @@ def normalize_digits(text: str) -> str:
     return text.translate(_DIGITS)
 
 
-def _article_key(number: str) -> str:
-    """Compare article numbers without leading zeros ("069" == "69")."""
-    return number.lstrip("0") or "0"
+def _clean(text: str) -> str:
+    return normalize_digits(_DIACRITICS_RE.sub("", text))
+
+
+def _article_key(match: re.Match[str]) -> str:
+    """One spelling per article: "069" is "69", «18 مكرراً ثالثاً» is "18 مكرر ثالث"."""
+    key = match["number"].lstrip("0") or "0"
+    if match["bis"]:
+        digit = match["digit"] and match["digit"].lstrip("0")
+        suffix = match["nth"] or _BIS_NTH.get(digit, digit) or match["letter"]
+        key += " مكرر" + (f" {suffix}" if suffix else "")
+    return key
+
+
+def _law_key(match: re.Match[str]) -> str:
+    """«رقم 10 لسنة 2004» is "10/2004"."""
+    return f"{int(match[1])}/{match[2]}"
+
+
+def article_key(number: str) -> str | None:
+    """One spelling per article number, or None if the text has no number.
+
+    «المادة ٠٦٩» is "69", and «18 مكررا (ثالثا)» and «18 مكرر 3» are «18 مكرر ثالث».
+    ``scripts/eval_retrieval.py`` scores with the same function.
+    """
+    match = _SOURCE_ARTICLE_RE.search(_clean(number))
+    return _article_key(match) if match else None
+
+
+def _named_articles(text: str) -> set[tuple[str, str | None]]:
+    """(article, law) for each مادة/المادة in a text; the law is "10/2004" or None."""
+    cleaned = _clean(text)
+    named: set[tuple[str, str | None]] = set()
+    for match in _ARTICLE_RE.finditer(cleaned):
+        law = _OF_LAW_RE.match(cleaned, match.end())
+        named.add(
+            (_article_key(match), _law_key(law) if law else None),
+        )
+    return named
 
 
 def mentioned_articles(text: str) -> set[str]:
     """Article numbers a claim names with مادة/المادة, digits normalized."""
-    cleaned = normalize_digits(_DIACRITICS_RE.sub("", text))
-    return {_article_key(m.group(1)) for m in _ARTICLE_RE.finditer(cleaned)}
+    return {article for article, _law in _named_articles(text)}
 
 
 def _source_article(chunk: SourceChunk) -> str | None:
-    if chunk.article_number is None:
-        return None
-    match = _LEADING_NUMBER_RE.search(normalize_digits(chunk.article_number))
-    return _article_key(match.group(0)) if match else None
+    return article_key(chunk.article_number) if chunk.article_number else None
+
+
+def _source_law(chunk: SourceChunk) -> str | None:
+    match = _LAW_NUMBER_RE.search(_clean(chunk.source_name))
+    return _law_key(match) if match else None
 
 
 def _in_repealed_block(article: str, chunk: SourceChunk) -> bool:
     """Whether the chunk is a repeal notice for a block that has this article."""
-    text = normalize_digits(_DIACRITICS_RE.sub("", chunk.text))
-    return any(
+    return article.isdigit() and any(
         int(m.group(1)) <= int(article) <= int(m.group(2))
-        for m in _REPEALED_BLOCK_RE.finditer(text)
+        for m in _REPEALED_BLOCK_RE.finditer(_clean(chunk.text))
     )
 
 
 def _names_wrong_article(text: str, chunks: list[SourceChunk]) -> bool:
     """Whether a claim names an article that its cited sources don't back.
 
-    An article inside a repealed block counts only in a claim about the repeal:
-    the notice doesn't say what the article used to provide.
+    A source backs its own article, unless the claim names another law. A repeal
+    notice also backs its whole block, but only in a claim about the repeal: it
+    doesn't say what those articles used to provide. Any other article needs its
+    law's name, and a cited text that names the same article of the same law.
     """
-    others = mentioned_articles(text) - {_source_article(chunk) for chunk in chunks}
+    about_repeal = bool(_REPEAL_WORD_RE.search(_clean(text)))
+
+    def backs(chunk: SourceChunk, article: str, law: str | None) -> bool:
+        if law and (source_law := _source_law(chunk)) and law != source_law:
+            return False
+        return article == _source_article(chunk) or (
+            about_repeal and _in_repealed_block(article, chunk)
+        )
+
+    others = {
+        (article, law)
+        for article, law in _named_articles(text)
+        if not any(backs(chunk, article, law) for chunk in chunks)
+    }
     if not others:
         return False
-    if not _REPEAL_WORD_RE.search(_DIACRITICS_RE.sub("", text)):
-        return True
-    return any(
-        not any(_in_repealed_block(article, chunk) for chunk in chunks)
-        for article in others
-    )
+    in_sources = {named for chunk in chunks for named in _named_articles(chunk.text)}
+    return any(law is None or (a, law) not in in_sources for a, law in others)
 
 
 def make_source_validator(
@@ -198,6 +272,11 @@ def make_excerpt(text: str, max_chars: int = EXCERPT_MAX_CHARS) -> str:
 
 
 def _citation(label: str, chunk: SourceChunk) -> Citation:
+    """The card's data: ``excerpt`` is the law's text only, ``notes`` is ours.
+
+    A note can say that a court struck the rule down, so notes are never cut.
+    """
+    law_text, notes = law_text_and_notes(chunk.text)
     return Citation(
         label=label,
         chunk_id=chunk.chunk_id,
@@ -206,7 +285,8 @@ def _citation(label: str, chunk: SourceChunk) -> Citation:
         article_number=chunk.article_number,
         source_date=chunk.source_date,
         url=chunk.url,
-        excerpt=make_excerpt(chunk.text),
+        excerpt=make_excerpt(law_text),
+        notes=notes,
     )
 
 

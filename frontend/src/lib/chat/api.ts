@@ -55,6 +55,7 @@ interface ReplyResponse {
     article_number: string | null;
     url: string | null;
     excerpt: string;
+    notes?: string[];
   }[];
   has_unsupported_claims: boolean;
   clarification_question: string | null;
@@ -109,6 +110,7 @@ export function toAssistantFields(reply: ReplyResponse): AssistantFields {
     sourceName: c.source_name,
     articleNumber: articleLabel(c.article_number),
     text: c.excerpt,
+    notes: c.notes?.length ? c.notes : undefined,
     url: c.url ?? undefined,
   }));
   const failed = ERROR_KINDS.includes(reply.kind);

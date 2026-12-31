@@ -1,0 +1,830 @@
+{
+  "timestamp": "2026-12-31T17:39:48.542952+00:00",
+  "total_in_dataset": 26,
+  "evaluated_count": 26,
+  "verified_only": false,
+  "hit_at_1": 0.6538,
+  "hit_at_3": 0.8462,
+  "hit_at_5": 0.8846,
+  "mrr": 0.7596,
+  "per_question": [
+    {
+      "id": "ret-cv01",
+      "question": "ما هي سن الرشد في القانون المدني",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "44"
+      ],
+      "retrieved_articles": [
+        "44",
+        "46",
+        "45",
+        "issuing:1",
+        "112"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|44",
+          "القانون المدني رقم 131 لسنة 1948|46",
+          "القانون المدني رقم 131 لسنة 1948|45"
+        ],
+        "best_score": 0.6636,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv02",
+      "question": "ابني عنده 19 سنة ينفع يمضي عقد بيع لوحده",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "44",
+        "111"
+      ],
+      "retrieved_articles": [
+        "481",
+        "108",
+        "479",
+        "112",
+        "419"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": false,
+      "reciprocal_rank": 0.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|481",
+          "القانون المدني رقم 131 لسنة 1948|108",
+          "القانون المدني رقم 131 لسنة 1948|479"
+        ],
+        "best_score": 0.4936,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-cv03",
+      "question": "شخص عمل حادثة وكسرلي عربيتي بغلطته، ليا تعويض",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "163"
+      ],
+      "retrieved_articles": [
+        "165",
+        "163",
+        "218",
+        "665",
+        "695"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|165",
+          "القانون المدني رقم 131 لسنة 1948|163",
+          "قانون العمل رقم 14 لسنة 2025|151"
+        ],
+        "best_score": 0.4415,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv04",
+      "question": "خلال كام سنة لازم أرفع قضية تعويض عن ضرر حصلي",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "172"
+      ],
+      "retrieved_articles": [
+        "180",
+        "172",
+        "654",
+        "197",
+        "455"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|180",
+          "القانون المدني رقم 131 لسنة 1948|172",
+          "القانون المدني رقم 131 لسنة 1948|654"
+        ],
+        "best_score": 0.6294,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv05",
+      "question": "كلب جاري عضني مين المسئول",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "176"
+      ],
+      "retrieved_articles": [
+        "1081",
+        "979",
+        "496",
+        "192",
+        "195"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": false,
+      "reciprocal_rank": 0.0,
+      "chat": {
+        "sources": [
+          "قانون العمل رقم 14 لسنة 2025|298",
+          "القانون المدني رقم 131 لسنة 1948|1081",
+          "قانون حماية البيانات الشخصية رقم 151 لسنة 2020|30"
+        ],
+        "best_score": 0.3223,
+        "refused": true,
+        "other_law_sources": 2,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-cv06",
+      "question": "ما مدة التقادم العادية للالتزامات",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "374"
+      ],
+      "retrieved_articles": [
+        "374",
+        "386",
+        "385",
+        "381",
+        "384"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|374",
+          "القانون المدني رقم 131 لسنة 1948|386",
+          "القانون المدني رقم 131 لسنة 1948|385"
+        ],
+        "best_score": 0.5571,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv07",
+      "question": "المدين اتأخر يدفعلي فلوس، أقدر أطالبه بفوايد قد ايه",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "226"
+      ],
+      "retrieved_articles": [
+        "226",
+        "263",
+        "255",
+        "544",
+        "312"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|226",
+          "القانون المدني رقم 131 لسنة 1948|263",
+          "القانون المدني رقم 131 لسنة 1948|255"
+        ],
+        "best_score": 0.6291,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv08",
+      "question": "ما الحد الأقصى لسعر الفائدة الاتفاقية",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "227"
+      ],
+      "retrieved_articles": [
+        "227",
+        "1105",
+        "130",
+        "224",
+        "225"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|227",
+          "القانون المدني رقم 131 لسنة 1948|1105",
+          "القانون المدني رقم 131 لسنة 1948|130"
+        ],
+        "best_score": 0.5298,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv09",
+      "question": "دفعت عربون لشقة وبعدين رجعت في كلامي، العربون بيرجعلي",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "103"
+      ],
+      "retrieved_articles": [
+        "103",
+        "340",
+        "149",
+        "324",
+        "117"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|103",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|6",
+          "القانون المدني رقم 131 لسنة 1948|340"
+        ],
+        "best_score": 0.436,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv10",
+      "question": "الطرف التاني مانفذش العقد، أقدر أفسخه",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "157"
+      ],
+      "retrieved_articles": [
+        "157",
+        "746",
+        "129",
+        "138",
+        "159"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|157",
+          "القانون المدني رقم 131 لسنة 1948|746",
+          "القانون المدني رقم 131 لسنة 1948|129"
+        ],
+        "best_score": 0.6317,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv11",
+      "question": "هل يجوز لأحد المتعاقدين الامتناع عن تنفيذ التزامه إذا لم ينفذ الآخر التزامه",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "161"
+      ],
+      "retrieved_articles": [
+        "161",
+        "157",
+        "153",
+        "213",
+        "212"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|161",
+          "القانون المدني رقم 131 لسنة 1948|157",
+          "القانون المدني رقم 131 لسنة 1948|153"
+        ],
+        "best_score": 0.7315,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv12",
+      "question": "اشتريت عربية وطلع فيها عيب خفي بعد ما استلمتها",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "447",
+        "449"
+      ],
+      "retrieved_articles": [
+        "449",
+        "541",
+        "455",
+        "438",
+        "577"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|449",
+          "القانون المدني رقم 131 لسنة 1948|541",
+          "القانون المدني رقم 131 لسنة 1948|455"
+        ],
+        "best_score": 0.4205,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv13",
+      "question": "المدة اللي أقدر أرفع فيها دعوى ضمان العيب في المبيع",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "452"
+      ],
+      "retrieved_articles": [
+        "455",
+        "452",
+        "654",
+        "943",
+        "940"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|455",
+          "القانون المدني رقم 131 لسنة 1948|452",
+          "القانون المدني رقم 131 لسنة 1948|654"
+        ],
+        "best_score": 0.6761,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv14",
+      "question": "الحاجة اللي اشتريتها اتحرقت قبل ما استلمها، فلوسي ترجع",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "437"
+      ],
+      "retrieved_articles": [
+        "248",
+        "437",
+        "438",
+        "444",
+        "450"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|248",
+          "القانون المدني رقم 131 لسنة 1948|437",
+          "قانون حماية المستهلك رقم 181 لسنة 2018|40"
+        ],
+        "best_score": 0.4464,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv15",
+      "question": "المالك مش راضي يصلح السقف في الشقة اللي مأجرها",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "567"
+      ],
+      "retrieved_articles": [
+        "814",
+        "815",
+        "859",
+        "860",
+        "577"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": false,
+      "reciprocal_rank": 0.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|814",
+          "القانون المدني رقم 131 لسنة 1948|815",
+          "القانون المدني رقم 131 لسنة 1948|859"
+        ],
+        "best_score": 0.531,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-cv16",
+      "question": "هل يجوز للمستأجر أن يؤجر الشقة من الباطن",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "593"
+      ],
+      "retrieved_articles": [
+        "625",
+        "594",
+        "596",
+        "593",
+        "570"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": false,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.25,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|625",
+          "القانون المدني رقم 131 لسنة 1948|594",
+          "القانون المدني رقم 131 لسنة 1948|596"
+        ],
+        "best_score": 0.6374,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": false
+      }
+    },
+    {
+      "id": "ret-cv17",
+      "question": "المستأجر مات، هل العقد بيخلص",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "601"
+      ],
+      "retrieved_articles": [
+        "601",
+        "602",
+        "626",
+        "666",
+        "627"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|601",
+          "القانون المدني رقم 131 لسنة 1948|602",
+          "القانون المدني رقم 131 لسنة 1948|626"
+        ],
+        "best_score": 0.6444,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv18",
+      "question": "أرضي مالهاش طريق توصل للشارع، أقدر أعدي من أرض جاري",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "812"
+      ],
+      "retrieved_articles": [
+        "812",
+        "809",
+        "918",
+        "928",
+        "619"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|812",
+          "القانون المدني رقم 131 لسنة 1948|809",
+          "القانون المدني رقم 131 لسنة 1948|918"
+        ],
+        "best_score": 0.4802,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv19",
+      "question": "إديت أخويا هدية وعايز أرجع فيها",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "500",
+        "501",
+        "502"
+      ],
+      "retrieved_articles": [
+        "502",
+        "501",
+        "340",
+        "500",
+        "503"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|502",
+          "القانون المدني رقم 131 لسنة 1948|501",
+          "القانون المدني رقم 131 لسنة 1948|340"
+        ],
+        "best_score": 0.4533,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv20",
+      "question": "مين اللي يكون له حق الشفعة لما يتباع عقار",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "936"
+      ],
+      "retrieved_articles": [
+        "936",
+        "935",
+        "939",
+        "945",
+        "946"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|936",
+          "القانون المدني رقم 131 لسنة 1948|935",
+          "القانون المدني رقم 131 لسنة 1948|939"
+        ],
+        "best_score": 0.6438,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv21",
+      "question": "الشركاء في الشركة اللي مش مديرين، ينفع يشوفوا دفاتر الشركة",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "519"
+      ],
+      "retrieved_articles": [
+        "519",
+        "520",
+        "516",
+        "827",
+        "854"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|519",
+          "القانون المدني رقم 131 لسنة 1948|520",
+          "القانون المدني رقم 131 لسنة 1948|516"
+        ],
+        "best_score": 0.6758,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv22",
+      "question": "في عمارة فيها شقق كتير لملاك مختلفين، مين يملك السلم والسطح",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "856"
+      ],
+      "retrieved_articles": [
+        "856",
+        "857",
+        "1002",
+        "929",
+        "843"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|856",
+          "القانون المدني رقم 131 لسنة 1948|857",
+          "القانون المدني رقم 131 لسنة 1948|1002"
+        ],
+        "best_score": 0.5932,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv23",
+      "question": "هل الجمعية ليها شخصية اعتبارية",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "52"
+      ],
+      "retrieved_articles": [
+        "52",
+        "506",
+        "53",
+        "11",
+        "533"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|52",
+          "القانون المدني رقم 131 لسنة 1948|506",
+          "القانون المدني رقم 131 لسنة 1948|53"
+        ],
+        "best_score": 0.5772,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv24",
+      "question": "إيه أحكام الإثبات في القانون المدني",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "389"
+      ],
+      "retrieved_articles": [
+        "389",
+        "30",
+        "239",
+        "95",
+        "773"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|389",
+          "قانون إنشاء محاكم الأسرة رقم 10 لسنة 2004|13",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|21"
+        ],
+        "best_score": 0.5277,
+        "refused": false,
+        "other_law_sources": 2,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv25",
+      "question": "كفلت صاحبي في دين من غير ورق، ينفع يثبتوا الكفالة بشهود",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "773"
+      ],
+      "retrieved_articles": [
+        "773",
+        "775",
+        "587",
+        "778",
+        "318"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|773",
+          "القانون المدني رقم 131 لسنة 1948|775",
+          "القانون المدني رقم 131 لسنة 1948|587"
+        ],
+        "best_score": 0.6142,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    },
+    {
+      "id": "ret-cv26",
+      "question": "إيه أحكام عقد التأمين في القانون المدني",
+      "topic": "civil",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "747"
+      ],
+      "retrieved_articles": [
+        "357",
+        "747",
+        "273",
+        "791",
+        "784"
+      ],
+      "hit_at_1": false,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 0.5,
+      "chat": {
+        "sources": [
+          "القانون المدني رقم 131 لسنة 1948|357",
+          "القانون المدني رقم 131 لسنة 1948|747",
+          "القانون المدني رقم 131 لسنة 1948|273"
+        ],
+        "best_score": 0.5786,
+        "refused": false,
+        "other_law_sources": 0,
+        "hit": true
+      }
+    }
+  ],
+  "chat": {
+    "top_k": 3,
+    "min_score": 0.4,
+    "max_distance": null,
+    "hit": 0.8462,
+    "refused": 1,
+    "questions_with_other_law_sources": 5
+  }
+}

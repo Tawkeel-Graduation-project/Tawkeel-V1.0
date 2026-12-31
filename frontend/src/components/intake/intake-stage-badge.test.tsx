@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Intake, SentRequest } from "@/lib/intake/api";
 import type { RequestStatus } from "@/lib/requests/status";
-import { BEFORE_SENDING_NOTE, intakeStage, intakeStageNote } from "@/lib/intake/stage";
+import { BEFORE_SENDING_NOTE, intakeStage, intakeStageDescription, intakeStageNote } from "@/lib/intake/stage";
 import { REQUEST_STATUS_MESSAGES } from "@/lib/requests/status";
 import { IntakeStageBadge } from "./intake-stage-badge";
 
@@ -96,5 +96,25 @@ describe("intakeStageNote", () => {
       expect(note).toBe(REQUEST_STATUS_MESSAGES[status]);
       expect(note).not.toBe(BEFORE_SENDING_NOTE);
     }
+  });
+});
+
+describe("intakeStageDescription", () => {
+  const collecting = "نجمع الآن معلومات قضيتك لتجهيز طلب واضح للمحامي.";
+
+  it("says information is being collected only while it is", () => {
+    expect(intakeStageDescription({ phase: "INTAKE", request: null })).toBe(collecting);
+    expect(intakeStageDescription({ phase: null, request: null })).toBe(collecting);
+    expect(intakeStageDescription({ phase: "SUMMARY_REVIEW", request: null })).toContain("راجع ملخص قضيتك");
+    expect(intakeStageDescription({ phase: "APPROVED", request: null })).toContain("اختر المحامي");
+  });
+
+  it.each([
+    ["sent", "متابعة حالة طلبك"],
+    ["accepted", "تفاصيل طلبك"],
+    ["declined", "محامٍ آخر"],
+    ["expired", "محامٍ آخر"],
+  ] as const)("follows the request once it is %s", (status, text) => {
+    expect(intakeStageDescription({ phase: "APPROVED", request: request(status) })).toContain(text);
   });
 });

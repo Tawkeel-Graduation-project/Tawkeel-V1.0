@@ -1,5 +1,5 @@
 import type { Tone } from "@/components/ui";
-import type { Intake } from "./api";
+import type { Intake, IntakePhase } from "./api";
 import { intakePhaseLabel } from "./copy";
 import { REQUEST_STATUS_TONES, requestStatusMessage, type RequestStatus } from "@/lib/requests/status";
 
@@ -50,4 +50,29 @@ export const BEFORE_SENDING_NOTE = "لن يُرسل أي شيء إلى محام�
  */
 export function intakeStageNote(intake: Pick<Intake, "request">): string {
   return intake.request ? requestStatusMessage(intake.request) : BEFORE_SENDING_NOTE;
+}
+
+const PHASE_DESCRIPTIONS: Record<IntakePhase, string> = {
+  INTAKE: "نجمع الآن معلومات قضيتك لتجهيز طلب واضح للمحامي.",
+  SUMMARY_REVIEW: "راجع ملخص قضيتك وعدّل ما يلزم، ثم وافق عليه.",
+  APPROVED: "ملخص قضيتك جاهز. اختر المحامي الذي تريد إرسال الطلب إليه.",
+};
+
+const REQUEST_DESCRIPTIONS: Record<RequestStatus, string> = {
+  sent: "يمكنك متابعة حالة طلبك من هذه الصفحة.",
+  pending: "يمكنك متابعة حالة طلبك من هذه الصفحة.",
+  accepted: "يمكنك الرجوع إلى تفاصيل طلبك من هذه الصفحة.",
+  declined: "يمكنك إرسال الملخص نفسه إلى محامٍ آخر.",
+  expired: "يمكنك إرسال الملخص نفسه إلى محامٍ آخر.",
+  cancelled: "يمكنك الرجوع إلى تفاصيل طلبك من هذه الصفحة.",
+};
+
+/**
+ * The line under the page title: what the client can do at this stage. It
+ * follows the same order as the badge, so it never says we are still
+ * collecting information after the summary is approved or sent.
+ */
+export function intakeStageDescription(intake: Pick<Intake, "phase" | "request">): string {
+  if (intake.request) return REQUEST_DESCRIPTIONS[intake.request.status];
+  return PHASE_DESCRIPTIONS[intake.phase ?? "INTAKE"];
 }

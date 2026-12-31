@@ -5,7 +5,7 @@ import { BookOpen, ChevronDown, Info, MessageSquareText, Scale, User } from "luc
 import { useAuth } from "@/lib/auth/auth-context";
 import { getIntake, type Intake } from "@/lib/intake/api";
 import { intakeErrorMessage } from "@/lib/intake/copy";
-import { intakeStageNote } from "@/lib/intake/stage";
+import { intakeStageDescription, intakeStageNote } from "@/lib/intake/stage";
 import { IntakeChat } from "./intake-chat";
 import { IntakeStageBadge } from "./intake-stage-badge";
 import { SummaryReview } from "./summary-review";
@@ -80,7 +80,7 @@ export function IntakeScreen({ id }: { id: string }) {
     <div className="mx-auto w-full max-w-4xl">
       <PageHeader
         title="طلب محامٍ"
-        description="نجمع الآن معلومات قضيتك لتجهيز طلب واضح للمحامي."
+        description={intakeStageDescription(intake)}
         actions={backToChat}
       />
 

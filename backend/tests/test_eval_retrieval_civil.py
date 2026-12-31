@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from scripts.load_corpus import NOT_SEARCHABLE, read_corpus
 from services.rag.citations import make_excerpt
+
+from scripts.load_corpus import NOT_SEARCHABLE, read_corpus
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 CIVIL = DATA / "laws" / "civil-131-1948.jsonl"

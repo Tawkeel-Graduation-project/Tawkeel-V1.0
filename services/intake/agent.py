@@ -136,6 +136,19 @@ _CLIENT_DONE = re.compile(
     r")[\s.!،؟?]*$",
     re.IGNORECASE,
 )
+# A question back to us, typed without «؟» (SCRUM-605). Matched on normalized
+# text and only at the start, with openings that are not also answers:
+# «ممكن اجيب العقد» and «هو العقد اللي مضيته» name documents.
+_QUESTION_OPENING = re.compile(
+    r"^(?:(?:طيب|طب|لو سمحت|معلش|بس) )*(?:"
+    r"هل|ليه|لماذا|ازاي|كيف|"
+    r"(?:ممكن|عايز|عايزه|عاوز|عاوزه|حابب|حابه) (?:اعرف|افهم|اسال)|"
+    r"(?:هو )?(?:انا )?(?:لازم|محتاج|محتاجه|المفروض) (?:اجيب|ابعت|اقدم)|"
+    r"هو (?:انتو|انتوا|انتم|حضرتك|ليه|لازم|ينفع|ممكن)"
+    r")(?: |$)"
+)
+# The client also says what they have, so the message is still an answer.
+_HAS_DOCUMENTS = re.compile(r"(?:^| )و?(?:معايا|معاي|معي|عندي|لدي)(?: |$)")
 _DIGIT = re.compile(r"[0-9٠-٩]")
 # Short replies longer than this are treated as answers, not as "don't know".
 MAX_DECLINE_CHARS = 40
@@ -307,6 +320,15 @@ def is_client_done(text: str | None) -> bool:
     return bool(text) and bool(_CLIENT_DONE.match(" ".join(text.split())))
 
 
+def is_question(text: str | None) -> bool:
+    """True if the message asks us something instead of answering."""
+    raw = (text or "").strip()
+    if raw.endswith(("؟", "?")):
+        return True
+    words = normalize_for_match(raw)
+    return bool(_QUESTION_OPENING.match(words)) and not _HAS_DOCUMENTS.search(words)
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -473,7 +495,7 @@ def _apply_proposal(
                 if mentioned != value:
                     dropped.append(f"ungrounded_part:{f.value}")
                     value = mentioned
-                    if last_target is f:
+                    if last_target is f and not is_question(client_text):
                         # A part may fail only because the model reworded it
                         # («الفواتير» -> «فاتورة»). The client was answering
                         # this question, so keep their own words instead.
@@ -687,7 +709,7 @@ async def run_turn(
                 and not opening
                 and _status(fields, last_target) is FieldStatus.MISSING
                 and len((client_message or "").strip()) <= MAX_DIRECT_ANSWER_CHARS
-                and not (client_message or "").strip().endswith(("؟", "?"))
+                and not is_question(client_message)
             ):
                 by_code = _apply_raw_answer(fields, last_target, client_message or "")
                 if by_code:
@@ -702,7 +724,7 @@ async def run_turn(
                 and not opening
                 and _status(fields, last_target) is FieldStatus.MISSING
                 and f"ungrounded:{last_target.value}" in dropped
-                and not (client_message or "").strip().endswith(("؟", "?"))
+                and not is_question(client_message)
             ):
                 own = _validated_value(last_target, client_message)
                 own = own and keep_in_field(last_target, own)

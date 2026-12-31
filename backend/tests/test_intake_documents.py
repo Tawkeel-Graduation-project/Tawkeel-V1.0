@@ -192,6 +192,13 @@ class TestTurn:
                 "هو انا محتاج اجيب كشوفات القبض بتاعة كل شهر ولا مش لازم؟",
                 "كشوفات المرتب",
             ),
+            # The same, typed without «؟».
+            (
+                F.DOCUMENTS,
+                "ممكن اعرف الاول هو انتو بتاخدوا كشوفات القبض ليه وبتعملوا بيها ايه",
+                "كشوفات المرتب",
+            ),
+            (F.DOCUMENTS, "هو لازم اجيب كشوفات القبض", "كشوفات المرتب"),
             # Another question was asked, so the message is not a documents list.
             (
                 F.FACTS,
@@ -205,6 +212,32 @@ class TestTurn:
     ) -> None:
         out = await run_turn(model(documents=proposed), asked(target), said)
         assert out.state["fields"]["documents"]["value"] is None
+
+    @pytest.mark.parametrize(
+        "said",
+        [
+            "ممكن اجيب الكونتراكت اللي مضيته وكشوفات القبض بتاعة كل شهر",
+            "هو الكونتراكت اللي مضيته وكشوفات القبض بتاعة كل شهر",
+            "معايا الكونتراكت وكشوفات القبض بس مش فاهم هو رفدني ليه",
+            "ممكن اعرف لو ده كفاية انا معايا الكونتراكت وكشوفات القبض",
+        ],
+    )
+    async def test_answer_that_looks_like_a_question_is_saved(self, said) -> None:
+        out = await run_turn(
+            model(documents="عقد العمل، كشوفات المرتب"),
+            asked(F.DOCUMENTS, facts="x"),
+            said,
+        )
+        assert out.state["fields"]["documents"] == {"status": "provided", "value": said}
+
+    async def test_question_naming_a_document_is_not_saved_whole(self) -> None:
+        # Only the document the client named is kept, not the question's text.
+        out = await run_turn(
+            model(documents="عقد العمل، كشف المرتب"),
+            asked(F.DOCUMENTS, facts="x"),
+            "ممكن اعرف انتو محتاجين عقد العمل ومفردات المرتب ليه",
+        )
+        assert out.state["fields"]["documents"]["value"] == "عقد العمل"
 
     async def test_budget_in_the_same_answer_stays_out_of_documents(self) -> None:
         out = await run_turn(

@@ -11,10 +11,13 @@ Two steps run after the model answers:
 A claim is unsupported when it cites no known source, or when it names an
 article ("مادة 69", "المادة ١١١", "للمادة (47)") whose number is not the
 ``article_number`` of any source it cites. «18 مكررا ثالثا» is an article of its
-own, not article 18. An article of another law ("المادة 14 من القانون رقم 10 لسنة
-2004") is also accepted when a cited source's text names that same article of
-that same law. Only the singular forms مادة/ماده are recognised; dual and plural
-forms (المادتين، المواد) are not checked.
+own, not article 18. If the claim also names the law ("المادة 14 من القانون رقم 10
+لسنة 2004"), the source must be that article of that law, or its text must name
+that same article of that same law. Only the singular forms مادة/ماده are
+recognised; dual and plural forms (المادتين، المواد) are not checked.
+
+One stored notice can cover a block of repealed articles («وكل المواد من 54 إلى 80
+… ملغاة»). A claim that says one of them is repealed may cite that notice.
 
 The validator also rejects claim text and ``clarification_question`` that are
 not Arabic (see ``language_problem``), since that text is shown to the user.
@@ -64,11 +67,20 @@ _ARTICLE_RE = re.compile(rf"ماد[ةه]\s*(?:رقم\s*)?[(\[]?\s*{_NUMBER}")
 _SOURCE_ARTICLE_RE = re.compile(_NUMBER)
 # After an article: "من القانون رقم 10 لسنة 2004" (the law's number and year). What
 # follows «من» must be the law itself: an article of its executive regulations
-# («من اللائحة التنفيذية للقانون رقم …») or of a decision is not the law's.
+# («من اللائحة التنفيذية للقانون رقم …») or of a decision is not the law's. The
+# number after «المعدل بالقانون رقم …» is the amending law's, so it doesn't count.
 _OF_LAW_RE = re.compile(
     r"\s*[)\]]?\s*من\s+(?:القانون|قانون|(?:ال)?مرسوم\s+بقانون)\b"
-    r"(?:(?!لائح|قرار)[^\d.،؛:\n]){0,80}?(\d+)\s*(?:لسنة|/)\s*(\d{4})"
+    r"(?:(?!لائح|قرار|معدل|مضاف)[^\d.،؛:\n]){0,80}?(\d+)\s*(?:لسنة|/)\s*(\d{4})"
 )
+# The law's number in a stored source name: «قانون العمل رقم 14 لسنة 2025».
+_LAW_NUMBER_RE = re.compile(r"(\d+)\s*(?:لسنة|/)\s*(\d{4})")
+# The block a repeal notice covers, in the law files' own wording.
+_REPEALED_BLOCK_RE = re.compile(
+    r"المواد\s+من\s+(\d+)\s+إلى\s+(\d+)[^.\n]{0,80}?\s+ملغاة\b"
+)
+# «ملغاة», «ألغيت», «إلغاء», «الغاء» (not «الغاية» or «الغائب»): about a repeal.
+_REPEAL_WORD_RE = re.compile(r"ملغ[اىي]|[أإت]لغ[يىا]|الغ(?:اء|اؤ|يت|[يى]\b)")
 
 # Of all letters in a text, at least this share must be Arabic. Latin letters
 # are allowed only for short tokens such as source labels ("S1") or law names;
@@ -125,6 +137,21 @@ def _article_key(match: re.Match[str]) -> str:
     return key
 
 
+def _law_key(match: re.Match[str]) -> str:
+    """«رقم 10 لسنة 2004» is "10/2004"."""
+    return f"{int(match[1])}/{match[2]}"
+
+
+def article_key(number: str) -> str | None:
+    """One spelling per article number, or None if the text has no number.
+
+    «المادة ٠٦٩» is "69", and «18 مكررا (ثالثا)» and «18 مكرر 3» are «18 مكرر ثالث».
+    ``scripts/eval_retrieval.py`` scores with the same function.
+    """
+    match = _SOURCE_ARTICLE_RE.search(_clean(number))
+    return _article_key(match) if match else None
+
+
 def _named_articles(text: str) -> set[tuple[str, str | None]]:
     """(article, law) for each مادة/المادة in a text; the law is "10/2004" or None."""
     cleaned = _clean(text)
@@ -132,7 +159,7 @@ def _named_articles(text: str) -> set[tuple[str, str | None]]:
     for match in _ARTICLE_RE.finditer(cleaned):
         law = _OF_LAW_RE.match(cleaned, match.end())
         named.add(
-            (_article_key(match), f"{int(law[1])}/{law[2]}" if law else None),
+            (_article_key(match), _law_key(law) if law else None),
         )
     return named
 
@@ -143,20 +170,44 @@ def mentioned_articles(text: str) -> set[str]:
 
 
 def _source_article(chunk: SourceChunk) -> str | None:
-    if chunk.article_number is None:
-        return None
-    match = _SOURCE_ARTICLE_RE.search(_clean(chunk.article_number))
-    return _article_key(match) if match else None
+    return article_key(chunk.article_number) if chunk.article_number else None
+
+
+def _source_law(chunk: SourceChunk) -> str | None:
+    match = _LAW_NUMBER_RE.search(_clean(chunk.source_name))
+    return _law_key(match) if match else None
+
+
+def _in_repealed_block(article: str, chunk: SourceChunk) -> bool:
+    """Whether the chunk is a repeal notice for a block that has this article."""
+    return article.isdigit() and any(
+        int(m.group(1)) <= int(article) <= int(m.group(2))
+        for m in _REPEALED_BLOCK_RE.finditer(_clean(chunk.text))
+    )
 
 
 def _names_wrong_article(text: str, chunks: list[SourceChunk]) -> bool:
     """Whether a claim names an article that its cited sources don't back.
 
-    An article that is not a cited source's own is accepted only with its law,
-    when a cited text names the same article of the same law.
+    A source backs its own article, unless the claim names another law. A repeal
+    notice also backs its whole block, but only in a claim about the repeal: it
+    doesn't say what those articles used to provide. Any other article needs its
+    law's name, and a cited text that names the same article of the same law.
     """
-    own = {_source_article(chunk) for chunk in chunks}
-    others = {named for named in _named_articles(text) if named[0] not in own}
+    about_repeal = bool(_REPEAL_WORD_RE.search(_clean(text)))
+
+    def backs(chunk: SourceChunk, article: str, law: str | None) -> bool:
+        if law and (source_law := _source_law(chunk)) and law != source_law:
+            return False
+        return article == _source_article(chunk) or (
+            about_repeal and _in_repealed_block(article, chunk)
+        )
+
+    others = {
+        (article, law)
+        for article, law in _named_articles(text)
+        if not any(backs(chunk, article, law) for chunk in chunks)
+    }
     if not others:
         return False
     in_sources = {named for chunk in chunks for named in _named_articles(chunk.text)}

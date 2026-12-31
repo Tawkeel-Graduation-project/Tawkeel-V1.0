@@ -67,7 +67,7 @@ Full output: `backend/data/eval/results/retrieval_consumer_personal.json` and `r
 
 ## Civil Code (SCRUM-510, part 2)
 
-**Don't load this file on the shared or demo database yet.** On the local test database it pushes the right labour article out of the chat's sources for 3 of the 35 labour questions. It also does this for 1 of the 23 consumer and personal-data questions. See [Results](#results-2026-12-30).
+**Don't load this file on the shared or demo database yet.** On the local test database it pushes the right labour article out of the chat's sources for 3 of the 35 labour questions. It also does this for 1 of the 23 consumer and personal-data questions. See [Results](#results-2026-12-31).
 
 `backend/data/laws/civil-131-1948.jsonl`: Civil Code 131/1948 (القانون المدني). It has 1,151 records:
 - 2 issuing articles
@@ -78,7 +78,7 @@ The loader stores 1,073 of them. The 81 notices are nearly identical and could f
 
 - **Before:** in a test on this database, «إيه أحكام الإثبات في القانون المدني» returned only repeal notices. Ordinary client questions about witnesses, oaths or associations returned none.
 - **Now:** that question returns one notice and two other articles (ret-cv24).
-- **Cost:** a question that names a skipped article, such as «المادة 60», may not find its notice. The chat has no lookup by article number.
+- **Cost:** a question that names a skipped article, such as «المادة 60», may not find its notice. The chat has no lookup by article number. When a notice is found, the citation check accepts «المادة 60 ملغاة» with notice 54 as its source, because the notice names the whole block. A claim about what article 60 used to say is still marked unsupported.
 
 ### Where the text comes from
 
@@ -120,22 +120,30 @@ uv run python scripts/load_corpus.py data/laws/civil-131-1948.jsonl
 
 It takes about 15 minutes on a laptop (Ollama, CPU).
 
+**If an earlier version of this file is already loaded,** that command does nothing: an article already stored is skipped, so the old text and the old repeal notices stay. Use `--replace`, with **all four** files, because it deletes every law that is not in the command:
+
+```
+uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl data/laws/consumer-181-2018.jsonl data/laws/personal-data-151-2020.jsonl data/laws/civil-131-1948.jsonl --replace
+```
+
+It embeds all four files again (about 20 minutes on the same laptop) and swaps them in one step, so a failure keeps the old text.
+
 ### Evaluation questions
 
 `backend/data/eval/retrieval_eval_set_civil.jsonl` has 26 questions (`ret-cv01`–`ret-cv26`):
 - **What they cover:** capacity, compensation, interest, deposits, sale, lease, gifts, pre-emption and shared buildings. ret-cv23 to ret-cv26 were added after review: associations, guarantees, and two repealed blocks.
 - **How they're written:** most are worded the way clients ask («دفعت عربون لشقة وبعدين رجعت في كلامي، العربون بيرجعلي»).
-- **Gold articles:** each was chosen by reading the article. Two were widened after the first results, when the review found them too narrow: ret-cv02 now also accepts 111, and ret-cv19 also accepts 501 and 502. The other 20 were not changed.
+- **Gold articles:** each was chosen by reading the article. Three were widened after the first results, when the reviews found them too narrow: ret-cv02 now also accepts 111, ret-cv19 also accepts 501 and 502, and ret-cv12 also accepts 449, whose paragraph 2 covers a defect that ordinary inspection can't find. The other 19 of the first 22 were not changed.
 - **Not lawyer-checked:** all are `lawyer_verified: false`.
 
-### Results (2026-12-30)
+### Results (2026-12-31)
 
 The local test database has all four laws (1,521 articles) and uses `snowflake-arctic-embed2`. The Hit@k and Chat views are the same as above.
 
 | Questions | Database | Hit@1 | Hit@3 | Hit@5 | Chat: right article in its 3 sources | Chat sources from another law |
 |---|---|---|---|---|---|---|
-| Civil Code (26) | 4 laws | 62% | 81% | 85% | 21/26 (81%) | 4 questions |
-| Civil Code, first 22, new answers | 4 laws | 59% | 77% | 82% | 17/22 (77%) | |
+| Civil Code (26) | 4 laws | 65% | 85% | 88% | 22/26 (85%) | 4 questions |
+| Civil Code, first 22, new answers | 4 laws | 64% | 82% | 86% | 18/22 (82%) | |
 | Civil Code, first 22, old answers | 4 laws | 55% | 73% | 82% | 16/22 (73%) | |
 | Labour 14/2025 (35) | 3 laws | 80% | 91% | 97% | 32/35 (91%) | 1 question |
 | Labour 14/2025 (35) | 4 laws | 80% | 91% | 97% | **29/35 (83%)** | **13 questions** |
@@ -153,15 +161,15 @@ What this shows:
 - **Why:** the Civil Code has 1,068 articles in force, more than twice the other three laws together. It also covers employment contracts, sale and liability in general terms.
 - **Fix before loading it for users:** the chat needs to keep to the law the question is about, either by filtering on the law or by routing the question first. That is not built here.
 - **Civil Code misses:**
-  - Four questions miss even in the top 5:
+  - Three questions miss even in the top 5:
     - cv02: a 19-year-old signing a sale (art. 44 says "سن الرشد")
     - cv05: a neighbour's dog (art. 176 says "حارس الحيوان")
-    - cv12: a hidden defect in a car (art. 447)
     - cv15: the landlord won't fix the roof (art. 567)
 
     Their wording is the client's, and the articles don't use it.
   - cv16 has the right article at rank 4, so it is not among the chat's 3 sources.
   - cv05 was refused (best score 0.32).
+  - cv12 (a hidden defect in a car) counts as found because of art. 449, about notifying the seller. Art. 447, the warranty itself, is not in its top 5.
 
 Full output: `backend/data/eval/results/retrieval_*_4laws.json`.
 
@@ -175,7 +183,7 @@ Full output: `backend/data/eval/results/retrieval_*_4laws.json`.
 - **377(1) shows the old 3 years** with a note under it. The sites that give the 1953 wording don't agree on which paragraph it replaced, so it was not copied.
 - **Insurance questions** now need Law 155/2024, which is not in the corpus.
 - **Other laws:** the rent laws and Labour Law 14/2025 override parts of the Civil Code, and its text does not say so. The chat could quote a Civil Code lease or employment rule that doesn't apply.
-- Not checked by a lawyer.
+- **No lawyer checked the text, and none agreed to the choice of laws.** SCRUM-510 says the laws are "agreed with a lawyer". We have no record of that, so it is still open. Rent and commercial laws are the ticket's other parts.
 
 ## Personal status laws (SCRUM-510, part 3)
 
@@ -201,7 +209,28 @@ Five laws, 203 records, one per article, with the wording in force:
   - 25/1929 art. 18 مكررا ثالثا, on housing the children ([case 5/8, 1996](https://manshurat.org/node/21740))
   - 25/1929 art. 20, on grandparents' visits ([case 37/33, 2013](https://www.mohamah.net/law/?p=17534))
 
-- **Where Law 10/2004 moved the case to the family court**, the article has a note that says so: 11 مكررا ثانيا of 25/1929, and issuing art. 1 and arts 3, 6, 9, 10, 11, 24, 56, 62 and 63 of 1/2000.
+- **Where Law 10/2004 moved the case to the family court**, the article has a note that says so: 11 مكررا ثانيا of 25/1929, and issuing art. 1 and arts 3, 6, 9, 10, 11, 24, 33, 56, 62 and 63 of 1/2000.
+
+### Reading remarks
+
+The 14 records with the flag `reading_remark`, and what was doubtful in the scan:
+
+| Article | What the scan shows, and how it was read |
+|---|---|
+| 25/1920 art. 1 | Printed «منسوب بإساءة استعمال الحق»; read as «مشوب» |
+| 25/1929 art. 8 | Printed «بحث الحكمين» and «ويخطر المحكمة»; read as «بعث» (as in art. 6) and «وتخطر» |
+| 25/1929 art. 11 | Printed «وتبين لهما»; read as «وتبين لها» (the court) |
+| 25/1929 art. 15 | Faded print; a few letters read from context |
+| 25/1929 art. 19 | Faded print; a few letters read from context |
+| 25/1929 art. 20 | Printed «ون علت»; read as «وإن علت» |
+| 25/1929 art. 24 | Faded print; a few letters read from context |
+| 77/1943 art. 8 | Printed «الأخوات لأب الأم» without the comma, and no comma after «الزوج»; both added |
+| 77/1943 art. 27 | Printed «أعلى منهما»; read as «أعلى منها» (the son's daughter) |
+| 77/1943 art. 31 | Fourth group printed «وبنات أبنائه»; read as «وبنات أبنائهم» as in the second and sixth groups |
+| 77/1943 art. 36 | Printed «وما صاب»; read as «وما أصاب» |
+| 77/1943 art. 39 | Printed «مورث أمة»; read as «مورث أمه» |
+| 77/1943 art. 40 | Printed «معتقة»; read as «معتقه» |
+| 1/2000 art. 19 | Printed «فإن اختلف»; read as «فإن اختلفا» |
 
 ### Code changes
 
@@ -209,24 +238,25 @@ Five laws, 203 records, one per article, with the wording in force:
 - **A list stays with the line that introduces it** in the shortened article, such as the order of custody in art. 20. Of a numbered list, the first item stays with that line. If the list opens the article, it stays only when it takes half of the space or less, so it can't push out the sentence that answers the question.
 - **The citation check** (`services/rag/citations.py`):
   - «18 مكررا ثالثا» is its own article, not article 18. «18 مكرر (ثالثا)» and «18 مكرر 3» are read as the same article. A suffix it doesn't know («18 مكررا (أ)») never passes for «18 مكررا».
+  - When a claim names the law too, the law must match the source's. «المادة 18 من القانون رقم 1 لسنة 2000» is marked unsupported if the source is article 18 of Law 25/1929.
   - An article of another law is accepted when the claim names that law and the cited text points to the same article, as the notes do («المادة 14 من القانون رقم 10 لسنة 2004»). «المادة 14» alone is still marked unsupported, and so is an article of the law's executive regulations («المادة 14 من اللائحة التنفيذية للقانون…»).
 - `load_corpus.py` drops the heading line of «مكررا» articles too, as it does for the others.
-- `eval_retrieval.py` scored «18 مكررا» as article 18. Now each «مكررا» article is its own article. The other question sets have none, so their numbers don't change.
+- `eval_retrieval.py` scored «18 مكررا» as article 18. Now each «مكررا» article is its own article, read by the same function as the citation check. The other question sets have none, so their numbers don't change.
 - `eval_retrieval.py` also reports how often the answer is still in the shortened article. Each question's `answer_text` holds the words that answer it.
 
-### Results (2026-12-30)
+### Results (2026-12-31)
 
-`backend/data/eval/retrieval_eval_set_personal_status.jsonl` has 26 questions (`ret-ps01`–`ret-ps26`), most in client wording. Each right article was chosen by reading it, before any results. All are `lawyer_verified: false`.
+`backend/data/eval/retrieval_eval_set_personal_status.jsonl` has 27 questions (`ret-ps01`–`ret-ps27`), most in client wording. Each right article was chosen by reading it, before any results. ret-ps27, on proving an oral divorce (1/2000 art. 21), was added after review: its answer is in our note on the court ruling. All are `lawyer_verified: false`.
 
 "8 laws" is labour, consumer, personal data and these five. "9 laws" adds the Civil Code.
 
 | Questions | Database | Hit@1 | Hit@3 | Hit@5 | Chat: right article in its 3 sources |
 |---|---|---|---|---|---|
-| Personal status (26) | 8 laws | 69% | 81% | 96% | **15/26 (58%)** |
-| Personal status (26) | 9 laws | 69% | 81% | 92% | 14/26 (54%) |
+| Personal status (27) | 8 laws | 70% | 81% | 96% | **16/27 (59%)** |
+| Personal status (27) | 9 laws | 70% | 81% | 93% | 15/27 (56%) |
 | Labour 14/2025 (35) | 3 laws → 8 laws | 80% | 91% | 97% | 32/35 → 32/35 |
 | Consumer + personal data (23) | 3 laws → 8 laws | 65% | 91% | 96% | 21/23 → 21/23 |
-| Civil Code (26) | 4 laws → 9 laws | 62% | 81% | 85% | 21/26 → 21/26 |
+| Civil Code (26) | 4 laws → 9 laws | 65% | 85% | 88% | 22/26 → 22/26 |
 
 What this shows:
 
@@ -234,18 +264,18 @@ What this shows:
 - **The chat answers too few personal status questions.** Of its 11 misses:
   - **7 are refused**, because the best score is below 0.40. In 4 of them the right article was already in the top 3 (ps07, ps09, ps15, ps16). The questions are in dialect («جوزي اتجوز عليا») and the articles in formal Arabic.
   - **4 are not refused, but other articles come first.** In ps03, ps17 and ps19 they come mostly from other laws, because the subject is spread over five laws. In ps20 they are neighbours of the right article (73, 74 and 75 before 72).
-- **Raising `RETRIEVAL_MIN_SCORE` to 0.43 (#567) would make it slightly worse:** 9 refused and 14/26. That value was measured on labour questions only.
+- **Raising `RETRIEVAL_MIN_SCORE` to 0.43 (#567) would make it slightly worse:** 9 refused and 15/27. That value was measured on labour questions only.
 - **Hit@k looks inside the right law only,** so it is higher than what the chat gets. It is not an upper limit either: it filters a limited list of nearest articles from all laws, so some questions had fewer than 5 to score (ps16 had 2). A search inside one law could do better.
 
-- **When the chat finds the article, the answer reaches the model:** in all 15 found questions (8 laws). Before lists were kept with their lead-in, ps02 (who has custody after the mother) lost its list.
+- **When the chat finds the article, the answer reaches the model:** in all 16 found questions (8 laws). Before lists were kept with their lead-in, ps02 (who has custody after the mother) lost its list.
 
-These numbers are from the re-run after the family court notes were added. No score changed.
+These numbers are from the re-run on 31-12-2026, after the note on art. 33 and ret-ps27 were added. On the first 26 questions no score changed (15/26 and 14/26).
 
 Full output: `backend/data/eval/results/retrieval_*_8laws.json` and `retrieval_*_9laws.json`.
 
 ### Limits
 
-- **Don't load for users yet:** 58% is low, the model can state a struck-down rule (below), and the bill may replace the laws.
+- **Don't load for users yet:** 59% is low, the model can state a struck-down rule (below), and the bill may replace the laws.
 - **3 مكررة of 25/1920 may not be in force.** Law 25/1929 doesn't list it among the repealed articles, but its art. 18 covers the same subject. The record says both; keeping it is our reading.
 - **The list of amendments and rulings may be incomplete.** It comes from web searches and manshurat's pages, not an official register.
 - **Marriage and divorce rules here are for Muslims.** Law 1/2000 (issuing art. 3) sends non-Muslim couples of the same sect to their own rules. Those are not included, and the chat would not know to say so.
@@ -256,6 +286,6 @@ Full output: `backend/data/eval/results/retrieval_*_8laws.json` and `retrieval_*
   - With `qwen2.5:3b`, putting the notes first and adding a rule to the prompt didn't fix it, so neither was kept.
 
   The safe fix is for the app itself to show the ruling next to the answer. That is not built.
-- **Two articles of 1/2000 still name the old courts with no note:** art. 34 (the judge who permits entering a home) and art. 53 (deadlines that differ by court). Law 10/2004 doesn't say how they apply in the family court.
+- **Two articles of 1/2000 still name the old courts with no note** (all 80 were searched again on 31-12-2026, after art. 33 was found without one): art. 34 (the judge who permits entering a home) and art. 53 (deadlines that differ by court). Law 10/2004 doesn't say how they apply in the family court.
 - `ret-ps19` is worded badly («طليقي معاه حكم نفقة» should say the wife holds the judgment). It was left as it is, because the results were already in.
-- Not checked by a lawyer.
+- **No lawyer checked the text, and none agreed to these five laws** or to leaving out wills and guardianship of property. SCRUM-510 says "agreed with a lawyer". We have no record of that, so it is still open.

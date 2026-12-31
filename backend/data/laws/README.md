@@ -11,10 +11,10 @@ Nine Egyptian laws, one JSON object per article. The first three were read from 
 | `personal-status-25-1920.jsonl` | Law 25/1920, maintenance | الوقائع المصرية 61, 15 Jul 1920 | 14 (3 repealed) | 5 |
 | `personal-status-25-1929.jsonl` | Decree-law 25/1929, divorce and custody | الوقائع المصرية 27, 25 Mar 1929 | 32 | 19 |
 | `personal-status-77-1943.jsonl` | Law 77/1943, inheritance | الوقائع المصرية 92, 12 Aug 1943 | 51 (2 issuing + 49) | 7 |
-| `personal-status-1-2000.jsonl` | Law 1/2000, personal status procedure | 4 bis, 29 Jan 2000 | 86 (6 issuing + 80) | 14 |
+| `personal-status-1-2000.jsonl` | Law 1/2000, personal status procedure | 4 bis, 29 Jan 2000 | 86 (6 issuing + 80) | 15 |
 | `personal-status-10-2004.jsonl` | Law 10/2004, family courts | 12 continued (أ), 18 Mar 2004 | 20 (5 issuing + 15) | 1 |
 
-**The Civil Code file is different:** it is not OCR output. It is WIPO Lex's compiled text (amended to 1970), corrected from a scan of the 1948 Gazette (every article was read by Claude, not by a person), plus later changes the copy lacks: articles 377, 502 and 874 have an Arabic note inside the text, and 747–771 are marked repealed. The loader skips 78 of the 81 repeal notices (flag `not_searchable`). Its `status` is `compiled_to_1970_plus_later_amendments`, not `as_published`. Details and limits: [`docs/more-laws.md`](../../../docs/more-laws.md#civil-code-scrum-510-part-2).
+**The Civil Code file is different:** it is not OCR output. It is WIPO Lex's compiled text (amended to 1970), corrected from a scan of the 1948 Gazette (every article was read by Claude, not by a person), plus later changes the copy lacks: articles 377, 502 and 874 have an Arabic note inside the text, and 747–771 are marked repealed. The loader skips 78 of the 81 repeal notices (flag `not_searchable`). Its `status` is `compiled_to_1970_plus_later_amendments`, not `as_published`, and its `page_start` is empty. Details and limits: [`docs/more-laws.md`](../../../docs/more-laws.md#civil-code-scrum-510-part-2).
 
 **The five personal status files** are not OCR output either. Claude typed them from Gazette scans, with the amendments merged in: each record has the wording in force and an Arabic note naming the law or court ruling that changed it. `status` is `consolidated_from_gazette`. No person has checked them. Details and limits: [`docs/more-laws.md`](../../../docs/more-laws.md#personal-status-laws-scrum-510-part-3).
 
@@ -25,14 +25,27 @@ Nine Egyptian laws, one JSON object per article. The first three were read from 
 - **The other two files were checked only by sample,** because their PDFs have no usable text to compare with. They probably still have OCR mistakes.
 - **Not checked by a lawyer.** Check any quote against the Gazette page.
 - **Sources and usage terms:** see [`docs/law-sources.md`](../../../docs/law-sources.md).
-- Later amendments are not included, except in the Civil Code (five changes) and the personal status files.
+- Later amendments are not included, except in the Civil Code (five changes) and the personal status files. Both lists may be incomplete.
 
 ## Fields
 
 - `id`: unique, for example `labor-14-2025-…`.
 - `part`: `promulgation` (issuing articles, مواد الإصدار) or `code` (the law itself). Article numbers repeat between the two, so always use `part` with `article_id`.
-- `article_id`, `text`, `page_start`: the article number, its text and the Gazette page image it starts on.
-- `flags`: not empty when the record needs a human check.
+- `article_id`, `text`, `page_start`: the article number, its text and the Gazette page image it starts on. In the Civil Code file `page_start` is always `null`, because its text comes from the WIPO copy, not from page images. For a corrected article, the flag gives the page of the 1948 scan.
+- `flags`: in the first three files, a flag means the record needs a human check. In the other files most flags say what was already done to the record:
+
+  | Flag | Meaning |
+  |---|---|
+  | `fixed_from_gazette_pNN` | Corrected from page NN of the 1948 Gazette scan. No check pending |
+  | `gazette_misprint_corrected_pNN` | The Gazette itself has a misprint on page NN, and the file has the corrected word. Our reading, so worth a check |
+  | `amendment_not_in_copy:replace`, `:limit`, `:repealed` | A later change was added: new wording, a court ruling that limits a rule, or a repealed paragraph. Not checked on its Gazette issue, so it needs a check |
+  | `repealed` | The article is repealed, and the text is only a notice saying so |
+  | `amended` | Personal status: the text is the amended wording, and its note names the amending law and Gazette issue. No check pending |
+  | `scc_ruling` | Personal status: the Constitutional Court struck down part of the article. The printed wording is kept, and a note states the ruling. The rulings were read on websites, so they need a check |
+  | `see_law_10_2004` | Personal status: a note says what Law 10/2004 (family courts) changed. No check pending |
+  | `reading_remark` | Personal status: a word in the scan is a misprint or hard to read, and the file has our reading. Worth a check: [the list of 14](../../../docs/more-laws.md#reading-remarks) says what was doubtful |
+  | `not_searchable` | An instruction to `scripts/load_corpus.py`: don't load this record |
+
 - `law_date`, `gazette_date`: the date of the law and the date it was published.
 - `status`: `as_published`, except as said above.
 - `heading`: the chapter title (personal status files only).

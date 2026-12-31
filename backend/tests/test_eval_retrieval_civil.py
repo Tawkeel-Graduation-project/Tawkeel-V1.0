@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
-from services.rag.citations import make_excerpt
+import pytest
+from services.rag.citations import _REPEALED_BLOCK_RE, ground_answer, make_excerpt
+from services.rag.schemas import AnswerStatus, Claim, LegalAnswer, UnsupportedReason
+from services.rag.sources import SourceChunk, SourceContext, SourceType
 
 from scripts.load_corpus import NOT_SEARCHABLE, read_corpus
 
@@ -122,3 +126,68 @@ def test_every_gold_article_exists_in_the_civil_code() -> None:
         assert q["law"] == LAW, q["id"]
         assert set(q["relevant_articles"]) <= stored, q["id"]
         assert q["lawyer_verified"] is False
+
+
+def ground(claim: str, article: str) -> UnsupportedReason | None:
+    chunk = SourceChunk(
+        chunk_id=uuid4(),
+        source_type=SourceType.LAW,
+        source_name=LAW,
+        article_number=article,
+        text=code()[article]["text"],
+    )
+    answer = LegalAnswer(
+        status=AnswerStatus.ANSWERED,
+        # The second claim keeps the answer from being downgraded to no_source.
+        claims=[
+            Claim(text=claim, source_ids=["S1"]),
+            Claim(text="هذه المواد ملغاة.", source_ids=["S1"]),
+        ],
+    )
+    grounded = ground_answer(answer, SourceContext.from_chunks([chunk]))
+    return grounded.claims[0].unsupported_reason
+
+
+@pytest.mark.parametrize(
+    ("notice", "claim"),
+    [
+        ("54", "المادة 54 من القانون المدني ملغاة."),
+        ("54", "المواد من 54 إلى 80 ملغاة."),
+        ("54", "المادة 60 من القانون المدني ملغاة."),
+        ("54", "المادة ٨٠ أُلغيت بالقانون رقم 384 لسنة 1956."),
+        ("389", "تم إلغاء المادة 400 من القانون المدني."),
+        ("747", "المادة 750 من القانون المدني ملغاة."),
+        ("747", "المادة 771 ملغية."),
+        ("54", "المادة 60 من القانون المدني رقم 131 لسنة 1948 ملغاة."),
+    ],
+)
+def test_a_block_notice_backs_every_repealed_article(notice: str, claim: str) -> None:
+    assert ground(claim, notice) is None
+
+
+@pytest.mark.parametrize(
+    ("notice", "claim"),
+    [
+        ("54", "المادة 81 من القانون المدني ملغاة."),  # outside the block
+        ("54", "المادة 53 من القانون المدني ملغاة."),
+        ("54", "المادة 750 من القانون المدني ملغاة."),  # another block
+        ("54", "المادة 60 ملغاة والمادة 81 ملغاة."),
+        ("747", "تلزم المادة 750 المؤمن بدفع التعويض."),  # not about the repeal
+        ("54", "الغاية من المادة 60 حماية الغائب."),  # looks like «الغاء»
+        ("54", "المادة 60 مكررا من القانون المدني ملغاة."),
+        ("54", "المادة 60 من قانون العمل رقم 14 لسنة 2025 ملغاة."),
+        ("748", "المادة 750 من القانون المدني ملغاة."),  # names no block
+    ],
+)
+def test_a_block_notice_backs_nothing_else(notice: str, claim: str) -> None:
+    assert ground(claim, notice) is UnsupportedReason.ARTICLE_MISMATCH
+
+
+def test_only_the_repeal_notices_name_a_repealed_block() -> None:
+    named = {
+        (path.name, r["article_id"])
+        for path in (DATA / "laws").glob("*.jsonl")
+        for r in load(path)
+        if _REPEALED_BLOCK_RE.search(r["text"])
+    }
+    assert named == {(CIVIL.name, str(block[0])) for block in REPEALED}

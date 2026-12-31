@@ -74,7 +74,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `EMBEDDING_API_BASE` | `LLM_API_BASE` | Embedding server URL |
 | `RAG_CHAT_TOP_K` | `3` | Articles the chat reads per question |
 | `RAG_CHAT_MAX_CLAIMS` | `3` | Most sentences per chat answer |
-| `RAG_CHAT_SOURCE_CHARS` | `1000` | Characters of each article the model reads |
+| `RAG_CHAT_SOURCE_CHARS` | `1000` | Characters of each article's own text the model reads. Our notes on the article («ملاحظة: …») are added whole on top |
 | `RETRIEVAL_MIN_SCORE` | `0.40` | Minimum confidence to answer (calibrated, see above) |
 | `RAG_REPAIR_ANSWERS` | `false` | Regenerate answers that cite unknown articles |
 | `RAG_ANSWER_CACHE` / `RAG_ANSWER_CACHE_PATH` | `true` / `.cache/rag_answers.json` | Saved answers for repeated questions |

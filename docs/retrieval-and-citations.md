@@ -6,8 +6,11 @@ How the legal assistant finds articles and cites them, how that has been tested,
 
 1. **Find:** the question is embedded with `Snowflake/snowflake-arctic-embed-l-v2.0`, and the 3 closest articles are taken from `legal_chunks` by cosine similarity (`RAG_CHAT_TOP_K=3`). Search uses vectors only, with no keyword search and no reranker.
 2. **Refuse when unsure:** if the best score is below `RETRIEVAL_MIN_SCORE` (0.40), the assistant answers "no reliable source" and the model is never called.
-3. **Answer from the articles only:** the model reads only the parts of each article closest to the question (`RAG_CHAT_SOURCE_CHARS`, 1,000 characters), not whole articles, and writes at most 3 sentences, each naming the articles it relies on. Answer repair is off (`RAG_REPAIR_ANSWERS=false`).
-4. **Check the citations:** `services/rag/citations.py` marks a sentence «غير موثّقة» when it cites no article that was found, or names an article number («المادة 69») that isn't among those it cites. Only the singular form مادة/ماده is checked: «وفقاً للمادتين 69 و70» or «المواد» are not.
+3. **Answer from the articles only:** the model reads only the parts of each article closest to the question (`RAG_CHAT_SOURCE_CHARS`, 1,000 characters), not whole articles. Our notes on an article (amended, repealed, struck down) are added whole on top of that. It writes at most 3 sentences, each naming the articles it relies on. Answer repair is off (`RAG_REPAIR_ANSWERS=false`).
+4. **Check the citations:** `services/rag/citations.py` marks a sentence «غير موثّقة» when it cites no article that was found, or names an article that its sources don't back. Only the singular form مادة/ماده is checked: «وفقاً للمادتين 69 و70» or «المواد» are not.
+   - **The number must match** the article it cites. «18 مكررا» is an article of its own, not article 18.
+   - **If the sentence also names the law,** the law must match too: «المادة 18 من القانون رقم 1 لسنة 2000» fails when the source is article 18 of Law 25/1929.
+   - **An article it doesn't cite is accepted in two cases:** the sentence names its law and the cited text names that same article of that law, as our notes do; or the sentence says the article is repealed, and the cited notice covers it («المواد من 54 إلى 80 … ملغاة»).
 
 One chunk is one article. A comparison in SCRUM-316 backed that choice (see below).
 

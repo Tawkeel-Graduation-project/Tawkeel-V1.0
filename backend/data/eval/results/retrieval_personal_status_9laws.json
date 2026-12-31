@@ -1,12 +1,12 @@
 {
-  "timestamp": "2026-12-31T11:53:16.106993+00:00",
-  "total_in_dataset": 26,
-  "evaluated_count": 26,
+  "timestamp": "2026-12-31T17:41:12.781306+00:00",
+  "total_in_dataset": 27,
+  "evaluated_count": 27,
   "verified_only": false,
-  "hit_at_1": 0.6923,
-  "hit_at_3": 0.8077,
-  "hit_at_5": 0.9231,
-  "mrr": 0.7788,
+  "hit_at_1": 0.7037,
+  "hit_at_3": 0.8148,
+  "hit_at_5": 0.9259,
+  "mrr": 0.787,
   "per_question": [
     {
       "id": "ret-ps01",
@@ -815,17 +815,49 @@
         "hit": true,
         "answer_in_prompt": true
       }
+    },
+    {
+      "id": "ret-ps27",
+      "question": "جوزي طلقني شفوي وبينكر، أقدر أثبت الطلاق",
+      "topic": "personal_status",
+      "lawyer_verified": false,
+      "expected_articles": [
+        "21"
+      ],
+      "retrieved_articles": [
+        "21",
+        "22",
+        "17",
+        "18",
+        "7"
+      ],
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
+      "chat": {
+        "sources": [
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|21",
+          "المرسوم بقانون الخاص ببعض أحكام الأحوال الشخصية رقم 25 لسنة 1929|5 مكرر",
+          "قانون تنظيم بعض أوضاع وإجراءات التقاضي في مسائل الأحوال الشخصية رقم 1 لسنة 2000|22"
+        ],
+        "best_score": 0.4377,
+        "refused": false,
+        "other_law_sources": 1,
+        "hit": true,
+        "answer_in_prompt": true
+      }
     }
   ],
   "chat": {
     "top_k": 3,
     "min_score": 0.4,
     "max_distance": null,
-    "hit": 0.5385,
+    "hit": 0.5556,
     "refused": 7,
-    "questions_with_other_law_sources": 20,
+    "questions_with_other_law_sources": 21,
     "source_chars": 1000,
-    "answer_in_prompt": 14,
-    "questions_with_answer_text": 26
+    "answer_in_prompt": 15,
+    "questions_with_answer_text": 27
   }
 }

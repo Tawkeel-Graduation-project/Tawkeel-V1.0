@@ -11,8 +11,10 @@ Where the laws in [`backend/data/laws/`](../backend/data/laws/README.md) come fr
 We keep to three rules:
 
 1. **Use the official text only,** not a website's summaries, notes, translations or design.
+   - **Exception, the Civil Code:** its base is WIPO Lex's compiled text, corrected from the 1948 Gazette scan. Four of its five later changes were read on legal or news websites, because we didn't have their Gazette issues. The laws that repealed articles 54–80 and 389–417 were named by one of those websites. We took only the wording or the fact of the change, and each record's `source` names the website.
+   - **Exception, the personal status laws:** the text comes from the Gazette, but the three court rulings in its notes were read on websites (manshurat.org and mohamah.net).
 2. **Name the source:** the Official Gazette (الجريدة الرسمية), with the issue and date.
-3. **Don't bulk-download from the websites.** We took one PDF for each law.
+3. **Don't bulk-download from the websites.** We took one PDF for each law, a scan of the 1948 issue for the Civil Code, and 11 more scans for the laws that amended the personal status laws.
 
 ## Sources
 
@@ -60,6 +62,14 @@ WIPO Lex lists later changes to Law 82/2002 (up to Law 178/2020), and Article 14
 | [manshurat.org](https://manshurat.org/node/21612) | Authors keep the copyright of their material, and permission requests go to them. No licence is given, and nothing is said about official documents. | Use only the law's text, and link to the page |
 | [WIPO Lex](https://www.wipo.int/en/web/wipolex/info/terms-of-use) | Legal texts may be copied for academic, research and non-commercial use if the original source and WIPO Lex are named. No bulk downloading or selling of its data. | Fine for a graduation project, with credit |
 | [mcit.gov.eg](https://mcit.gov.eg/en/Disclaimer) | Its content may be downloaded and copied for personal, non-commercial and informational use. | Fine for a graduation project |
+| [mohamyeg.com](https://mohamyeg.com), a lawyer's website | Copyright notice. No terms of use found, only a privacy policy. | Used to compare the Civil Code and for the repeals of 54–80, 389–417 and 874(3). No text copied |
+| [mohamah.net](https://www.mohamah.net/law/), a legal website | Copyright notice. No terms of use found, only a privacy policy. | Used for three court rulings: Civil Code 377, 1/2000 art. 21 and 25/1929 art. 20. Only what each ruling decided is used, in our own words |
+| [dostor.org](https://www.dostor.org/4761321), a newspaper | «جميع الحقوق محفوظة». No terms of use found. | Used for one article of Law 155/2024. Only the fact of the repeal is used |
+| [ghazylaw.com](https://ghazylaw.com), a law firm | All rights reserved. No terms of use found, only a privacy policy. | Same use as dostor.org |
+| [kenanaonline.com](https://kenanaonline.com), a public portal | No terms of use found. | Used for the wording of Decree-Law 106/2011, an official text |
+| [sccourt.gov.eg](https://www.sccourt.gov.eg), the Constitutional Court | No terms found on the ruling's page. | Used for one ruling. Court judgments are official documents under Article 141 |
+
+The last six were looked at on 31 December 2026: the home page, plus the privacy page where there was one. "No terms found" means we didn't see any, not that copying is allowed.
 
 **Before a paid launch:** WIPO Lex and the ministry allow non-commercial use only. Ask a lawyer whether those terms matter for a law's text, or get the PDFs again directly from the Official Gazette.
 

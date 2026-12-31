@@ -1,12 +1,12 @@
 {
-  "timestamp": "2026-12-31T11:52:10.686175+00:00",
+  "timestamp": "2026-12-31T17:39:48.542952+00:00",
   "total_in_dataset": 26,
   "evaluated_count": 26,
   "verified_only": false,
-  "hit_at_1": 0.6154,
-  "hit_at_3": 0.8077,
-  "hit_at_5": 0.8462,
-  "mrr": 0.7212,
+  "hit_at_1": 0.6538,
+  "hit_at_3": 0.8462,
+  "hit_at_5": 0.8846,
+  "mrr": 0.7596,
   "per_question": [
     {
       "id": "ret-cv01",
@@ -356,7 +356,8 @@
       "topic": "civil",
       "lawyer_verified": false,
       "expected_articles": [
-        "447"
+        "447",
+        "449"
       ],
       "retrieved_articles": [
         "449",
@@ -365,10 +366,10 @@
         "438",
         "577"
       ],
-      "hit_at_1": false,
-      "hit_at_3": false,
-      "hit_at_5": false,
-      "reciprocal_rank": 0.0,
+      "hit_at_1": true,
+      "hit_at_3": true,
+      "hit_at_5": true,
+      "reciprocal_rank": 1.0,
       "chat": {
         "sources": [
           "القانون المدني رقم 131 لسنة 1948|449",
@@ -378,7 +379,7 @@
         "best_score": 0.4205,
         "refused": false,
         "other_law_sources": 0,
-        "hit": false
+        "hit": true
       }
     },
     {
@@ -822,7 +823,7 @@
     "top_k": 3,
     "min_score": 0.4,
     "max_distance": null,
-    "hit": 0.8077,
+    "hit": 0.8462,
     "refused": 1,
     "questions_with_other_law_sources": 5
   }

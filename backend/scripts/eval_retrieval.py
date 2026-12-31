@@ -39,7 +39,6 @@ import argparse
 import asyncio
 import json
 import math
-import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,12 +50,11 @@ for path in (REPO_ROOT, BACKEND_DIR):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+from services.rag.citations import article_key  # noqa: E402
+
 DEFAULT_EVAL_SET = BACKEND_DIR / "data" / "eval" / "retrieval_eval_set.jsonl"
 DEFAULT_OUTPUT = BACKEND_DIR / "data" / "eval" / "results" / "retrieval_baseline.json"
 
-ARTICLE_REGEX = re.compile(r"\b(\d+)\b")
-# «18 مكررا», «18 مكررا ثانيا» (18 bis, 18 ter): articles of their own, not 18.
-BIS_REGEX = re.compile(r"\b\d+\s+مكرر[اًة]*(?:\s+(ثاني|ثالث|رابع|خامس))?")
 ISSUING_PREFIX = "issuing:"
 # Added after a law's name for its issuing articles, for the Gazette records
 # in data/laws/ (scripts/load_corpus.py, SCRUM-582).
@@ -86,12 +84,8 @@ def normalize_article_number(article: object) -> str | None:
     prefix = ""
     if text.startswith(ISSUING_PREFIX):
         prefix, text = ISSUING_PREFIX, text[len(ISSUING_PREFIX) :]
-    match = ARTICLE_REGEX.search(text)
-    if match:
-        number = prefix + str(int(match.group(1)))
-        if bis := BIS_REGEX.search(text):
-            number += " مكرر" + (f" {bis.group(1)}" if bis.group(1) else "")
-        return number
+    if key := article_key(text):  # the citation check reads numbers the same way
+        return prefix + key
     return prefix + text if text else None
 
 

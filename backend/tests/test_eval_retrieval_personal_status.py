@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from services.rag.citations import mentioned_articles
+from services.rag.citations import article_key, mentioned_articles
 from services.rag.fast import focus_text
 from services.rag.notes import law_text_and_notes, split_notes
 
@@ -77,7 +77,7 @@ def test_every_gold_article_exists_in_its_law() -> None:
         for a in read_corpus(path(law))
     }
     questions = load(QUESTIONS)
-    assert len(questions) == 26
+    assert len(questions) == 27
     assert len({q["id"] for q in questions}) == len(questions)
     for q in questions:
         for article in q["relevant_articles"]:
@@ -107,7 +107,7 @@ def test_every_note_reaches_the_prompt_and_the_card_whole() -> None:
         for note in notes:
             assert note in prompt, article
             assert note == f"(ملاحظة: {shown[notes.index(note) - len(notes)]})", article
-    assert noted == 42
+    assert noted == 43
 
 
 def test_the_answer_of_each_question_survives_the_shortening() -> None:
@@ -160,7 +160,7 @@ def test_articles_naming_the_old_court_point_to_the_family_court() -> None:
     assert noted == {
         "25-1929-code-11-bis-2",
         "1-2000-promulgation-1",
-        *(f"1-2000-code-{n}" for n in (3, 6, 9, 10, 11, 24, 56, 62, 63)),
+        *(f"1-2000-code-{n}" for n in (3, 6, 9, 10, 11, 24, 33, 56, 62, 63)),
     }
     # «هذا القانون» would be the wrong law inside 25/1929.
     obedience = next(
@@ -196,3 +196,11 @@ def test_a_bis_article_is_not_scored_as_its_base_article() -> None:
     assert len(forms) == 4
     assert normalize_article_number("المادة ١٨ مكرر") == "18 مكرر"
     assert not calculate_hit_at_k(["18", "18 مكررا"], ["18 مكررا ثانيا"], 5)
+
+
+def test_scoring_and_the_citation_check_read_numbers_the_same_way() -> None:
+    for spelling in ("18 مكررا ثالثا", "18 مكرر (ثالثا)", "المادة ١٨ مكرر 3"):
+        assert normalize_article_number(spelling) == "18 مكرر ثالث"
+        assert article_key(spelling) == "18 مكرر ثالث"
+    assert normalize_article_number("18 مكررا (أ)") == "18 مكرر أ"
+    assert normalize_article_number("issuing:1") == "issuing:1"

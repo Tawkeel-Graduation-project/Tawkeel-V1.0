@@ -673,3 +673,36 @@ def test_every_spelling_of_a_bis_article_is_its_own_article(
     answer = _answer(("أ", ["S1"]), (f"وفقاً للمادة {named}.", ["S1"]))
 
     assert ground_answer(answer, context).claims[1].supported is supported
+
+
+@pytest.mark.parametrize(
+    ("text", "supported"),
+    [
+        ("المادة 18 من القانون رقم 25 لسنة 1929.", True),
+        ("المادة 18 من المرسوم بقانون رقم ٢٥ لسنة ١٩٢٩.", True),
+        ("المادة 18.", True),
+        # The number after «المعدل بـ» is the amending law's.
+        ("المادة 18 من القانون المعدل بالقانون رقم 100 لسنة 1985.", True),
+        ("المادة 18 من القانون رقم 25 لسنة 1929 المعدل بالقانون 100/1985.", True),
+        ("المادة 18 من القانون رقم 1 لسنة 2000.", False),
+        ("المادة 18 من القانون رقم 25 لسنة 1920.", False),
+    ],
+)
+def test_a_named_law_must_be_the_cited_sources_law(text: str, supported: bool) -> None:
+    chunk = _chunk("18").model_copy(
+        update={"source_name": "المرسوم بقانون الخاص بالأحوال رقم 25 لسنة 1929"}
+    )
+    context = SourceContext.from_chunks([chunk])
+
+    claim = ground_answer(_answer(("أ", ["S1"]), (text, ["S1"])), context).claims[1]
+
+    assert claim.supported is supported
+
+
+def test_a_source_without_a_law_number_is_matched_by_article_only() -> None:
+    chunk = _chunk("18").model_copy(update={"source_name": "الدستور المصري"})
+    answer = _answer(("المادة 18 من القانون رقم 1 لسنة 2000.", ["S1"]))
+
+    grounded = ground_answer(answer, SourceContext.from_chunks([chunk]))
+
+    assert grounded.claims[0].supported

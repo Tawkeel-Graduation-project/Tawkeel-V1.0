@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
 from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
+from app.client.schemas import IntakeCitation
 from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import Conversation, Message, User
 from app.db.session import get_db
@@ -142,6 +143,18 @@ def test_citations_use_the_chat_ui_shape() -> None:
         "articleNumber": "المادة 111",
         "text": "يجب أن يتم الإخطار قبل الإنهاء بشهرين",
     }
+
+
+def test_saved_citations_keep_the_editors_notes() -> None:
+    reply = answered()
+    notes = ["قضت المحكمة الدستورية العليا بعدم دستورية هذه المادة"]
+    noted = reply.citations[0].model_copy(update={"notes": notes})
+    (saved,) = stored_citations(reply.model_copy(update={"citations": [noted]}))
+
+    assert saved["notes"] == notes
+    assert "ملاحظة" not in saved["text"]
+    # The intake reads the saved shape back.
+    assert IntakeCitation.model_validate(saved).notes == notes
 
 
 # --- endpoint ----------------------------------------------------------------

@@ -115,12 +115,21 @@ class TestFocusText:
         assert "على الترتيب التالي: الجدة، فالأخت، فالخالة." in text
         assert "الجريدة الرسمية" not in text
 
+    def test_an_opening_list_leaves_room_for_the_answer(self) -> None:
+        listed = "حق في كذا، " * 84 + "وحق أخير."  # about 930 characters
+        deadline = "ميعاد الاعتراض ثلاثون يوما من تاريخ الإعلان."
+        article = f"تكون الحقوق الآتية:\n{listed}\n{deadline}"
+        assert 900 < len(listed) < 960
+        text = focus_text(article, "ميعاد الاعتراض كام يوم؟", 1000)
+        assert deadline in text
+        assert len(text) <= 1000
+
     def test_a_list_number_stays_with_its_item(self) -> None:
         article = (
             "يجوز الفصل في الحالات الآتية : 1. إذا قدم العامل مستندات مزورة . "
             "2. إذا أفشى العامل الأسرار . 3. إذا تغيب العامل عن العمل مدة طويلة ."
         )
-        text = focus_text(article, "أفشى الأسرار", 110)
+        text = focus_text(article, "أفشى الأسرار", 130)
         assert "الآتية : 1. إذا قدم" in text
         assert "2. إذا أفشى العامل الأسرار" in text
         assert "3." not in text

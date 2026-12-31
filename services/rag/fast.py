@@ -82,8 +82,8 @@ FALLBACK_CLARIFICATION = "ممكن توضّح سؤالك أكتر؟ احكي ب�
 # client, such as "هل السؤال ي refer إلى …".
 _LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!؟?؛:])\s+|\n+")
-# A list number cut off from its item: "1." alone, or left after the lead-in.
-_BARE_ITEM_RE = re.compile(r"(?:^|:\s)\d{1,2}\.$")
+# A list number cut off from its item: "1." alone.
+_BARE_ITEM_RE = re.compile(r"\d{1,2}\.")
 _WORD_RE = re.compile(r"[\w؀-ۿ]+")
 
 
@@ -110,18 +110,27 @@ def _sentences(text: str, max_chars: int) -> list[str]:
 
     «على الترتيب التالي:» means nothing without its list, and the list rarely
     shares words with the question. Only the next sentence is joined (of a
-    numbered list, the first item), and only if both fit in ``max_chars``. A list
-    number («1.») stays with its item in the same way.
+    numbered list, the first item), and only if both fit in ``max_chars``. The
+    article's first sentence is always kept, so with its list it may take half of
+    ``max_chars`` at most: the rest is for what answers the question. A list
+    number («1.») always stays with its item.
     """
-    joined: list[str] = []
+    parts: list[str] = []
     for part in _SENTENCE_SPLIT_RE.split(text):
         part = (part or "").strip()
         if not part:
             continue
+        if parts and _BARE_ITEM_RE.fullmatch(parts[-1]):
+            parts[-1] += " " + part
+        else:
+            parts.append(part)
+    joined: list[str] = []
+    for part in parts:
+        room = max_chars // 2 if len(joined) == 1 else max_chars
         if (
             joined
-            and (joined[-1].endswith(":") or _BARE_ITEM_RE.search(joined[-1]))
-            and len(joined[-1]) + 1 + len(part) <= max_chars
+            and joined[-1].endswith(":")
+            and len(joined[-1]) + 1 + len(part) <= room
         ):
             joined[-1] += " " + part
         else:

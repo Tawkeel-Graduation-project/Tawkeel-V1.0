@@ -27,7 +27,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 
-from services.rag.notes import split_notes
+from services.rag.notes import law_text_and_notes
 from services.rag.schemas import (
     AnswerStatus,
     Citation,
@@ -47,16 +47,27 @@ ELLIPSIS = "…"
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 # Harakat, superscript alef, and tatweel, which can sit between letters.
 _DIACRITICS_RE = re.compile(r"[ً-ْٰـ]")
-# «18», «18 مكررا», «18 مكررا ثالثا», «(18) مكرر»; the tanween is already removed.
+# «18», «18 مكررا», «18 مكررا ثالثا», «18 مكرر (ثالثا)», «18 مكرر 3», «(18) مكرر»;
+# the tanween is already removed. A suffix outside the list below («مكررا (أ)»,
+# «مكررا 9») stays in the key, so it never passes for the plain «مكررا».
+_BIS_NTH = {"2": "ثاني", "3": "ثالث", "4": "رابع", "5": "خامس"}
 _NUMBER = (
     r"(?P<number>\d+)"
-    r"(?:\s*[)\]]?\s*(?P<bis>مكرر[اةه]?)\b(?:\s+(?P<nth>ثاني|ثالث|رابع|خامس)[اةه]?\b)?)?"
+    r"(?:\s*[)\]]?\s*(?P<bis>مكرر[اةه]?)\b"
+    r"(?:\s*[)\]]?\s*[-/(\[]?\s*(?:"
+    r"(?P<nth>ثاني|ثالث|رابع|خامس|سادس|سابع|ثامن|تاسع|عاشر)[اةه]?\b"
+    r"|(?P<digit>\d{1,2})(?![\d/])"
+    r"|(?<=[(\[])(?P<letter>[ء-ي])\s*(?=[)\]])"
+    r"))?)?"
 )
 _ARTICLE_RE = re.compile(rf"ماد[ةه]\s*(?:رقم\s*)?[(\[]?\s*{_NUMBER}")
 _SOURCE_ARTICLE_RE = re.compile(_NUMBER)
-# After an article: "من القانون رقم 10 لسنة 2004" (the law's number and year).
+# After an article: "من القانون رقم 10 لسنة 2004" (the law's number and year). What
+# follows «من» must be the law itself: an article of its executive regulations
+# («من اللائحة التنفيذية للقانون رقم …») or of a decision is not the law's.
 _OF_LAW_RE = re.compile(
-    r"\s*[)\]]?\s*من\s+(?!هذا|ذات|نفس)[^\d.،؛:\n]{0,80}?(\d+)\s*(?:لسنة|/)\s*(\d{4})"
+    r"\s*[)\]]?\s*من\s+(?:القانون|قانون|(?:ال)?مرسوم\s+بقانون)\b"
+    r"(?:(?!لائح|قرار)[^\d.،؛:\n]){0,80}?(\d+)\s*(?:لسنة|/)\s*(\d{4})"
 )
 
 # Of all letters in a text, at least this share must be Arabic. Latin letters
@@ -108,7 +119,9 @@ def _article_key(match: re.Match[str]) -> str:
     """One spelling per article: "069" is "69", «18 مكرراً ثالثاً» is "18 مكرر ثالث"."""
     key = match["number"].lstrip("0") or "0"
     if match["bis"]:
-        key += " مكرر" + (f" {match['nth']}" if match["nth"] else "")
+        digit = match["digit"] and match["digit"].lstrip("0")
+        suffix = match["nth"] or _BIS_NTH.get(digit, digit) or match["letter"]
+        key += " مكرر" + (f" {suffix}" if suffix else "")
     return key
 
 
@@ -207,17 +220,12 @@ def make_excerpt(text: str, max_chars: int = EXCERPT_MAX_CHARS) -> str:
     return cut.rstrip() + ELLIPSIS
 
 
-def card_excerpt(text: str) -> str:
-    """What the citation card shows: the notes whole, then the excerpt.
-
-    A note can say that a court struck the rule down, and it comes after the
-    article, so an excerpt of the start alone would show the rule as in force.
-    """
-    body, notes = split_notes(text)
-    return "\n".join([*notes, make_excerpt(body)])
-
-
 def _citation(label: str, chunk: SourceChunk) -> Citation:
+    """The card's data: ``excerpt`` is the law's text only, ``notes`` is ours.
+
+    A note can say that a court struck the rule down, so notes are never cut.
+    """
+    law_text, notes = law_text_and_notes(chunk.text)
     return Citation(
         label=label,
         chunk_id=chunk.chunk_id,
@@ -226,7 +234,8 @@ def _citation(label: str, chunk: SourceChunk) -> Citation:
         article_number=chunk.article_number,
         source_date=chunk.source_date,
         url=chunk.url,
-        excerpt=card_excerpt(chunk.text),
+        excerpt=make_excerpt(law_text),
+        notes=notes,
     )
 
 

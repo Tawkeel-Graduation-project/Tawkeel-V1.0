@@ -107,6 +107,7 @@ def stored_citations(reply: AssistantReply) -> list[dict[str, Any]]:
             "sourceName": c.source_name,
             "articleNumber": _article_label(c.article_number),
             "text": c.excerpt,
+            **({"notes": c.notes} if c.notes else {}),
             **({"url": c.url} if c.url else {}),
         }
         for c in reply.citations

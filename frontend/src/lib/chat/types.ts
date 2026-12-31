@@ -4,7 +4,10 @@ export interface Citation {
   sourceName: string;
   articleNumber?: string;
   title?: string;
+  /** The law's own words; empty when the article is repealed. */
   text: string;
+  /** Our notes: what repealed, changed or limited the article. Never quote them as law. */
+  notes?: string[];
   url?: string;
 }
 

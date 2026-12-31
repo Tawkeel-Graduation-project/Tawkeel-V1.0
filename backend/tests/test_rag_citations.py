@@ -26,7 +26,6 @@ from services.rag import (
     make_source_validator,
     mentioned_articles,
 )
-from services.rag.citations import card_excerpt
 
 LAW = "Egyptian Labor Law 12-2003"
 
@@ -312,6 +311,10 @@ def test_bis_articles_are_told_apart(text: str, supported: bool) -> None:
         ("لا نقض طبقاً للمادة 14 من القانون رقم 1 لسنة 2000.", False),
         ("لا نقض طبقاً للمادة 15 من القانون رقم 10 لسنة 2004.", False),
         ("يراجع المادة 250 من قانون المرافعات.", False),
+        ("المادة 14 من اللائحة التنفيذية للقانون رقم 10 لسنة 2004.", False),
+        ("المادة 14 من لائحة القانون رقم 10 لسنة 2004.", False),
+        ("المادة 14 من قرار وزير العدل بالقانون رقم 10 لسنة 2004.", False),
+        ("المادة 14 من القانون ولائحته التنفيذية رقم 10 لسنة 2004.", False),
     ],
 )
 def test_another_laws_article_needs_its_law(text: str, supported: bool) -> None:
@@ -619,9 +622,54 @@ async def test_non_arabic_output_twice_falls_back_to_answer_failed(
     assert "中" not in reply.model_dump_json()
 
 
-def test_card_shows_the_notes_whole_before_the_excerpt() -> None:
-    note = "(ملاحظة: قضت المحكمة الدستورية العليا بعدم دستورية هذه المادة)"
+def _card(text: str):
+    context = SourceContext.from_chunks([_chunk("3").model_copy(update={"text": text})])
+    return ground_answer(_answer(("أ", ["S1"])), context).citations[0]
+
+
+def test_card_keeps_the_notes_whole_and_out_of_the_law_text() -> None:
+    note = "قضت المحكمة الدستورية العليا (حكم 5) بعدم دستورية هذه المادة"
     body = "كلمة " * 200
 
-    assert card_excerpt(f"{body}\n{note}") == f"{note}\n{make_excerpt(body)}"
-    assert card_excerpt(body) == make_excerpt(body)
+    card = _card(f"{body}\n(ملاحظة: {note})")
+    assert (card.excerpt, card.notes) == (make_excerpt(body), [note])
+    plain = _card(body)
+    assert (plain.excerpt, plain.notes) == (make_excerpt(body), [])
+
+
+def test_card_of_a_repealed_article_quotes_nothing() -> None:
+    notice = "المادة 3 من القانون رقم 25 لسنة 1920 ملغاة."
+
+    card = _card(f"{notice}\n(ملاحظة: ملغاة بالمادة 24. المصدر: الجريدة)")
+
+    assert card.excerpt == ""
+    assert card.notes == [notice, "ملغاة بالمادة 24. المصدر: الجريدة"]
+    # A law's own words about another repealed article stay law text.
+    own = "تعتبر المادة 3 من القانون رقم 25 لسنة 1920 ملغاة."
+    assert _card(own).excerpt == own
+
+
+@pytest.mark.parametrize(
+    ("named", "source", "supported"),
+    [
+        ("18 مكرر (ثالثا)", "18 مكررا ثالثا", True),
+        ("18 مكرر 3", "18 مكررا ثالثا", True),
+        ("١٨ مكررا (٣)", "18 مكررا ثالثا", True),
+        ("(18) مكرر/3", "18 مكررا ثالثا", True),
+        ("18 مكرر (ثالثا)", "18 مكررا", False),
+        ("18 مكرر 3", "18 مكررا", False),
+        ("18 مكرر 9", "18 مكررا", False),
+        ("18 مكررا (أ)", "18 مكررا", False),
+        ("18 مكررا سابعا", "18 مكررا", False),
+        ("18 مكررا", "18 مكررا", True),
+        ("18 مكررا (الفقرة الثالثة)", "18 مكررا", True),
+        ("18 مكررا، 3 سنوات", "18 مكررا", True),
+    ],
+)
+def test_every_spelling_of_a_bis_article_is_its_own_article(
+    named: str, source: str, supported: bool
+) -> None:
+    context = SourceContext.from_chunks([_chunk(source)])
+    answer = _answer(("أ", ["S1"]), (f"وفقاً للمادة {named}.", ["S1"]))
+
+    assert ground_answer(answer, context).claims[1].supported is supported

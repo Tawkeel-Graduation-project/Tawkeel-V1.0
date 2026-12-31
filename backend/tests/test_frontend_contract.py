@@ -180,6 +180,7 @@ _CHAT_READS = (
     "reply.citations.article_number",
     "reply.citations.url",
     "reply.citations.excerpt",
+    "reply.citations.notes",
     "reply.has_unsupported_claims",
     "reply.clarification_question",
     "reply.notice.kind",

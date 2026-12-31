@@ -126,7 +126,11 @@ class GroundedClaim(BaseModel):
 
 
 class Citation(BaseModel):
-    """A cited source, with a short excerpt of its text for display."""
+    """A cited source, with a short excerpt of its text for display.
+
+    ``excerpt`` holds the law's words only; it is empty for a repealed article.
+    ``notes`` are the editor's: what repealed, changed or limited the article.
+    """
 
     label: str
     chunk_id: uuid.UUID
@@ -136,6 +140,7 @@ class Citation(BaseModel):
     source_date: date | None = None
     url: str | None = None
     excerpt: str
+    notes: list[str] = Field(default_factory=list)
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

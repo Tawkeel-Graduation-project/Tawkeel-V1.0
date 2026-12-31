@@ -205,11 +205,11 @@ Five laws, 203 records, one per article, with the wording in force:
 
 ### Code changes
 
-- **Notes are never cut** (`services/rag/notes.py`). The prompt keeps every «(ملاحظة: …)» whole, on top of `RAG_CHAT_SOURCE_CHARS`, and the citation card shows the notes before its excerpt. Before this, the chat could present a rule that a court struck down as current law.
-- **A list stays with the line that introduces it** in the shortened article, such as the order of custody in art. 20. Of a numbered list, the first item stays with that line.
+- **Notes are never cut** (`services/rag/notes.py`). The prompt keeps every «(ملاحظة: …)» whole, on top of `RAG_CHAT_SOURCE_CHARS`, and the API returns them whole in their own field (`citations[].notes`), apart from the law's text (`excerpt`). The source panel shows them outside the quote, as our notes, and an article with a note no longer gets the «تشريع ساري» badges. A repealed article has no quote at all. Before this, the chat could present a rule that a court struck down as current law.
+- **A list stays with the line that introduces it** in the shortened article, such as the order of custody in art. 20. Of a numbered list, the first item stays with that line. If the list opens the article, it stays only when it takes half of the space or less, so it can't push out the sentence that answers the question.
 - **The citation check** (`services/rag/citations.py`):
-  - «18 مكررا ثالثا» is its own article, not article 18.
-  - An article of another law is accepted when the claim names that law and the cited text points to the same article, as the notes do («المادة 14 من القانون رقم 10 لسنة 2004»). «المادة 14» alone is still marked unsupported.
+  - «18 مكررا ثالثا» is its own article, not article 18. «18 مكرر (ثالثا)» and «18 مكرر 3» are read as the same article. A suffix it doesn't know («18 مكررا (أ)») never passes for «18 مكررا».
+  - An article of another law is accepted when the claim names that law and the cited text points to the same article, as the notes do («المادة 14 من القانون رقم 10 لسنة 2004»). «المادة 14» alone is still marked unsupported, and so is an article of the law's executive regulations («المادة 14 من اللائحة التنفيذية للقانون…»).
 - `load_corpus.py` drops the heading line of «مكررا» articles too, as it does for the others.
 - `eval_retrieval.py` scored «18 مكررا» as article 18. Now each «مكررا» article is its own article. The other question sets have none, so their numbers don't change.
 - `eval_retrieval.py` also reports how often the answer is still in the shortened article. Each question's `answer_text` holds the words that answer it.

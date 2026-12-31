@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
+  Info,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -15,6 +16,7 @@ import {
 import type { Citation } from "@/lib/chat/types";
 import { Badge, Button, DirectionalIcon } from "@/components/ui";
 import { cn } from "@/lib/cn";
+import { citationCopyText } from "@/lib/chat/citation-text";
 
 interface SourcePanelProps {
   open: boolean;
@@ -51,8 +53,7 @@ export function SourcePanel({
   async function handleCopy() {
     if (!citation) return;
     try {
-      const fullText = `${citation.sourceName} - ${citation.articleNumber ?? ""}\n${citation.title ? citation.title + "\n" : ""}\n"${citation.text}"`;
-      await navigator.clipboard.writeText(fullText);
+      await navigator.clipboard.writeText(citationCopyText(citation));
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -63,6 +64,9 @@ export function SourcePanel({
   // Find index of current citation in the list
   const currentIndex = citation ? citations.findIndex((c) => c.id === citation.id) : -1;
   const hasMultiple = citations.length > 1;
+  // A note says the article was repealed, changed or limited: don't call it in force.
+  const notes = citation?.notes ?? [];
+  const hasNotes = notes.length > 0;
 
   function handlePrev() {
     if (currentIndex > 0 && onSelectCitation) {
@@ -113,9 +117,11 @@ export function SourcePanel({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-foreground">السند القانوني</h2>
-                <Badge tone="primary" className="text-[11px]">
-                  نص رسمي
-                </Badge>
+                {citation?.text ? (
+                  <Badge tone="primary" className="text-[11px]">
+                    نص رسمي
+                  </Badge>
+                ) : null}
               </div>
               <p className="text-xs text-muted">المرجع التشريعي المعتمد والمؤيد للإجابة</p>
             </div>
@@ -213,33 +219,57 @@ export function SourcePanel({
                     <p className="text-xs text-muted font-medium">{citation.sourceName}</p>
                   </div>
 
-                  <Badge tone="success" className="shrink-0 flex items-center gap-1">
-                    <ShieldCheck aria-hidden className="size-3.5" />
-                    تشريع ساري
-                  </Badge>
+                  {hasNotes ? (
+                    <Badge tone="warning" className="shrink-0 flex items-center gap-1">
+                      <Info aria-hidden className="size-3.5" />
+                      راجع الملاحظة
+                    </Badge>
+                  ) : (
+                    <Badge tone="success" className="shrink-0 flex items-center gap-1">
+                      <ShieldCheck aria-hidden className="size-3.5" />
+                      تشريع ساري
+                    </Badge>
+                  )}
                 </div>
               </div>
 
-              {/* Exact Legal Passage */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs font-semibold text-muted">
-                  <span className="flex items-center gap-1.5">
-                    <Quote aria-hidden className="size-3.5 text-primary" />
-                    النص القانوني الرسمي المقتبس:
-                  </span>
-                  <span className="text-[11px] text-muted/80">الجريدة الرسمية</span>
+              {/* Editor's notes: our words, never inside the quote */}
+              {hasNotes ? (
+                <div className="space-y-2 rounded-2xl border border-warning/30 bg-warning-soft/60 p-4">
+                  <h4 className="flex items-center gap-1.5 text-xs font-bold text-warning">
+                    <Info aria-hidden className="size-3.5" />
+                    ملاحظات توكيل على المادة (ليست من نص القانون)
+                  </h4>
+                  {notes.map((note, i) => (
+                    <p key={i} className="text-sm leading-relaxed text-foreground select-text">
+                      {note}
+                    </p>
+                  ))}
                 </div>
+              ) : null}
 
-                <div className="relative rounded-2xl border-s-4 border-primary bg-primary-soft/25 p-5 shadow-xs">
-                  <Quote
-                    aria-hidden
-                    className="absolute end-4 top-4 size-10 text-primary/10 pointer-events-none"
-                  />
-                  <p className="text-sm font-medium leading-loose text-foreground whitespace-pre-wrap select-text">
-                    &ldquo;{citation.text}&rdquo;
-                  </p>
+              {/* Exact Legal Passage; a repealed article has none */}
+              {citation.text ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs font-semibold text-muted">
+                    <span className="flex items-center gap-1.5">
+                      <Quote aria-hidden className="size-3.5 text-primary" />
+                      النص القانوني الرسمي المقتبس:
+                    </span>
+                    <span className="text-[11px] text-muted/80">الجريدة الرسمية</span>
+                  </div>
+
+                  <div className="relative rounded-2xl border-s-4 border-primary bg-primary-soft/25 p-5 shadow-xs">
+                    <Quote
+                      aria-hidden
+                      className="absolute end-4 top-4 size-10 text-primary/10 pointer-events-none"
+                    />
+                    <p className="text-sm font-medium leading-loose text-foreground whitespace-pre-wrap select-text">
+                      &ldquo;{citation.text}&rdquo;
+                    </p>
+                  </div>
                 </div>
-              </div>
+              ) : null}
 
               {/* Metadata & Verification Breakdown */}
               <div className="space-y-3 rounded-2xl border border-border bg-surface p-4">
@@ -255,7 +285,11 @@ export function SourcePanel({
                   </div>
                   <div className="rounded-xl border border-border/60 bg-surface-muted/30 p-2.5">
                     <span className="block text-muted text-[11px]">الحالة القانونية</span>
-                    <span className="font-semibold text-success">مفعل وساري العمل به</span>
+                    {hasNotes ? (
+                      <span className="font-semibold text-warning">راجع الملاحظة على المادة</span>
+                    ) : (
+                      <span className="font-semibold text-success">مفعل وساري العمل به</span>
+                    )}
                   </div>
                   <div className="rounded-xl border border-border/60 bg-surface-muted/30 p-2.5">
                     <span className="block text-muted text-[11px]">التوثيق</span>

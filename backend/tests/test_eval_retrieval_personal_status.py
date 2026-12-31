@@ -10,9 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from services.rag.citations import card_excerpt, mentioned_articles
+from services.rag.citations import mentioned_articles
 from services.rag.fast import focus_text
-from services.rag.notes import split_notes
+from services.rag.notes import law_text_and_notes, split_notes
 
 from scripts.eval_retrieval import (
     answer_in_prompt,
@@ -102,9 +102,11 @@ def test_every_note_reaches_the_prompt_and_the_card_whole() -> None:
         assert article.text.count("(ملاحظة:") == len(notes), article
         noted += bool(notes)
         prompt = focus_text(article.text, "سؤال", SOURCE_CHARS)
-        card = card_excerpt(article.text)
+        quoted, shown = law_text_and_notes(article.text)
+        assert "ملاحظة:" not in quoted, article
         for note in notes:
-            assert note in prompt and note in card, article
+            assert note in prompt, article
+            assert note == f"(ملاحظة: {shown[notes.index(note) - len(notes)]})", article
     assert noted == 42
 
 
@@ -128,8 +130,24 @@ def test_the_struck_down_limit_is_never_shown_alone() -> None:
     prompt = focus_text(article.text, question, SOURCE_CHARS)
     assert "عند عدم وجود الأبوين" in prompt
     assert "37 لسنة 33 قضائية" in prompt
-    assert card_excerpt(article.text).startswith("(ملاحظة:")
-    assert "37 لسنة 33 قضائية" in card_excerpt(article.text)
+    quoted, notes = law_text_and_notes(article.text)
+    assert "37 لسنة 33 قضائية" in " ".join(notes)
+    assert "37 لسنة 33 قضائية" not in quoted
+
+
+def test_repealed_articles_have_no_law_text_to_quote() -> None:
+    empty = {
+        (law, a.article_number)
+        for law in ("personal-status-25-1920", "civil-131-1948")
+        for a in read_corpus(DATA / "laws" / f"{law}.jsonl")
+        if not law_text_and_notes(a.text)[0]
+    }
+    assert empty == {
+        *(("personal-status-25-1920", n) for n in ("3", "7", "12")),
+        *(("civil-131-1948", n) for n in ("54", "389", "747")),
+    }
+    others = [a for a in stored_articles() if not law_text_and_notes(a.text)[0]]
+    assert len(others) == len(empty)
 
 
 def test_articles_naming_the_old_court_point_to_the_family_court() -> None:

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from services.audit.actions import AuditAction
 from services.availability.service import BLOCK_REASON_MAX
 from services.availability.slots import GRANULARITY_MINUTES, MAX_SLOTS, TIMEZONE
 from services.intake.fields import ALL_FIELDS, SUMMARY_MAX_LENGTH, Urgency
@@ -873,6 +874,14 @@ def test_frontend_handles_every_request_status() -> None:
 
 
 @needs_frontend
+def test_scrum_381_the_timeline_names_every_meeting_event() -> None:
+    timeline = FRONTEND_LIB.parent / "components" / "audit" / "activity-timeline.tsx"
+    source = timeline.read_text(encoding="utf-8")
+    for action in AuditAction:
+        if action.startswith("meeting."):
+            assert f'"{action}": {{ label: ' in source, action
+
+
 def test_summary_length_limits_match() -> None:
     block = _ts_block(_frontend("intake/api.ts"), "SUMMARY_MAX_LENGTH: Record")
     frontend = {k: int(v) for k, v in _ts_keys(block).items()}

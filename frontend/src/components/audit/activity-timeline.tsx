@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Briefcase, CheckCircle2, Clock, FilePen, Send, Slash, XCircle } from "lucide-react";
+import { Briefcase, CalendarCheck, CalendarX, CheckCircle2, Clock, FilePen, Send, Slash, XCircle } from "lucide-react";
 import { useAuth } from "@/lib/auth/auth-context";
 import { getTimeline, type TimelineEvent, type TimelineTarget } from "@/lib/audit/timeline";
 import { Card, CardBody, Skeleton } from "@/components/ui";
@@ -15,6 +15,8 @@ const ACTIONS: Record<string, { label: string; icon: React.ReactNode }> = {
   "request.expired": { label: "انتهاء مهلة الرد على الطلب", icon: <Clock aria-hidden className="size-3.5" /> },
   "case.created": { label: "فتح ملف القضية", icon: <Briefcase aria-hidden className="size-3.5" /> },
   "case.notes_updated": { label: "تعديل الملاحظات", icon: <FilePen aria-hidden className="size-3.5" /> },
+  "meeting.booked": { label: "حجز موعد", icon: <CalendarCheck aria-hidden className="size-3.5" /> },
+  "meeting.cancelled": { label: "إلغاء الموعد", icon: <CalendarX aria-hidden className="size-3.5" /> },
   "case.closed": { label: "إغلاق القضية", icon: <Briefcase aria-hidden className="size-3.5" /> },
 };
 

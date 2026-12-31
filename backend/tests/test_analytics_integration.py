@@ -40,6 +40,7 @@ from app.db.models import GuestSession, LawyerProfile, User
 from app.db.session import create_app_engine, get_db
 from app.guest.router import get_captcha_verifier
 from app.main import app
+from app.meetings.router import meeting_clock
 from scripts.seed import DEMO_PASSWORD, seed
 
 test_db_url = os.environ.get("TEST_DATABASE_URL")
@@ -64,7 +65,8 @@ GUEST_CREDITS = ("credits_used", "guest")
 CREDITS = ("credits_used", "account")
 CLIENT, LAWYER = ("sign_up", "client"), ("sign_up", "lawyer")
 SENT, ACCEPTED = ("lawyer_request", "client"), ("acceptance", "lawyer")
-FUNNEL = [GUEST_QUESTION, CLIENT, QUESTION, SENT, ACCEPTED]
+BOOKED = ("booking", "client")
+FUNNEL = [GUEST_QUESTION, CLIENT, QUESTION, SENT, ACCEPTED, BOOKED]
 # What ``journey`` below does.
 JOURNEY = {
     GUEST_QUESTION: 1,
@@ -75,6 +77,7 @@ JOURNEY = {
     CREDITS: 1,
     SENT: 1,
     ACCEPTED: 1,
+    BOOKED: 1,
 }
 
 
@@ -261,6 +264,19 @@ class Api:
     def accept(self, headers, request_id: str):
         return self.http.post(f"/lawyer/requests/{request_id}/accept", headers=headers)
 
+    def open_mondays(self, headers) -> None:
+        week = {"slots": [{"weekday": 0, "start": "10:00", "end": "12:00"}]}
+        done = self.http.put("/lawyer/availability/slots", json=week, headers=headers)
+        assert done.status_code == 200, done.text
+
+    def book(self, headers, request_id: str, start: str = "2027-01-11T08:00:00Z"):
+        """``serve`` fixes the clock to the day before."""
+        return self.http.post(
+            f"/client/requests/{request_id}/meeting",
+            json={"starts_at": start},
+            headers=headers,
+        )
+
     def delete_my_data(self, headers) -> None:
         done = self.http.post(
             "/me/delete-data",
@@ -282,6 +298,7 @@ def serve(engine, images: Path):
     guest_limiter = GuestAbuseLimiter()
     overrides = {
         get_db: session,
+        meeting_clock: lambda: datetime(2027, 1, 10, 10, tzinfo=UTC),
         get_login_rate_limiter: lambda: login_limiter,
         get_guest_abuse_limiter: lambda: guest_limiter,
         get_captcha_verifier: lambda: None,
@@ -300,7 +317,7 @@ def serve(engine, images: Path):
 
 
 def journey(api: Api) -> tuple[dict, dict, dict]:
-    """One of everything, from a guest's question to an accepted request."""
+    """One of everything, from a guest's question to a booked meeting."""
     guest = api.guest()
     assert api.ask(guest, "/guest/chat").status_code == 200
     email, client = api.account()
@@ -310,6 +327,9 @@ def journey(api: Api) -> tuple[dict, dict, dict]:
     assert sent.status_code == 201, sent.text
     accepted = api.accept(lawyer, sent.json()["id"])
     assert accepted.status_code == 200, accepted.text
+    api.open_mondays(lawyer)
+    booked = api.book(client, sent.json()["id"])
+    assert booked.status_code == 201, booked.text
     return guest, client, lawyer
 
 
@@ -502,6 +522,24 @@ def test_a_request_and_its_acceptance_count_once(api, engine) -> None:
     assert _both(accept, accept) == [200, 409]
     assert counts(engine) == {**accounts, SENT: 1, ACCEPTED: 1}
 
+    api.open_mondays(lawyer)
+    with patch("services.meetings.service.notify", side_effect=RuntimeError):
+        assert api.book(client, request["id"]).status_code == 500
+    assert api.book(client, request["id"], "2027-01-12T08:00:00Z").status_code == 409
+    assert counts(engine) == {**accounts, SENT: 1, ACCEPTED: 1}
+
+    def book():
+        return api.book(client, request["id"])
+
+    assert _both(book, book) == [200, 201]
+    booked = {**accounts, SENT: 1, ACCEPTED: 1, BOOKED: 1}
+    assert counts(engine) == booked
+    # A cancelled meeting was booked all the same.
+    [shown] = api.http.get("/client/requests", headers=client).json()
+    cancel = f"/client/meetings/{shown['meeting']['id']}/cancel"
+    assert api.http.post(cancel, headers=client).status_code == 200
+    assert counts(engine) == booked
+
 
 def test_a_declined_or_cancelled_request_is_sent_but_not_accepted(api, engine) -> None:
     email, client = api.account()
@@ -565,6 +603,8 @@ def test_demo_accounts_are_left_out(api, engine) -> None:
     sent = api.send(demo, api.intake(demo_email), demo_lawyer).json()["id"]
     accepting = api.login(demo_lawyer, DEMO_PASSWORD)
     assert api.accept(accepting, sent).status_code == 200
+    api.open_mondays(accepting)
+    assert api.book(demo, sent).status_code == 201
     assert counts(engine) == real
 
     # Demo and real accounts can't reach each other (SCRUM-443), but older rows
@@ -690,6 +730,7 @@ def test_the_queries_use_names_the_app_still_writes() -> None:
     for name in (
         AuditAction.REQUEST_CREATED,
         AuditAction.REQUEST_ACCEPTED,
+        AuditAction.MEETING_BOOKED,
         CreditReason.QUESTION,
         CreditReason.REFUND,
         CreditReason.GUEST_GRANT,

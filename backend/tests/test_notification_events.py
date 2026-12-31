@@ -9,12 +9,15 @@ from services.notifications.templates import (
     REJECTION_LINES,
     TARGETS,
     TEMPLATES,
+    NotificationError,
     render,
+    validate_params,
 )
 from services.notifications.types import NotificationType as N
+from services.notifications.types import TargetType
 
 MIGRATION = next(
-    (Path(__file__).parents[1] / "alembic" / "versions").glob("b8e2c5f9a417_*.py")
+    (Path(__file__).parents[1] / "alembic" / "versions").glob("f6b1d8a3c247_*.py")
 )
 
 
@@ -46,4 +49,40 @@ def test_the_migration_check_matches_the_types() -> None:
     spec = importlib.util.spec_from_file_location("m", MIGRATION)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert {*module.OLD_TYPES, module.NEW_TYPE} == {t.value for t in N}
+    assert {*module.OLD_TYPES, *module.NEW_TYPES} == {t.value for t in N}
+
+
+# --- meetings (SCRUM-381, SCRUM-506) ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "role", "text"),
+    [
+        (N.MEETING_BOOKED, "lawyer", "تم حجز موعد معك من سارة علي."),
+        (N.MEETING_CANCELLED, "lawyer", "تم إلغاء موعدك مع سارة علي."),
+        (N.MEETING_CANCELLED, "client", "تم إلغاء موعدك مع سارة علي."),
+    ],
+)
+def test_scrum_381_a_meeting_is_told_with_its_time_in_egypt(kind, role, text) -> None:
+    winter = {"starts_at": "2027-01-11T08:00Z"}
+    assert render(kind, role, "سارة علي", winter) == (
+        f"{text} الموعد: الاثنين ١١ يناير ٢٠٢٧، ١٠:٠٠ ص."
+    )
+    # An hour later on the clock in summer; and 12:30 at night is the next day.
+    summer = {"starts_at": "2027-07-11T21:30Z"}
+    assert render(kind, role, None, summer).endswith(
+        "الموعد: الاثنين ١٢ يوليو ٢٠٢٧، ١٢:٣٠ ص."
+    )
+    noon = {"starts_at": "2027-01-11T10:00Z"}
+    assert render(kind, role, None, noon).endswith("١٢:٠٠ م.")
+
+
+@pytest.mark.parametrize(
+    "bad", ["غداً", "2027-01-11", "2027-01-11T08:00", "2027-13-11T08:00Z", 5, None]
+)
+def test_scrum_381_the_time_is_a_time_and_nothing_else(bad) -> None:
+    with pytest.raises(NotificationError):
+        validate_params(TargetType.REQUEST, {"starts_at": bad})
+    # And it can't be put in an id's or a code's place.
+    with pytest.raises(NotificationError):
+        validate_params(TargetType.REQUEST, {"intake_id": "2027-01-11T08:00Z"})

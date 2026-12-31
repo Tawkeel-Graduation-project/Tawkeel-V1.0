@@ -39,6 +39,10 @@ class AuditAction(StrEnum):
     CASE_NOTES_UPDATED = "case.notes_updated"
     CASE_CLOSED = "case.closed"
 
+    # Meetings (SCRUM-381, SCRUM-506): the meeting's id, times and status only
+    MEETING_BOOKED = "meeting.booked"
+    MEETING_CANCELLED = "meeting.cancelled"
+
     # Workflow lifecycle
     WORKFLOW_STARTED = "workflow.started"
     WORKFLOW_TRANSITION = "workflow.transition"

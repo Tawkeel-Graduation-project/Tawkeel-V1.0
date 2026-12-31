@@ -57,6 +57,11 @@ events AS (
           SELECT FROM demo WHERE demo.id IN (audit.actor_id, request.client_id)
       )
     UNION ALL
+    SELECT audit.created_at AT TIME ZONE 'UTC', 'booking', 'client', 1
+    FROM audit_events AS audit
+    WHERE audit.action = 'meeting.booked'
+      AND audit.actor_id NOT IN (SELECT id FROM demo)
+    UNION ALL
     SELECT at, 'question_answered', who, 1 FROM questions
     UNION ALL
     SELECT at, 'credits_used', who, credits FROM questions
@@ -126,6 +131,11 @@ events AS (
           SELECT FROM demo WHERE demo.id IN (audit.actor_id, request.client_id)
       )
     UNION ALL
+    SELECT audit.created_at AT TIME ZONE 'UTC', 'booking', 'client', 1
+    FROM audit_events AS audit
+    WHERE audit.action = 'meeting.booked'
+      AND audit.actor_id NOT IN (SELECT id FROM demo)
+    UNION ALL
     SELECT at, 'question_answered', who, 1 FROM questions
     UNION ALL
     SELECT at, 'credits_used', who, credits FROM questions
@@ -142,7 +152,8 @@ FROM (
         (2, 'sign_up', 'client'),
         (3, 'question_answered', 'account'),
         (4, 'lawyer_request', 'client'),
-        (5, 'acceptance', 'lawyer')
+        (5, 'acceptance', 'lawyer'),
+        (6, 'booking', 'client')
 ) AS funnel (step, event, who)
 LEFT JOIN counted
     ON counted.event = funnel.event

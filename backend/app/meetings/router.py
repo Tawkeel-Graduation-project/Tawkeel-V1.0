@@ -113,7 +113,7 @@ def _cancel(
         raise _not_found()
     request = verify_request_ownership(db, meeting.request_id, user)
     try:
-        meeting = cancel_meeting(db, request, meeting, now=now)
+        meeting = cancel_meeting(db, request, meeting, actor_id=user.id, now=now)
     except MeetingConflictError as exc:
         raise _conflict(exc) from exc
     result = MeetingResponse.model_validate(meeting)

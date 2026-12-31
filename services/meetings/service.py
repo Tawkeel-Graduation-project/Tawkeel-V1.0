@@ -9,7 +9,8 @@ unverify or a deletion (all FOR UPDATE). Nobody else has to wait.
 The exclusion constraints on ``meetings`` are the last line of defence. Alone
 they would also be safe, but two bookings at once could then end in a deadlock.
 
-Nothing here commits: the caller commits once.
+Nothing here commits: the caller commits once, so the meeting, its audit event
+and the other party's notification are saved together.
 """
 
 import math
@@ -24,9 +25,14 @@ from sqlalchemy.orm import Session
 
 from app.db.models import AvailabilitySlot, Case, LawyerProfile, Meeting, Request, User
 from services.accounts.live import AccountDeletedError
+from services.audit.actions import AuditAction
+from services.audit.service import log_event
 from services.availability.service import upcoming_blocks_by_lawyer
 from services.availability.slots import WeeklySlot
 from services.meetings.slots import MEETING_LENGTH, OpenSlot, open_slots
+from services.notifications.service import notify
+from services.notifications.templates import meeting_time_param
+from services.notifications.types import NotificationType, TargetType
 from services.requests.states import RequestStatus
 
 BOOKED, CANCELLED = "booked", "cancelled"
@@ -164,6 +170,41 @@ def _check_slot(
     raise MeetingConflictError(MeetingError.SLOT_UNAVAILABLE)
 
 
+def _iso(value: datetime) -> str:
+    return value.isoformat() + "Z"
+
+
+def _record(
+    db: Session, meeting: Meeting, action: AuditAction, actor_id: uuid.UUID
+) -> None:
+    log_event(
+        db,
+        actor_id=actor_id,
+        action=action,
+        request_id=meeting.request_id,
+        before={"status": BOOKED} if action is AuditAction.MEETING_CANCELLED else None,
+        after={
+            "meeting_id": str(meeting.id),
+            "status": meeting.status,
+            "starts_at": _iso(meeting.starts_at),
+            "ends_at": _iso(meeting.ends_at),
+        },
+    )
+
+
+def _tell(
+    db: Session, meeting: Meeting, type_: NotificationType, user_id: uuid.UUID
+) -> None:
+    notify(
+        db,
+        user_id,
+        type_,
+        TargetType.REQUEST,
+        meeting.request_id,
+        {"starts_at": meeting_time_param(meeting.starts_at)},
+    )
+
+
 def book_meeting(
     db: Session, request: Request, starts_at: datetime, *, now: datetime
 ) -> tuple[Meeting, bool]:
@@ -213,29 +254,38 @@ def book_meeting(
         if code is None:
             raise
         raise MeetingConflictError(code) from exc
+    _record(db, meeting, AuditAction.MEETING_BOOKED, request.client_id)
+    _tell(db, meeting, NotificationType.MEETING_BOOKED, profile.user_id)
     return meeting, True
 
 
 def cancel_meeting(
-    db: Session, request: Request, meeting: Meeting, *, now: datetime
+    db: Session,
+    request: Request,
+    meeting: Meeting,
+    *,
+    actor_id: uuid.UUID,
+    now: datetime,
 ) -> Meeting:
-    """Either side cancels the request's meeting, until it starts. The time is
-    free again at once, and the client can book again. Cancelling twice changes
-    nothing.
+    """``actor_id``, the client or the lawyer, cancels the request's meeting,
+    until it starts. The time is free again at once, and the client can book
+    again. Cancelling twice changes nothing.
 
     Raises:
         MeetingConflictError: it has started.
         AccountDeletedError: the client just deleted their data, and the
             meeting with it.
     """
-    _hold(db, request)
+    profile = _hold(db, request)
     db.refresh(meeting)
     if meeting.status == CANCELLED:
         return meeting
     if meeting.starts_at <= _naive(now):
         raise MeetingConflictError(MeetingError.MEETING_STARTED)
     meeting.status = CANCELLED
-    db.flush()
+    _record(db, meeting, AuditAction.MEETING_CANCELLED, actor_id)
+    other = profile.user_id if actor_id == request.client_id else request.client_id
+    _tell(db, meeting, NotificationType.MEETING_CANCELLED, other)
     return meeting
 
 

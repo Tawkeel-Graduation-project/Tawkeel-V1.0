@@ -16,11 +16,13 @@ from test_request_send_integration import (  # skips without a database
 )
 
 from app.db.models import (
+    AuditEvent,
     AvailabilityBlock,
     AvailabilitySlot,
     Case,
     LawyerProfile,
     Meeting,
+    Notification,
     Request,
     User,
 )
@@ -377,6 +379,109 @@ def test_scrum_381_both_sides_see_the_meeting_on_the_request(world) -> None:
     expected = {str(world.request.id): booked, str(without.id): None}
     assert seen(world.client, "client") == expected
     assert seen(lawyer_user, "lawyer") == expected
+
+
+# --- Who is told, and what is recorded --------------------------------------------
+
+
+def _told(world, user: User) -> list[tuple]:
+    """The user's meeting notifications, oldest first: type, text, link."""
+    world.act_as(user)
+    items = world.http.get("/notifications").json()["items"]
+    return [
+        (n["type"], n["message"], n["link"])
+        for n in reversed(items)
+        if n["type"].startswith("meeting_")
+    ]
+
+
+def _recorded(world) -> list[AuditEvent]:
+    world.db.expire_all()
+    return list(
+        world.db.scalars(
+            select(AuditEvent)
+            .where(AuditEvent.action.like("meeting.%"))
+            .where(AuditEvent.request_id == world.request.id)
+            .order_by(AuditEvent.created_at, AuditEvent.action)
+        )
+    )
+
+
+def test_scrum_381_the_lawyer_is_told_of_a_booking_once(world) -> None:
+    lawyer_user = world.db.get(User, world.lawyer.user_id)
+    world.booked()
+    world.book()  # the same again
+    refused(world.book(MONDAY_TEN + HALF_HOUR), "meeting_exists")
+
+    ((kind, text, link),) = _told(world, lawyer_user)
+    assert kind == "meeting_booked"
+    assert text.endswith("الموعد: الاثنين ١١ يناير ٢٠٢٧، ١٠:٠٠ ص.")
+    assert link == f"/lawyer/requests/{world.request.id}"
+    assert _told(world, world.client) == []
+    assert [e.action for e in _recorded(world)] == ["meeting.booked"]
+
+
+@pytest.mark.parametrize("side", ["client", "lawyer"])
+def test_scrum_506_only_the_other_party_is_told_of_a_cancellation(world, side) -> None:
+    lawyer_user = world.db.get(User, world.lawyer.user_id)
+    actor, other = (
+        (world.client, lawyer_user) if side == "client" else (lawyer_user, world.client)
+    )
+    meeting = world.booked()
+    for _ in range(2):
+        assert world.cancel(meeting["id"], side).status_code == 200
+
+    (told,) = [n for n in _told(world, other) if n[0] == "meeting_cancelled"]
+    assert told[1].endswith("الموعد: الاثنين ١١ يناير ٢٠٢٧، ١٠:٠٠ ص.")
+    assert not [n for n in _told(world, actor) if n[0] == "meeting_cancelled"]
+    booked, cancelled = _recorded(world)
+    assert (booked.actor_id, cancelled.actor_id) == (world.client.id, actor.id)
+    times = {"starts_at": meeting["starts_at"], "ends_at": meeting["ends_at"]}
+    assert booked.after == {"meeting_id": meeting["id"], "status": "booked", **times}
+    assert cancelled.before == {"status": "booked"}
+    assert cancelled.after == {
+        "meeting_id": meeting["id"],
+        "status": "cancelled",
+        **times,
+    }
+
+
+def test_scrum_381_a_notification_holds_ids_and_the_time_only(world) -> None:
+    world.cancel(world.booked()["id"])
+    rows = world.db.scalars(
+        select(Notification).where(Notification.type.like("meeting_%"))
+    ).all()
+    assert len(rows) == 2
+    for row in rows:
+        assert row.params == {"starts_at": "2027-01-11T08:00Z"}  # no intake here
+
+
+def test_scrum_381_both_sides_see_it_in_the_timeline(world) -> None:
+    world.cancel(world.booked()["id"], "lawyer")
+    for who in (world.client, world.db.get(User, world.lawyer.user_id)):
+        world.act_as(who)
+        events = world.http.get(f"/audit/timeline?request_id={world.request.id}")
+        assert {(e["action"], e["actor"]["role"]) for e in events.json()} == {
+            ("meeting.booked", "client"),
+            ("meeting.cancelled", "lawyer"),
+        }
+
+
+@pytest.mark.parametrize("failing", ["notify", "log_event"])
+def test_scrum_381_all_of_it_or_none_of_it(world, monkeypatch, failing) -> None:
+    kept = world.booked(request=world.accepted(client=_user(world.db)))
+
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("down")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(f"services.meetings.service.{failing}", crash)
+        assert world.book(MONDAY_TEN + HALF_HOUR).status_code == 500
+        assert world.cancel(kept["id"], "lawyer").status_code == 500
+
+    assert [(str(m.id), m.status) for m in world.meetings()] == [(kept["id"], "booked")]
+    assert _recorded(world) == []
+    assert _told(world, world.client) == []
 
 
 # --- The limit --------------------------------------------------------------------

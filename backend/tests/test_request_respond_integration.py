@@ -46,6 +46,7 @@ from test_request_send_integration import (  # noqa: E402
 REASON = "لا أعمل في قضايا العمل حاليًا"
 DECISION_KEYS = {
     "id",
+    "meeting",
     "client_id",
     "niche",
     "summary",

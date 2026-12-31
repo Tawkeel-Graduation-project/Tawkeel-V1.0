@@ -1,0 +1,330 @@
+"""Booking a meeting (SCRUM-381, SCRUM-267): the real endpoints against
+PostgreSQL in a rolled-back transaction, with a fixed clock."""
+
+import uuid
+from datetime import UTC, datetime, time, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+from test_request_send_integration import (  # skips without a database
+    _lawyer,
+    _user,
+    api,  # noqa: F401 - fixtures
+    db,  # noqa: F401, F811
+    test_engine,  # noqa: F401
+)
+
+from app.db.models import (
+    AvailabilityBlock,
+    AvailabilitySlot,
+    Case,
+    LawyerProfile,
+    Meeting,
+    Request,
+    User,
+)
+from app.main import app
+from app.meetings.router import meeting_clock
+
+NOW = datetime(2027, 1, 10, 10, tzinfo=UTC)  # Sunday, 12:00 in Cairo
+MONDAY_TEN = datetime(2027, 1, 11, 8, tzinfo=UTC)  # 10:00 in Cairo
+HALF_HOUR = timedelta(minutes=30)
+
+
+def z(value: datetime) -> str:
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class World:
+    """People, accepted requests and the clock."""
+
+    def __init__(self, http: TestClient, act_as, db) -> None:  # noqa: F811
+        self.http, self.act_as, self.db = http, act_as, db
+        self.now = NOW
+        self.client = _user(db)
+        self.lawyer = self.new_lawyer()
+        self.request = self.accepted()
+
+    def new_lawyer(self) -> LawyerProfile:
+        """Verified, free on Mondays from 10:00 to 13:00."""
+        lawyer = _lawyer(self.db)
+        self.db.add(
+            AvailabilitySlot(
+                lawyer_id=lawyer.id, weekday=0, start_time=time(10), end_time=time(13)
+            )
+        )
+        self.db.commit()
+        return lawyer
+
+    def accepted(self, client: User | None = None, lawyer=None, case="open") -> Request:
+        request = Request(
+            client_id=(client or self.client).id,
+            lawyer_id=(lawyer or self.lawyer).id,
+            status="accepted",
+        )
+        self.db.add(request)
+        self.db.flush()
+        if case:
+            self.db.add(
+                Case(request_id=request.id, lawyer_id=request.lawyer_id, status=case)
+            )
+        self.db.commit()
+        return request
+
+    def book(self, start=MONDAY_TEN, request: Request | None = None, who=None):
+        request = request or self.request
+        self.act_as(who or self.db.get(User, request.client_id))
+        return self.http.post(
+            f"/client/requests/{request.id}/meeting",
+            json={"starts_at": start if isinstance(start, str) else z(start)},
+        )
+
+    def booked(self, *args, **kwargs) -> dict:
+        resp = self.book(*args, **kwargs)
+        assert resp.status_code == 201, resp.text
+        return resp.json()
+
+    def meetings(self) -> list[Meeting]:
+        self.db.expire_all()
+        return list(self.db.scalars(select(Meeting).order_by(Meeting.starts_at)))
+
+
+@pytest.fixture
+def world(api, db):  # noqa: F811
+    http, act_as = api
+    world = World(http, act_as, db)
+    app.dependency_overrides[meeting_clock] = lambda: world.now
+    return world
+
+
+def refused(resp, code: str) -> dict:
+    assert resp.status_code == 409, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == code
+    assert detail["message_ar"].strip()
+    assert detail["retryable"] is False
+    return detail
+
+
+# --- Booking ------------------------------------------------------------------------
+
+
+def test_scrum_381_a_client_books_a_free_time(world) -> None:
+    body = world.booked()
+
+    assert body == {
+        "id": body["id"],
+        "request_id": str(world.request.id),
+        "starts_at": "2027-01-11T08:00:00Z",
+        "ends_at": "2027-01-11T08:30:00Z",
+        "status": "booked",
+    }
+    (meeting,) = world.meetings()
+    assert (str(meeting.id), meeting.client_id, meeting.lawyer_id) == (
+        body["id"],
+        world.client.id,
+        world.lawyer.id,
+    )
+    assert meeting.starts_at == datetime(2027, 1, 11, 8)
+    assert meeting.created_at == NOW.replace(tzinfo=None)
+
+
+def test_scrum_381_any_offset_is_the_same_time(world) -> None:
+    assert world.booked("2027-01-11T10:00:00+02:00")["starts_at"] == z(MONDAY_TEN)
+
+
+def test_scrum_381_the_same_booking_again_changes_nothing(world) -> None:
+    first = world.booked()
+
+    again = world.book()
+
+    assert (again.status_code, again.json()) == (200, first)
+    refused(world.book(MONDAY_TEN + HALF_HOUR), "meeting_exists")
+    # Also when it is too late to book that time now.
+    world.now = MONDAY_TEN - timedelta(hours=1)
+    assert world.book().status_code == 200
+    assert len(world.meetings()) == 1
+
+
+def test_scrum_381_no_second_meeting_after_the_first_took_place(world) -> None:
+    world.booked()
+    world.now = MONDAY_TEN + timedelta(days=1)
+    refused(world.book(MONDAY_TEN + timedelta(days=7)), "meeting_exists")
+
+
+def test_scrum_381_another_client_can_not_take_the_same_time(world) -> None:
+    world.booked()
+    other = world.accepted(client=_user(world.db))
+
+    detail = refused(world.book(request=other), "slot_taken")
+
+    # Nothing about who has it.
+    assert set(detail) == {"code", "message_ar", "retryable"}
+    world.booked(MONDAY_TEN + HALF_HOUR, request=other)
+
+
+def test_scrum_381_a_client_can_not_be_in_two_meetings_at_once(world) -> None:
+    world.booked()
+    elsewhere = world.accepted(lawyer=world.new_lawyer())
+    refused(world.book(request=elsewhere), "client_busy")
+    world.booked(MONDAY_TEN + HALF_HOUR, request=elsewhere)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        MONDAY_TEN - HALF_HOUR,  # before the lawyer's hours
+        MONDAY_TEN + timedelta(hours=3),  # as they end
+        MONDAY_TEN + timedelta(days=1),  # a day without hours
+        MONDAY_TEN - timedelta(days=7),  # past
+        MONDAY_TEN + timedelta(days=14),  # more than 14 days ahead
+    ],
+)
+def test_scrum_381_only_a_time_the_lawyer_offers(world, start) -> None:
+    refused(world.book(start), "slot_unavailable")
+    assert world.meetings() == []
+
+
+def test_scrum_381_at_least_four_hours_ahead(world) -> None:
+    world.now = MONDAY_TEN - timedelta(hours=4) + timedelta(seconds=1)
+    refused(world.book(), "slot_unavailable")
+    world.now = MONDAY_TEN - timedelta(hours=4)
+    world.booked()
+
+
+def test_scrum_381_not_during_time_off(world) -> None:
+    world.db.add(
+        AvailabilityBlock(
+            lawyer_id=world.lawyer.id,
+            starts_at=datetime(2027, 1, 11, 8, 15),
+            ends_at=datetime(2027, 1, 11, 9),
+        )
+    )
+    world.db.commit()
+    refused(world.book(), "slot_unavailable")
+    world.booked(MONDAY_TEN + 2 * HALF_HOUR)
+
+
+@pytest.mark.parametrize("status", ["sent", "declined", "expired", "cancelled"])
+def test_scrum_381_only_on_an_accepted_request(world, status) -> None:
+    request = world.accepted(case=None)
+    request.status = status
+    world.db.commit()
+    refused(world.book(request=request), "request_not_accepted")
+
+
+def test_scrum_381_not_on_a_closed_case(world) -> None:
+    refused(world.book(request=world.accepted(case="closed")), "case_closed")
+
+
+def test_scrum_381_no_new_meeting_with_a_lawyer_no_longer_verified(world) -> None:
+    kept = world.booked()
+    world.db.execute(
+        update(LawyerProfile)
+        .where(LawyerProfile.id == world.lawyer.id)
+        .values(verified=False, verification_status="not_submitted")
+    )
+    world.db.commit()
+    other = world.accepted(client=_user(world.db))
+    refused(world.book(MONDAY_TEN + HALF_HOUR, request=other), "lawyer_unavailable")
+    # The meeting they already had stays.
+    assert [str(m.id) for m in world.meetings()] == [kept["id"]]
+    assert world.meetings()[0].status == "booked"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"starts_at": None},
+        {"starts_at": "tomorrow"},
+        {"starts_at": "2027-01-11T08:00:00"},  # no offset
+        {"starts_at": "2027-01-11T08:15:00Z"},
+        {"starts_at": "2027-01-11T08:00:01Z"},
+        {"starts_at": "0001-01-01T00:00:00+14:00"},
+        {"starts_at": "9999-12-31T23:30:00Z"},
+        {"starts_at": "2027-01-11T08:00:00Z", "ends_at": "2027-01-11T12:00:00Z"},
+    ],
+)
+def test_scrum_381_invalid_bodies(world, body) -> None:
+    world.act_as(world.client)
+    resp = world.http.post(f"/client/requests/{world.request.id}/meeting", json=body)
+    assert resp.status_code == 422, resp.text
+    assert world.meetings() == []
+
+
+def test_scrum_381_only_the_requests_own_client_books(world) -> None:
+    assert world.book(who=_user(world.db)).status_code == 403
+    assert world.book(who=world.db.get(User, world.lawyer.user_id)).status_code == 403
+    world.act_as(world.client)
+    unknown = world.http.post(
+        f"/client/requests/{uuid.uuid4()}/meeting", json={"starts_at": z(MONDAY_TEN)}
+    )
+    assert unknown.status_code == 404
+    assert world.meetings() == []
+
+
+# --- What each side sees ----------------------------------------------------------
+
+
+def test_scrum_381_both_sides_see_the_meeting_on_the_request(world) -> None:
+    without = world.accepted()
+    lawyer_user = world.db.get(User, world.lawyer.user_id)
+
+    def seen(who: User, side: str) -> dict:
+        world.act_as(who)
+        listed = world.http.get(f"/{side}/requests").json()
+        for item in listed:
+            one = world.http.get(f"/{side}/requests/{item['id']}").json()
+            assert one["meeting"] == item["meeting"]
+        return {item["id"]: item["meeting"] for item in listed}
+
+    assert seen(world.client, "client")[str(world.request.id)] is None
+
+    booked = world.booked()
+
+    expected = {str(world.request.id): booked, str(without.id): None}
+    assert seen(world.client, "client") == expected
+    assert seen(lawyer_user, "lawyer") == expected
+
+
+# --- The limit --------------------------------------------------------------------
+
+
+def _earlier(world, *ages: timedelta, request=None) -> None:
+    request = request or world.request
+    world.db.add_all(
+        Meeting(
+            request_id=request.id,
+            client_id=request.client_id,
+            lawyer_id=request.lawyer_id,
+            starts_at=datetime(2027, 1, 11, 8),
+            ends_at=datetime(2027, 1, 11, 8, 30),
+            status="cancelled",
+            created_at=NOW.replace(tzinfo=None) - age,
+        )
+        for age in ages
+    )
+    world.db.commit()
+
+
+def test_scrum_381_five_bookings_a_day_for_one_request(world) -> None:
+    hours = [timedelta(hours=h) for h in (23, 4, 3, 2, 1)]
+    _earlier(world, *hours)
+
+    resp = world.book()
+
+    assert resp.status_code == 429, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "booking_limit"
+    assert detail["message_ar"].strip()
+    assert detail["retry_after_seconds"] == 3600  # the oldest one leaves then
+    assert resp.headers["Retry-After"] == "3600"
+    # Another request of the same client is not affected.
+    world.booked(request=world.accepted())
+
+
+def test_scrum_381_the_day_moves_with_the_clock(world) -> None:
+    _earlier(world, *[timedelta(hours=h) for h in (24, 4, 3, 2, 1)])
+    world.booked()

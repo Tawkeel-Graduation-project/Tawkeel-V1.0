@@ -24,6 +24,7 @@ from services.requests.states import RequestStatus
 from app.client.schemas import LawyerSummaryResponse
 from app.core.timestamps import UTCDateTime
 from app.db.models import LawyerProfile, User
+from app.meetings.schemas import MeetingResponse
 
 
 class LawyerRequestResponse(BaseModel):
@@ -48,6 +49,8 @@ class LawyerRequestResponse(BaseModel):
     responded_at: UTCDateTime | None
     # SCRUM-359: the case opened when the lawyer accepted; null otherwise.
     case_id: uuid.UUID | None = None
+    # SCRUM-381: the booked meeting, or the last cancelled one.
+    meeting: MeetingResponse | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

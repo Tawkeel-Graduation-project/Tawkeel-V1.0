@@ -30,6 +30,7 @@ from services.llm.usage import CHAT, INTAKE, bind_usage, check_budget
 from services.matching.explanation import explain
 from services.matching.rules import NOTES_AR, RANKING_RULE_AR
 from services.matching.service import match_intake
+from services.meetings.service import meetings_by_request
 from services.rag.answer_cache import AnswerCache
 from services.rag.chat import (
     QA_CONVERSATION,
@@ -96,6 +97,7 @@ from app.core.error_tracking import report_error
 from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import Case, Conversation, Request, User, Workflow
 from app.db.session import get_db
+from app.meetings.schemas import MeetingResponse
 
 router = APIRouter(dependencies=[Depends(require_client)])
 logger = logging.getLogger(__name__)
@@ -129,11 +131,17 @@ def list_client_requests(
 def _with_lawyer_cards(
     db: Session, records: Sequence[Request]
 ) -> list[ClientRequestResponse]:
-    """Each request with its lawyer's current name and badge (SCRUM-550)."""
+    """Each request with its lawyer's current name and badge (SCRUM-550), and
+    its meeting (SCRUM-381)."""
     cards = lawyer_cards(db, {r.lawyer_id for r in records})
+    meetings = {
+        request_id: MeetingResponse.model_validate(m)
+        for request_id, m in meetings_by_request(db, [r.id for r in records]).items()
+    }
     return [
         ClientRequestResponse.model_validate(r).model_copy(
             update={
+                "meeting": meetings.get(r.id),
                 "lawyer_name": cards.get(r.lawyer_id, UNKNOWN_LAWYER).name,
                 "lawyer_verified": cards.get(r.lawyer_id, UNKNOWN_LAWYER).verified,
             }

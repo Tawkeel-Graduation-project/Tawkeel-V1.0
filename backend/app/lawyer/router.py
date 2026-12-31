@@ -22,6 +22,7 @@ from services.lawyers.verification import (
     submit,
     upload_document,
 )
+from services.meetings.service import meetings_by_request
 from services.requests.inbox import (
     INBOX_DEFAULT_LIMIT,
     INBOX_MAX_LIMIT,
@@ -72,6 +73,7 @@ from app.lawyer.schemas import (
     UpdateLawyerProfileRequest,
     VerificationStateResponse,
 )
+from app.meetings.schemas import MeetingResponse
 
 router = APIRouter(dependencies=[Depends(require_lawyer)])
 
@@ -256,16 +258,20 @@ def list_lawyer_requests(
     records = lawyer_inbox(
         db, profile.id, status=request_status, limit=limit, offset=offset
     )
-    return _with_case_ids(db, records)
+    return _with_case_and_meeting(db, records)
 
 
-def _with_case_ids(
+def _with_case_and_meeting(
     db: Session, records: Sequence[Request]
 ) -> list[LawyerRequestResponse]:
     cases = case_ids(db, [r.id for r in records])
+    meetings = {
+        request_id: MeetingResponse.model_validate(m)
+        for request_id, m in meetings_by_request(db, [r.id for r in records]).items()
+    }
     return [
         LawyerRequestResponse.model_validate(r).model_copy(
-            update={"case_id": cases.get(r.id)}
+            update={"case_id": cases.get(r.id), "meeting": meetings.get(r.id)}
         )
         for r in records
     ]
@@ -282,7 +288,7 @@ def get_lawyer_request(
     403 if it is another lawyer's, 404 if it doesn't exist.
     """
     req = verify_request_ownership(db, request_id, current_user)
-    return _with_case_ids(db, [req])[0]
+    return _with_case_and_meeting(db, [req])[0]
 
 
 def _not_sent(exc: InvalidRequestTransitionError) -> HTTPException:

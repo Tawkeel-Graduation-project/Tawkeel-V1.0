@@ -47,6 +47,7 @@ TURN_TEXT = "سؤال الوكيل عن تفاصيل خاصة"
 OLD_CITY = VALUES["city"]  # edited away before approval
 LAWYER_KEYS = {
     "id",
+    "meeting",
     "client_id",
     "niche",
     "summary",

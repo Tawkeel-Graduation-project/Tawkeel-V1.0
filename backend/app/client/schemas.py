@@ -16,6 +16,7 @@ from services.requests.states import RequestStatus
 
 from app.availability.schemas import WeeklySlotBody
 from app.core.timestamps import UTCDateTime
+from app.meetings.schemas import MeetingResponse
 
 # A row not yet flushed has None (the column default is applied on insert).
 SystemFlag = Annotated[bool, BeforeValidator(bool)]
@@ -42,6 +43,8 @@ class ClientRequestResponse(BaseModel):
     # SCRUM-550: declined by the platform because the lawyer is no longer
     # available, not by the lawyer ("no longer available", not "declined").
     declined_by_system: SystemFlag = False
+    # SCRUM-381: the booked meeting, or the last cancelled one.
+    meeting: MeetingResponse | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

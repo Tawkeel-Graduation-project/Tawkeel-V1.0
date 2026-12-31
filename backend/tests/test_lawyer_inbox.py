@@ -28,6 +28,7 @@ NAIVE = datetime(2026, 11, 28, 8, 30, 0, 123456)  # how most columns come back
 CAIRO = timezone(timedelta(hours=2))
 LAWYER_KEYS = {
     "id",
+    "meeting",
     "client_id",
     "niche",
     "summary",

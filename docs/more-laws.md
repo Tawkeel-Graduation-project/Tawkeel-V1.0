@@ -108,7 +108,7 @@ The loader stores 1,073 of them. The 81 notices are nearly identical and could f
 
   An earlier version of this file said 502(هـ) was struck down completely. That was wrong: a gift to a brother, for example, still can't be taken back.
 
-  In 377, 502 and 874 the change comes with an Arabic note that names the paragraph, and the three loaded repeal notices have a note saying where the repeal was read. The notes are inside the text («(ملاحظة: …)»), because the loader keeps only `text`.
+  In 377, 502 and 874 the change comes with an Arabic note that names the paragraph, and the three loaded repeal notices have a note saying where the repeal was read. The notes are inside the text («(ملاحظة: …)»), because the loader keeps only `text`. In 377 and 502 the note comes late, so a short one also opens the text: the chat's citation card shows only the first 300 characters.
 - `status` is `compiled_to_1970_plus_later_amendments`. The build scripts and the list of fixes are in Esraa's data-layer repository (`civil_code/`).
 
 ### How to load

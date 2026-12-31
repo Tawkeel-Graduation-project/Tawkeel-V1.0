@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 from scripts.load_corpus import NOT_SEARCHABLE, read_corpus
+from services.rag.citations import make_excerpt
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 CIVIL = DATA / "laws" / "civil-131-1948.jsonl"
@@ -61,6 +62,19 @@ def test_amended_articles_carry_their_note_in_the_text() -> None:
     for article in ("377", "874"):  # changes read on a website only say so
         assert "الجريدة الرسمية" in by_id[article]["text"].partition("المصدر:")[2]
         assert "not checked on the Gazette" in by_id[article]["source"]
+
+
+def test_a_late_note_is_also_said_at_the_start() -> None:
+    # The citation card shows only the first 300 characters of the text.
+    texts = {
+        a.article_number: a.text for a in read_corpus(CIVIL) if a.source_name == LAW
+    }
+    card = {n: make_excerpt(texts[n]) for n in ("377", "502")}
+    assert "خمس سنوات بدلا من ثلاث بالقانون رقم 646 لسنة 1953" in card["377"]
+    assert "لا يمنع الأب أو الأم من الرجوع في الهبة للولد" in card["502"]
+    for number, text in texts.items():
+        if "(ملاحظة:" in text:
+            assert "(ملاحظة:" in make_excerpt(text), number
 
 
 def test_502_still_bars_revoking_a_gift_to_a_close_relative() -> None:

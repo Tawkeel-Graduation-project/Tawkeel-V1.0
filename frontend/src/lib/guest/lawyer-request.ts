@@ -11,7 +11,7 @@
  */
 import type { ChatMessage } from "@/lib/chat/types";
 import { roleHome, type Role } from "@/lib/auth/types";
-import { clearGuestToken, claimGuestChat, GuestError, readGuestToken } from "./session";
+import { KEEP_CHAT_PATH, moveGuestChats, shouldAskToKeep, type MoveFailure } from "./keep-chat";
 
 export const LAWYER_REQUEST_KEY = "tawkeel.lawyerRequest";
 /** Outside /client: the claim comes before the terms screen. */
@@ -78,25 +78,18 @@ export function canContinueRequest(user: SignedInUser): boolean {
 }
 
 /**
- * Where a user goes after login or sign-up. Only a client continues a request.
+ * Where a user goes after login or sign-up. Only a client continues a request;
+ * a client with another guest chat in this tab is asked whether to keep it (#398).
  * Anyone else ends it, so the next client to log in on this tab doesn't get a
  * chat that isn't theirs. The guest session itself is left alone.
  */
 export function pathAfterSignIn(user: SignedInUser): string {
   if (canContinueRequest(user)) return LAWYER_REQUEST_PATH;
   clearLawyerRequest();
-  return roleHome[user.role];
+  return shouldAskToKeep(user) ? KEEP_CHAT_PATH : roleHome[user.role];
 }
 
-export type ClaimOutcome =
-  | { status: "claimed"; conversationId: string | null }
-  /** The guest session ended. The user stays logged in. */
-  | { status: "chat_expired" }
-  /** The user's own login ended. The guest chat is kept. */
-  | { status: "login_required" }
-  | { status: "not_client" }
-  /** Nothing is lost: the guest token is kept. */
-  | { status: "retry"; network?: true; messageAr?: string };
+export type ClaimOutcome = { status: "claimed"; conversationId: string | null } | MoveFailure;
 
 let inFlight: Promise<ClaimOutcome> | null = null;
 
@@ -113,32 +106,9 @@ async function claim(userToken: string, userId: string): Promise<ClaimOutcome> {
   const conversationId = pending?.conversationId ?? null;
   if (pending?.claimedBy === userId) return { status: "claimed", conversationId };
 
-  const guestToken = readGuestToken();
-  if (!guestToken) {
-    clearLawyerRequest();
-    return { status: "chat_expired" };
-  }
-  try {
-    try {
-      await claimGuestChat(guestToken, userToken);
-    } catch (err) {
-      // The answer may have been lost on the way: repeating is harmless.
-      if (!(err instanceof GuestError && err.code === "network")) throw err;
-      await claimGuestChat(guestToken, userToken);
-    }
-  } catch (err) {
-    const { code, messageAr } = err instanceof GuestError ? err : new GuestError("unknown");
-    if (code === "session_invalid") {
-      clearGuestToken();
-      clearLawyerRequest();
-      return { status: "chat_expired" };
-    }
-    if (code === "login_required") return { status: "login_required" };
-    if (code === "not_client") return { status: "not_client" };
-    if (code === "network") return { status: "retry", network: true };
-    return messageAr ? { status: "retry", messageAr } : { status: "retry" };
-  }
+  const result = await moveGuestChats(userToken);
+  if (result.status === "chat_expired") clearLawyerRequest();
+  if (result.status !== "moved") return result;
   store({ conversationId, claimedBy: userId });
-  clearGuestToken();
   return { status: "claimed", conversationId };
 }

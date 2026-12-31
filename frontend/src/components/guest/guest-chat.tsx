@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatScreen } from "@/components/chat/chat-screen";
 import { Alert, ErrorState, LoadingState } from "@/components/ui";
+import { useAuth } from "@/lib/auth/auth-context";
 import { clearGuestToken, ensureGuestSession, GuestError, readGuestToken } from "@/lib/guest/session";
 import { GuestNotice } from "./guest-notice";
 
@@ -22,6 +23,7 @@ type State =
  * (docs/auth.md, "Frontend on a guest 401").
  */
 export function GuestChat() {
+  const { status: authStatus } = useAuth();
   const [state, setState] = useState<State>({ status: "starting" });
   const [expired, setExpired] = useState(false);
   /** Bumped when a session ends, so the chat starts empty. */
@@ -67,10 +69,13 @@ export function GuestChat() {
     }
   }, []);
 
+  // Signed-in users leave this page. Starting here would replace an ended
+  // session, and the client would not be told their chat is gone (#398).
+  const isGuest = authStatus === "unauthenticated";
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void start();
-  }, [start]);
+    if (isGuest) void start();
+  }, [isGuest, start]);
 
   const onSessionInvalid = useCallback(() => {
     clearGuestToken();

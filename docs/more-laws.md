@@ -67,7 +67,7 @@ Full output: `backend/data/eval/results/retrieval_consumer_personal.json` and `r
 
 ## Civil Code (SCRUM-510, part 2)
 
-**Don't load this file on the shared or demo database yet.** On the local test database it pushes the right labour article out of the chat's sources for 3 of the 35 labour questions. It also does this for 1 of the 23 consumer and personal-data questions. See [Results](#results-2026-12-30).
+**Don't load this file on the shared or demo database yet.** On the local test database it pushes the right labour article out of the chat's sources for 3 of the 35 labour questions. It also does this for 1 of the 23 consumer and personal-data questions. See [Results](#results-2026-12-31).
 
 `backend/data/laws/civil-131-1948.jsonl`: Civil Code 131/1948 (القانون المدني). It has 1,151 records:
 - 2 issuing articles
@@ -78,7 +78,7 @@ The loader stores 1,073 of them. The 81 notices are nearly identical and could f
 
 - **Before:** in a test on this database, «إيه أحكام الإثبات في القانون المدني» returned only repeal notices. Ordinary client questions about witnesses, oaths or associations returned none.
 - **Now:** that question returns one notice and two other articles (ret-cv24).
-- **Cost:** a question that names a skipped article, such as «المادة 60», may not find its notice. The chat has no lookup by article number.
+- **Cost:** a question that names a skipped article, such as «المادة 60», may not find its notice. The chat has no lookup by article number. When a notice is found, the citation check accepts «المادة 60 ملغاة» with notice 54 as its source, because the notice names the whole block. A claim about what article 60 used to say is still marked unsupported.
 
 ### Where the text comes from
 
@@ -120,22 +120,30 @@ uv run python scripts/load_corpus.py data/laws/civil-131-1948.jsonl
 
 It takes about 15 minutes on a laptop (Ollama, CPU).
 
+**If an earlier version of this file is already loaded,** that command does nothing: an article already stored is skipped, so the old text and the old repeal notices stay. Use `--replace`, with **all four** files, because it deletes every law that is not in the command:
+
+```
+uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl data/laws/consumer-181-2018.jsonl data/laws/personal-data-151-2020.jsonl data/laws/civil-131-1948.jsonl --replace
+```
+
+It embeds all four files again (about 20 minutes on the same laptop) and swaps them in one step, so a failure keeps the old text.
+
 ### Evaluation questions
 
 `backend/data/eval/retrieval_eval_set_civil.jsonl` has 26 questions (`ret-cv01`–`ret-cv26`):
 - **What they cover:** capacity, compensation, interest, deposits, sale, lease, gifts, pre-emption and shared buildings. ret-cv23 to ret-cv26 were added after review: associations, guarantees, and two repealed blocks.
 - **How they're written:** most are worded the way clients ask («دفعت عربون لشقة وبعدين رجعت في كلامي، العربون بيرجعلي»).
-- **Gold articles:** each was chosen by reading the article. Two were widened after the first results, when the review found them too narrow: ret-cv02 now also accepts 111, and ret-cv19 also accepts 501 and 502. The other 20 were not changed.
+- **Gold articles:** each was chosen by reading the article. Three were widened after the first results, when the reviews found them too narrow: ret-cv02 now also accepts 111, ret-cv19 also accepts 501 and 502, and ret-cv12 also accepts 449, whose paragraph 2 covers a defect that ordinary inspection can't find. The other 19 of the first 22 were not changed.
 - **Not lawyer-checked:** all are `lawyer_verified: false`.
 
-### Results (2026-12-30)
+### Results (2026-12-31)
 
 The local test database has all four laws (1,521 articles) and uses `snowflake-arctic-embed2`. The Hit@k and Chat views are the same as above.
 
 | Questions | Database | Hit@1 | Hit@3 | Hit@5 | Chat: right article in its 3 sources | Chat sources from another law |
 |---|---|---|---|---|---|---|
-| Civil Code (26) | 4 laws | 62% | 81% | 85% | 21/26 (81%) | 4 questions |
-| Civil Code, first 22, new answers | 4 laws | 59% | 77% | 82% | 17/22 (77%) | |
+| Civil Code (26) | 4 laws | 65% | 85% | 88% | 22/26 (85%) | 4 questions |
+| Civil Code, first 22, new answers | 4 laws | 64% | 82% | 86% | 18/22 (82%) | |
 | Civil Code, first 22, old answers | 4 laws | 55% | 73% | 82% | 16/22 (73%) | |
 | Labour 14/2025 (35) | 3 laws | 80% | 91% | 97% | 32/35 (91%) | 1 question |
 | Labour 14/2025 (35) | 4 laws | 80% | 91% | 97% | **29/35 (83%)** | **13 questions** |
@@ -153,15 +161,15 @@ What this shows:
 - **Why:** the Civil Code has 1,068 articles in force, more than twice the other three laws together. It also covers employment contracts, sale and liability in general terms.
 - **Fix before loading it for users:** the chat needs to keep to the law the question is about, either by filtering on the law or by routing the question first. That is not built here.
 - **Civil Code misses:**
-  - Four questions miss even in the top 5:
+  - Three questions miss even in the top 5:
     - cv02: a 19-year-old signing a sale (art. 44 says "سن الرشد")
     - cv05: a neighbour's dog (art. 176 says "حارس الحيوان")
-    - cv12: a hidden defect in a car (art. 447)
     - cv15: the landlord won't fix the roof (art. 567)
 
     Their wording is the client's, and the articles don't use it.
   - cv16 has the right article at rank 4, so it is not among the chat's 3 sources.
   - cv05 was refused (best score 0.32).
+  - cv12 (a hidden defect in a car) counts as found because of art. 449, about notifying the seller. Art. 447, the warranty itself, is not in its top 5.
 
 Full output: `backend/data/eval/results/retrieval_*_4laws.json`.
 
@@ -175,4 +183,4 @@ Full output: `backend/data/eval/results/retrieval_*_4laws.json`.
 - **377(1) shows the old 3 years** with a note under it. The sites that give the 1953 wording don't agree on which paragraph it replaced, so it was not copied.
 - **Insurance questions** now need Law 155/2024, which is not in the corpus.
 - **Other laws:** the rent laws and Labour Law 14/2025 override parts of the Civil Code, and its text does not say so. The chat could quote a Civil Code lease or employment rule that doesn't apply.
-- Not checked by a lawyer.
+- **No lawyer checked the text, and none agreed to the choice of laws.** SCRUM-510 says the laws are "agreed with a lawyer". We have no record of that, so it is still open. Personal status, rent and commercial laws are the ticket's other parts.

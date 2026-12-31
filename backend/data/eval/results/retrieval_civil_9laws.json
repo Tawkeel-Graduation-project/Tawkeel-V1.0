@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-30T15:14:57.695776+00:00",
+  "timestamp": "2026-12-31T11:52:10.686175+00:00",
   "total_in_dataset": 26,
   "evaluated_count": 26,
   "verified_only": false,
@@ -594,7 +594,7 @@
           "القانون المدني رقم 131 لسنة 1948|501",
           "القانون المدني رقم 131 لسنة 1948|340"
         ],
-        "best_score": 0.4713,
+        "best_score": 0.4533,
         "refused": false,
         "other_law_sources": 0,
         "hit": true

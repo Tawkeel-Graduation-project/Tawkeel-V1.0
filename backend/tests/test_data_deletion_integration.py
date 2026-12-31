@@ -249,6 +249,8 @@ def _full_client(db: Session) -> dict:
             Document(owner_id=accepting.user_id, case_id=case.id, type="case_prep"),
             Meeting(
                 request_id=accepted.id,
+                client_id=client.id,
+                lawyer_id=accepting.id,
                 starts_at=datetime(2026, 12, 20, 10),
                 ends_at=datetime(2026, 12, 20, 11),
             ),

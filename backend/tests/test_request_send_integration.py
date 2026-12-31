@@ -480,7 +480,11 @@ def _cleanup(engine, user_ids, workflow_ids) -> None:
             ),
             params,
         )
-        # An accepted request has a case (SCRUM-359) that must go first.
+        # An accepted request has a case (SCRUM-359), and maybe meetings
+        # (SCRUM-381), that must go first.
+        conn.execute(
+            text(f"DELETE FROM meetings WHERE request_id IN ({requests})"), params
+        )
         conn.execute(
             text(f"DELETE FROM cases WHERE request_id IN ({requests})"), params
         )

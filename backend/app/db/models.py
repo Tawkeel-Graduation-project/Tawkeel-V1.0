@@ -32,7 +32,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -399,13 +399,45 @@ class Document(Base):
 
 
 class Meeting(Base):
+    """A booked or cancelled meeting (SCRUM-381). Written only by
+    ``services.meetings.service``. The database itself refuses two booked
+    meetings at the same time for one lawyer or one client."""
+
     __tablename__ = "meetings"
+    __table_args__ = (
+        CheckConstraint("status IN ('booked', 'cancelled')", name="ck_meetings_status"),
+        CheckConstraint(
+            "status = 'cancelled' OR ends_at > starts_at", name="ck_meetings_times"
+        ),
+        *(
+            ExcludeConstraint(
+                (f"{party}_id", "="),
+                (text("tsrange(starts_at, ends_at)"), "&&"),
+                using="gist",
+                where=text("status = 'booked'"),
+                name=f"ex_meetings_{party}",
+            )
+            for party in ("lawyer", "client")
+        ),
+        Index(
+            "uq_meetings_booked_request",
+            "request_id",
+            unique=True,
+            postgresql_where=text("status = 'booked'"),
+        ),
+        Index("ix_meetings_request_id", "request_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     request_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("requests.id"))
+    # Both as on the request, which never changes hands: the constraints above
+    # need them in this table.
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    lawyer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("lawyer_profiles.id"))
     starts_at: Mapped[datetime]
     ends_at: Mapped[datetime]
     status: Mapped[str] = mapped_column(default="booked")  # booked | cancelled
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class Workflow(Base):

@@ -247,7 +247,13 @@ def _play(
         [
             Document(owner_id=client_id, type="upload"),
             Document(owner_id=lawyer_user, case_id=case.id, type="case_prep"),
-            Meeting(request_id=request.id, starts_at=start, ends_at=start),
+            Meeting(
+                request_id=request.id,
+                client_id=client_id,
+                lawyer_id=request.lawyer_id,
+                starts_at=start,
+                ends_at=start + timedelta(minutes=30),
+            ),
             Notification(
                 user_id=client_id, type="request_accepted", target_type="request"
             ),

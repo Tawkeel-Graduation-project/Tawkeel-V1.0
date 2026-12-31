@@ -8,7 +8,7 @@ export function percent(value: number) {
 
 /** Score change between two runs, in percentage points. */
 export function ScoreChange({ change }: { change: number | null }) {
-  if (change === null) return <Badge tone="neutral">أول تشغيل</Badge>;
+  if (change === null) return <Badge tone="neutral">أول تشغيل لهذا النموذج</Badge>;
   const points = Math.round(change * 1000) / 10;
   if (points === 0) return <Badge tone="neutral">دون تغيير</Badge>;
   return (

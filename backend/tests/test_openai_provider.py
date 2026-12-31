@@ -5,6 +5,7 @@ fake that answers from a script, and the provider's clock is a fake one that
 only moves when a request "takes" time or the provider sleeps.
 """
 
+import http.client
 import io
 import json
 import logging
@@ -24,6 +25,7 @@ from services.llm.exceptions import (
     InvalidPromptError,
     LLMConfigurationError,
     LLMProviderError,
+    ModelUnverifiedError,
     OutboundBlockedError,
     ProviderAuthError,
     ProviderRateLimitedError,
@@ -42,10 +44,11 @@ from sqlalchemy.orm import Session
 import app.main as app_main
 from app.auth.dependencies import get_current_user
 from app.client.router import get_answer_cache, get_chat_embedder, get_chat_provider
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
+from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import User
 from app.db.session import get_db
-from app.llm.router import get_provider
+from app.llm.router import get_health_provider, get_provider
 from app.main import app
 
 KEY = "sk-test-SECRET-key-123"
@@ -69,10 +72,28 @@ class _Response(io.BytesIO):
         return False
 
 
-def _http_error(code: int, retry_after: str | None = None) -> urllib.error.HTTPError:
-    body = io.BytesIO(json.dumps({"error": {"message": f"key {KEY}"}}).encode())
+def _http_error(
+    code: int, retry_after: str | None = None, body: bytes | None = None
+) -> urllib.error.HTTPError:
+    if body is None:
+        body = json.dumps({"error": {"message": f"key {KEY}"}}).encode()
     headers = {"Retry-After": retry_after} if retry_after else {}
-    return urllib.error.HTTPError("https://x", code, "err", headers, body)  # type: ignore[arg-type]
+    return urllib.error.HTTPError(  # type: ignore[arg-type]
+        "https://x", code, "err", headers, io.BytesIO(body)
+    )
+
+
+# What OpenAI answers when a restricted key may not read models.
+NO_MODEL_READ = (
+    "You have insufficient permissions for this operation. Missing scopes: "
+    "api.model.read. Check that you have the correct role in your organization "
+    f"(Reader, Writer, Owner) and project (Member, Owner). Key {KEY}"
+)
+
+
+def _forbidden(code: str | None, message: str | None) -> urllib.error.HTTPError:
+    error = {"message": message, "type": "invalid_request_error", "code": code}
+    return _http_error(403, body=json.dumps({"error": error}).encode())
 
 
 def _is_timeout(exc) -> bool:
@@ -472,6 +493,10 @@ def chat_api():
     app.dependency_overrides[get_chat_provider] = lambda: Mock()
     app.dependency_overrides[get_chat_embedder] = lambda: Mock()
     app.dependency_overrides[get_answer_cache] = lambda: None
+    # Unlimited: these tests use a mock database (credits: SCRUM-542 tests).
+    app.dependency_overrides[get_question_charge] = lambda: QuestionCharge(
+        None, None, "k"
+    )
     try:
         with TestClient(app, raise_server_exceptions=False) as client:
             yield client
@@ -526,7 +551,8 @@ LLM_CALLS = [
 @pytest.fixture
 def llm_api():
     app.dependency_overrides[get_db] = lambda: Mock(spec=Session)
-    app.dependency_overrides[get_provider] = lambda: MockLLMProvider(model_name="m")
+    for dependency in (get_provider, get_health_provider):
+        app.dependency_overrides[dependency] = lambda: MockLLMProvider(model_name="m")
     try:
         with TestClient(app) as client:
             yield client
@@ -566,7 +592,7 @@ def test_llm_health_never_returns_the_key(net) -> None:
     app.dependency_overrides[get_current_user] = lambda: User(
         email="a@example.com", role="admin", password_hash="h"
     )
-    app.dependency_overrides[get_provider] = lambda: _provider()
+    app.dependency_overrides[get_health_provider] = lambda: _provider()
     net.outcomes = [b'{"data": []}']
     try:
         with TestClient(app) as client:
@@ -579,9 +605,176 @@ def test_llm_health_never_returns_the_key(net) -> None:
         "model": "gpt-test",
         "status": "healthy",
         "healthy": True,
+        "fallback": None,
     }
     assert KEY not in resp.text
     assert net.requests[0].get_header("Authorization") == f"Bearer {KEY}"
+    assert net.requests[0].full_url == "https://api.openai.com/v1/models/gpt-test"
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        {"llm_provider": "local", "llm_timeout_seconds": 120},
+        {
+            "llm_provider": "openai",
+            "openai_api_key": KEY,
+            "openai_model": "gpt-test",
+            "openai_timeout_seconds": 30,
+            "llm_allow_unredacted": True,
+        },
+    ],
+)
+def test_llm_health_gives_up_after_five_seconds(monkeypatch, configured) -> None:
+    """Not after the chat's timeout, which the trials still use."""
+    settings, timeouts = Settings(**configured), []
+
+    def urlopen(_request, timeout):
+        timeouts.append(timeout)
+        raise TimeoutError
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_current_user] = lambda: User(
+        email="a@example.com", role="admin", password_hash="h"
+    )
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/llm/health")
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 200
+    assert (resp.json()["status"], resp.json()["healthy"]) == ("unreachable", False)
+    assert timeouts == [5.0]
+    assert get_provider(settings).inner.timeout in (30, 120)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [401, 404])  # a bad key, a retired model
+async def test_health_check_fails_without_trying_the_bare_url(net, code) -> None:
+    net.outcomes = [_http_error(code), b"{}"]
+    assert await _provider().health_check() is False
+    assert len(net.requests) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [429, 500, 503])
+async def test_health_check_tries_one_brief_error_again(net, monkeypatch, code) -> None:
+    monkeypatch.setattr("services.llm.providers.openai.time", net)
+    net.outcomes = [_http_error(code), b"{}"]
+    assert await _provider().health_check() is True
+    assert net.sleeps == [1.0]
+
+    net.outcomes = [_http_error(code), _http_error(code), b"{}"]
+    assert await _provider().health_check() is False
+    assert len(net.requests) == 4  # two each time, never a third
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [None, "missing_scope"])
+async def test_a_key_that_only_cannot_read_models_is_unverified(net, code) -> None:
+    """It may still be allowed to chat: neither healthy nor failed."""
+    net.outcomes = [_forbidden(code, NO_MODEL_READ)]
+    with pytest.raises(ModelUnverifiedError, match="Models: Read") as raised:
+        await _provider().health_check()
+    assert KEY not in str(raised.value)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error",
+    [
+        ("unsupported_country_region_territory", "Country not supported"),
+        ("unsupported_country_region_territory", NO_MODEL_READ),
+        ("model_not_found", f"Project has no access to the model {KEY}"),
+        (None, "You have insufficient permissions for this operation."),
+        (None, NO_MODEL_READ.replace("api.model.read", "model.request")),
+        (
+            None,
+            NO_MODEL_READ.replace("api.model.read", "api.model.read, model.request"),
+        ),
+        (None, None),
+        b"",
+        b"<html>blocked</html>",
+        b"[]",
+        b'{"error": "no"}',
+        # The reason comes after the part that is read.
+        json.dumps({"pad": "x" * 9000, "error": {"message": NO_MODEL_READ}}).encode(),
+    ],
+)
+async def test_every_other_403_fails_and_its_body_is_not_logged(
+    net, caplog, error
+) -> None:
+    net.outcomes = [
+        _http_error(403, body=error) if isinstance(error, bytes) else _forbidden(*error)
+    ]
+    with caplog.at_level(logging.DEBUG):
+        assert await _provider().health_check() is False
+    assert "HTTP 403" in caplog.text
+    for part in (KEY, "Country", "insufficient", "blocked"):
+        assert part not in caplog.text
+
+
+@pytest.mark.anyio
+async def test_the_health_check_reads_only_the_start_of_an_error(net) -> None:
+    body = io.BytesIO(b"x" * 100_000)
+    net.outcomes = [
+        urllib.error.HTTPError("https://x", 403, "err", {}, body)  # type: ignore[arg-type]
+    ]
+    reads = []
+    original = body.read
+    body.read = lambda size=-1: reads.append(size) or original(size)  # type: ignore[method-assign]
+    assert await _provider().health_check() is False
+    assert reads == [8192]
+
+
+def test_llm_health_says_unverified_not_healthy(net) -> None:
+    app.dependency_overrides[get_current_user] = lambda: User(
+        email="a@example.com", role="admin", password_hash="h"
+    )
+    app.dependency_overrides[get_health_provider] = lambda: _provider()
+    net.outcomes = [_forbidden(None, NO_MODEL_READ)]
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/llm/health")
+    finally:
+        app.dependency_overrides.clear()
+    assert (resp.json()["status"], resp.json()["healthy"]) == ("unverified", False)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("base", ["https://proxy.test", "https://proxy.test/v1/"])
+async def test_health_check_accepts_a_base_with_or_without_v1(net, base) -> None:
+    net.outcomes = [b"{}"]
+    await _provider(api_base=base).health_check()
+    assert net.requests[0].full_url == "https://proxy.test/v1/models/gpt-test"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error", [http.client.BadStatusLine("x"), ValueError("bad URL")]
+)
+async def test_health_check_is_false_on_any_error(net, error) -> None:
+    net.outcomes = [error]
+    assert await _provider().health_check() is False
+
+
+@pytest.mark.anyio
+async def test_health_check_uses_the_provider_timeout(monkeypatch) -> None:
+    timeouts = []
+
+    def urlopen(_request, timeout):
+        timeouts.append(timeout)
+        raise OSError
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    await _provider(timeout=7).health_check()
+    assert timeouts == [7]
+
+
+@pytest.mark.anyio
+async def test_health_check_is_false_when_the_base_is_not_a_url() -> None:
+    assert await _provider(api_base="api.openai.com").health_check() is False
 
 
 # --- fix-up: token limit, required model, deadline, Retry-After ----------------

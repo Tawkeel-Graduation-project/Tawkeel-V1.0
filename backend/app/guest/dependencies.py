@@ -6,7 +6,7 @@ therefore never accepts a guest token (and a user JWT is never a guest token).
 
 Order for a guest question: ``get_guest_session`` (401) ->
 ``enforce_guest_ai_rate_limit`` (429) -> ``require_guest_notice`` (403) ->
-``app.guest.quota.enforce_guest_question_quota`` (SCRUM-490).
+``app.guest.quota.get_guest_question_charge`` (402, SCRUM-542).
 """
 
 from __future__ import annotations

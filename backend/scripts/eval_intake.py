@@ -578,6 +578,7 @@ def build_provider() -> tuple[BaseLLMProvider, _RecordingLedger]:
     """The configured provider, metered with purpose ``eval``; for openai the
     app's redaction filter (in-memory placeholders) and spend ledger."""
     from services.llm.factory import get_llm_provider
+    from services.llm.fallback import primary_of
     from services.llm.outbound import register_outbound_filter
     from services.llm.redaction.outbound_filter import build_default_outbound_filter
     from services.llm.redaction.store import InMemoryPlaceholderStore
@@ -592,7 +593,7 @@ def build_provider() -> tuple[BaseLLMProvider, _RecordingLedger]:
     from app.core.config import get_settings
 
     settings = get_settings()
-    provider = get_llm_provider(settings)
+    provider = primary_of(get_llm_provider(settings))  # never the fallback (SCRUM-487)
     register_outbound_filter(
         build_default_outbound_filter(store=InMemoryPlaceholderStore())
     )

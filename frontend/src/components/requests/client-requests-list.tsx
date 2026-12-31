@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { listClientRequests, type ClientRequest } from "@/lib/intake/api";
 import { intakeErrorMessage } from "@/lib/intake/copy";
 import { NICHE_LABELS } from "@/lib/intake/fields";
-import { REQUEST_STATUS_MESSAGES, canChooseAnotherLawyer } from "@/lib/requests/status";
+import { canChooseAnotherLawyer, requestStatusLabel, requestStatusMessage } from "@/lib/requests/status";
 import {
   Button,
   ButtonLink,
@@ -160,10 +160,10 @@ function RequestRow({
               {request.respondedAt ? <> · الرد في {formatRequestDate(request.respondedAt)}</> : null}
             </p>
           </div>
-          <RequestStatusBadge status={request.status} />
+          <RequestStatusBadge status={request.status} label={requestStatusLabel(request)} />
         </div>
 
-        <p className="text-sm text-muted">{REQUEST_STATUS_MESSAGES[request.status]}</p>
+        <p className="text-sm text-muted">{requestStatusMessage(request)}</p>
 
         {request.status === "declined" && request.declineReason ? (
           <p className="rounded-lg bg-surface-muted px-3 py-2 text-sm">

@@ -20,8 +20,9 @@ from services.intake.summary import (
     update_summary,
 )
 from services.legal.registry import StaleVersionError
-from services.llm.exceptions import BudgetExceededError
+from services.llm.exceptions import BudgetExceededError, LLMError
 from services.llm.factory import get_llm_provider
+from services.llm.fallback import degraded_fields, primary_skipped, track_degraded
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, INTAKE, bind_usage, check_budget
 from services.matching.explanation import explain
@@ -36,15 +37,20 @@ from services.rag.chat import (
     stream_error_event,
 )
 from services.rag.embedder import build_embedder
+from services.rag.presenter import ReplyKind
 from services.rag.retrieval import QueryEmbedder
 from services.requests.send import (
+    UNKNOWN_LAWYER,
     LawyerUnavailableError,
     SendConflictError,
+    SendLimitError,
     intake_requests,
-    lawyer_names,
+    lawyer_cards,
     list_verified_lawyers,
     send_request,
 )
+from services.requests.service import transition_request
+from services.requests.states import InvalidRequestTransitionError, RequestStatus
 from services.workflows.intake import (
     IntakeContextError,
     IntakePhase,
@@ -52,6 +58,7 @@ from services.workflows.intake import (
     find_active_intake,
     start_intake,
 )
+from services.workflows.service import WorkflowNotFoundError
 from services.workflows.states import WorkflowKind
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -83,11 +90,24 @@ from app.client.schemas import (
     UpdateSummaryRequest,
 )
 from app.core.config import Settings, get_settings
+from app.core.error_tracking import report_error
+from app.credits.charging import QuestionCharge, get_question_charge
 from app.db.models import Case, Conversation, Request, User, Workflow
 from app.db.session import get_db
 
 router = APIRouter(dependencies=[Depends(require_client)])
 logger = logging.getLogger(__name__)
+
+SEND_LIMIT_MESSAGES_AR = {
+    SendLimitError.PER_LAWYER: (
+        "وصلت إلى الحد الأقصى للطلبات المرسلة إلى هذا المحامي خلال 24 ساعة. "
+        "يمكنك اختيار محامٍ آخر أو المحاولة لاحقاً."
+    ),
+    SendLimitError.PER_CLIENT: (
+        "وصلت إلى الحد الأقصى للطلبات التي يمكنك إرسالها خلال 24 ساعة. "
+        "يمكنك المحاولة لاحقاً."
+    ),
+}
 
 
 @router.get("/requests", response_model=list[ClientRequestResponse])
@@ -101,18 +121,36 @@ def list_client_requests(
         .where(Request.client_id == current_user.id)
         .order_by(Request.created_at.desc())
     )
-    return _with_lawyer_names(db, db.scalars(stmt).all())
+    return _with_lawyer_cards(db, db.scalars(stmt).all())
 
 
-def _with_lawyer_names(
+def _with_lawyer_cards(
     db: Session, records: Sequence[Request]
 ) -> list[ClientRequestResponse]:
-    names = lawyer_names(db, {r.lawyer_id for r in records})
+    """Each request with its lawyer's current name and badge (SCRUM-550)."""
+    cards = lawyer_cards(db, {r.lawyer_id for r in records})
     return [
         ClientRequestResponse.model_validate(r).model_copy(
-            update={"lawyer_name": names.get(r.lawyer_id)}
+            update={
+                "lawyer_name": cards.get(r.lawyer_id, UNKNOWN_LAWYER).name,
+                "lawyer_verified": cards.get(r.lawyer_id, UNKNOWN_LAWYER).verified,
+            }
         )
         for r in records
+    ]
+
+
+def _cases(db: Session, records: Sequence[Case]) -> list[ClientCaseResponse]:
+    """Each case with its lawyer's current name and badge (SCRUM-550)."""
+    cards = lawyer_cards(db, {c.lawyer_id for c in records})
+    return [
+        ClientCaseResponse.model_validate(c).model_copy(
+            update={
+                "lawyer_name": cards.get(c.lawyer_id, UNKNOWN_LAWYER).name,
+                "lawyer_verified": cards.get(c.lawyer_id, UNKNOWN_LAWYER).verified,
+            }
+        )
+        for c in records
     ]
 
 
@@ -124,7 +162,30 @@ def get_client_request(
 ) -> ClientRequestResponse:
     """Retrieve a single request owned by the authenticated client."""
     req = verify_request_ownership(db, request_id, current_user)
-    return _with_lawyer_names(db, [req])[0]
+    return _with_lawyer_cards(db, [req])[0]
+
+
+@router.post("/requests/{request_id}/cancel", response_model=ClientRequestResponse)
+def cancel_client_request(
+    request_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+) -> ClientRequestResponse:
+    """Cancel a request the lawyer has not answered yet (SCRUM-575).
+
+    409 unless it is still sent. The lawyer is notified and can no longer read
+    the summary; the client may then send the same summary to another lawyer.
+    """
+    req = verify_request_ownership(db, request_id, current_user)
+    try:
+        transition_request(db, req, RequestStatus.CANCELLED, current_user.id)
+    except InvalidRequestTransitionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This request is already {exc.current}",
+        ) from exc
+    db.commit()
+    return _with_lawyer_cards(db, [req])[0]
 
 
 @router.get("/lawyers", response_model=list[ClientLawyerResponse])
@@ -165,8 +226,7 @@ def list_client_cases(
         .where(Request.client_id == current_user.id)
         .order_by(Case.created_at.desc())
     )
-    records = db.scalars(stmt).all()
-    return [ClientCaseResponse.model_validate(c) for c in records]
+    return _cases(db, db.scalars(stmt).all())
 
 
 @router.get("/cases/{case_id}", response_model=ClientCaseResponse)
@@ -177,7 +237,7 @@ def get_client_case(
 ) -> ClientCaseResponse:
     """Retrieve a case belonging to the authenticated client."""
     case_obj = verify_case_ownership(db, case_id, current_user)
-    return ClientCaseResponse.model_validate(case_obj)
+    return _cases(db, [case_obj])[0]
 
 
 @router.get("/conversations", response_model=list[ClientConversationResponse])
@@ -282,8 +342,9 @@ def start_client_intake(
 def _intake_response(db: Session, wf: Workflow) -> IntakeResponse:
     # Requests exist only after approval, so skip the query before that.
     approved = (wf.state or {}).get("phase") == IntakePhase.APPROVED
+    requests = intake_requests(db, wf.id) if approved else []
     return IntakeResponse.from_workflow(
-        wf, intake_requests(db, wf.id) if approved else ()
+        wf, requests, lawyer_cards(db, {r.lawyer_id for r in requests})
     )
 
 
@@ -381,6 +442,7 @@ async def ask_legal_assistant_stream(
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_question_charge),
 ) -> StreamingResponse:
     """Ask the legal assistant, with progress (SCRUM-462).
 
@@ -391,39 +453,101 @@ async def ask_legal_assistant_stream(
     checks and errors as ``POST /client/chat``, raised before streaming.
     A failure after streaming started ends the stream with one ``error``
     event (``services.rag.chat.stream_error_event``) instead of cutting it.
+
+    Credits (SCRUM-542): charged before streaming (402 ``credits_exhausted``
+    / 409 ``duplicate_request`` as JSON, never mid-stream); ``started`` and
+    ``reply`` carry ``credits_remaining``. No answer (an ``error`` event, a
+    failure reply, a disconnect before any ``claim``, or before the body
+    starts): the credit is given back. After a disconnect once a ``claim`` was
+    sent the answer is still finished and saved in the conversation, and the
+    credit is kept (given back if that answer failed).
     """
     conversation = _chat_conversation(db, payload, current_user)
     try:  # SCRUM-484: before the question is saved
         check_budget(user_id=current_user.id, purpose=CHAT)
     except BudgetExceededError as exc:
         return chat_stream_error(exc)
+    remaining = credit.charge(conversation.id if conversation else None)
+    bound = bind_usage(provider, user_id=current_user.id, purpose=CHAT)
     events = ask_stream(
         db,
         user_id=current_user.id,
         conversation=conversation,
         question=payload.question.strip(),
         embedder=embedder,
-        provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
+        provider=bound,
         rag=_rag_settings(settings),
         cache=cache,
+        on_left=credit.settle,
     )
-    return chat_stream_response(events)
+    return chat_stream_response(events, bound, credit, remaining)
 
 
-def chat_stream_response(events) -> StreamingResponse:
+def chat_stream_response(
+    events,
+    provider: BaseLLMProvider,
+    credit: QuestionCharge | None = None,
+    remaining: int | None = None,
+) -> StreamingResponse:
     """NDJSON response for ``ask_stream`` events; shared with the guest chat
     (SCRUM-538). A failure after streaming started becomes one ``error``
-    event instead of a cut stream."""
+    event instead of a cut stream. ``credit`` is the question's charge with
+    its ``remaining`` balance; without one nothing is
+    settled and ``credits_remaining`` is null."""
+    if credit is None:
+        credit = QuestionCharge(None, None, "")  # unlimited: settles nothing
+    state = {"conversation_id": None, "delivered": False}
+
+    def close() -> None:
+        """Settle what the stream left open: keep the credit once a claim was
+        sent, else give it back. A no-op once settled, as ``ask_stream`` does
+        itself when the client leaves (``on_left``)."""
+        kind = ReplyKind.ANSWERED if state["delivered"] else None
+        credit.settle(kind, state["conversation_id"])
 
     async def lines():
         try:
-            async for event in events:
-                yield json.dumps(event, ensure_ascii=False) + "\n"
+            with track_degraded() as degraded:  # SCRUM-487
+                async for event in events:
+                    if event["type"] == "claim":
+                        # Set before the yield: once it is handed over, a
+                        # disconnect must not give the credit back.
+                        state["delivered"] = True
+                    elif event["type"] == "started":
+                        conversation_id = uuid.UUID(event["conversation_id"])
+                        state["conversation_id"] = conversation_id
+                        # Known up front only when OpenAI is being skipped.
+                        event = {
+                            **event,
+                            "credits_remaining": remaining,
+                            **degraded_fields(primary_skipped(provider)),
+                        }
+                    elif event["type"] == "reply":
+                        left = credit.settle(
+                            event["reply"]["kind"], state["conversation_id"]
+                        )
+                        event = {
+                            **event,
+                            "credits_remaining": left,
+                            **degraded_fields(degraded.used),
+                        }
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:  # the response has started: no HTTP error now
             logger.exception("Chat stream failed (%s)", type(exc).__name__)
+            if not isinstance(exc, LLMError):  # those are expected (SCRUM-601)
+                report_error(exc)
+            credit.settle(None, state["conversation_id"])
             yield json.dumps(stream_error_event(exc), ensure_ascii=False) + "\n"
+        finally:  # the client went away before the reply
+            # Stop the answer first: it may still be using the session that
+            # settling commits on.
+            await events.aclose()
+            close()
 
-    return _ndjson(lines())
+    # The response settles too: if the client leaves before the body starts,
+    # ``lines()`` never runs, and after a disconnect its ``finally`` may run
+    # later than the response ends.
+    return _ndjson(lines(), on_close=close)
 
 
 def chat_stream_error(exc: Exception) -> StreamingResponse:
@@ -435,12 +559,34 @@ async def _single_event(event: dict):
     yield json.dumps(event, ensure_ascii=False) + "\n"
 
 
-def _ndjson(lines) -> StreamingResponse:
-    return StreamingResponse(
-        lines,
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
+class _SettlingStream(StreamingResponse):
+    """A stream that runs ``on_close`` once the response is over, however it
+    ended (finished, failed, or the client left before the body started)."""
+
+    def __init__(self, content, *, on_close, **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # A disconnect at ``send`` leaves the body suspended, its work
+            # still running on the session: close it before settling.
+            aclose = getattr(self.body_iterator, "aclose", None)
+            if aclose is not None:
+                await aclose()
+            self._on_close()
+
+
+def _ndjson(lines, on_close=None) -> StreamingResponse:
+    kwargs = {
+        "media_type": "application/x-ndjson",
+        "headers": {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    }
+    if on_close is None:
+        return StreamingResponse(lines, **kwargs)
+    return _SettlingStream(lines, on_close=on_close, **kwargs)
 
 
 @router.post(
@@ -456,6 +602,7 @@ async def ask_legal_assistant(
     provider: BaseLLMProvider = Depends(get_chat_provider),
     embedder: QueryEmbedder = Depends(get_chat_embedder),
     cache: AnswerCache | None = Depends(get_answer_cache),
+    credit: QuestionCharge = Depends(get_question_charge),
 ) -> ChatResponse:
     """Ask the legal assistant a question (SCRUM-461).
 
@@ -465,22 +612,38 @@ async def ask_legal_assistant(
     ``conversation_id`` is omitted), which "Request a Lawyer" then uses.
     403/404 for a conversation that isn't the client's; 422 if it is not a
     legal Q&A conversation.
+
+    Credits (SCRUM-542): one per question, charged before the model (402
+    ``credits_exhausted``, 409 ``duplicate_request`` for a replayed
+    ``Idempotency-Key``) and given back if the question got no answer.
     """
     conversation = _chat_conversation(db, payload, current_user)
     # SCRUM-484: 503 budget_exceeded / 429 user_limit_reached (app.main
     # handler) before the question is saved.
     check_budget(user_id=current_user.id, purpose=CHAT)
-    conversation_id, reply = await ask(
-        db,
-        user_id=current_user.id,
-        conversation=conversation,
-        question=payload.question.strip(),
-        embedder=embedder,
-        provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
-        rag=_rag_settings(settings),
-        cache=cache,
+    credit.charge(conversation.id if conversation else None)
+    try:
+        with track_degraded() as degraded:  # SCRUM-487
+            conversation_id, reply = await ask(
+                db,
+                user_id=current_user.id,
+                conversation=conversation,
+                question=payload.question.strip(),
+                embedder=embedder,
+                provider=bind_usage(provider, user_id=current_user.id, purpose=CHAT),
+                rag=_rag_settings(settings),
+                cache=cache,
+            )
+    except BaseException:
+        credit.settle(None)
+        raise
+    return ChatResponse(
+        conversation_id=conversation_id,
+        reply=reply,
+        # A degraded answer is a real answer: charged like any other.
+        credits_remaining=credit.settle(reply.kind, conversation_id),
+        **degraded_fields(degraded.used),
     )
-    return ChatResponse(conversation_id=conversation_id, reply=reply)
 
 
 def get_intake_provider(settings: Settings = Depends(get_settings)) -> BaseLLMProvider:
@@ -525,19 +688,20 @@ async def take_client_intake_turn(
     # (503 budget_exceeded / 429 user_limit_reached, app.main handler).
     check_budget(user_id=current_user.id, purpose=INTAKE)
     try:
-        run, _ = await take_turn(
-            db,
-            bind_usage(provider, user_id=current_user.id, purpose=INTAKE),
-            intake_id,
-            actor_id=current_user.id,
-            client_message=payload.content,
-            max_questions=settings.intake_max_questions,
-        )
+        with track_degraded() as degraded:  # SCRUM-487, the case summary too
+            run, _ = await take_turn(
+                db,
+                bind_usage(provider, user_id=current_user.id, purpose=INTAKE),
+                intake_id,
+                actor_id=current_user.id,
+                client_message=payload.content,
+                max_questions=settings.intake_max_questions,
+            )
     except IntakeTurnError as exc:  # includes IntakeConflictError
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
-    return _intake_response(db, run)
+    return _intake_response(db, run).model_copy(update=degraded_fields(degraded.used))
 
 
 def _summary_http_error(exc: Exception) -> HTTPException:
@@ -632,8 +796,8 @@ def match_client_intake_lawyers(
     """Verified lawyers for this intake, filtered and ranked by fixed rules
     (SCRUM-352): niche, then budget; rating, then the next free slot. Read from
     the approved summary only (409 before approval). Lawyers who declined this
-    intake are left out. No paid placement. Each lawyer has a fixed Arabic
-    "why suggested" line from profile data only (SCRUM-353)."""
+    intake or let it expire are left out. No paid placement. Each lawyer has a
+    fixed Arabic "why suggested" line from profile data only (SCRUM-353)."""
     run = _owned_intake(db, intake_id, current_user)
     try:
         found = match_intake(db, run, client_id=current_user.id, now=datetime.now(UTC))
@@ -689,7 +853,9 @@ def send_client_intake(
     The server copies the approved snapshot; the browser never sends it. 409 if
     not approved, a request is still sent/accepted, or this lawyer already
     declined this intake; 404 for an unknown or unverified lawyer. After a
-    decline or expiry a new request is created and the old one kept.
+    decline, expiry or cancel a new request is created and the old one kept.
+    429 (``lawyer_request_limit`` or ``client_request_limit``) after too many
+    requests in 24 hours, counting cancelled and closed ones (SCRUM-575).
     """
     _owned_intake(db, intake_id, current_user)
     try:
@@ -702,6 +868,22 @@ def send_client_intake(
         )
     except StaleVersionError as exc:
         raise _stale(exc) from exc
+    except WorkflowNotFoundError as exc:  # its client just deleted their data
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Intake not found"
+        ) from exc
+    except SendLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": exc.code,
+                "message_ar": SEND_LIMIT_MESSAGES_AR[exc.code],
+                "retryable": False,
+                # Also here: a browser on another origin can't read the header.
+                "retry_after_seconds": exc.retry_after_seconds,
+            },
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
     except LawyerUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
@@ -711,5 +893,4 @@ def send_client_intake(
             status_code=status.HTTP_409_CONFLICT, detail=str(exc)
         ) from exc
     db.commit()
-    db.refresh(req)
     return SentRequestResponse.model_validate(req)

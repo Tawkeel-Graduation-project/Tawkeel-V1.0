@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatScreen } from "@/components/chat/chat-screen";
 import { Alert, ErrorState, LoadingState } from "@/components/ui";
-import { clearGuestToken, ensureGuestSession, GuestError } from "@/lib/guest/session";
+import { clearGuestToken, ensureGuestSession, GuestError, readGuestToken } from "@/lib/guest/session";
 import { GuestNotice } from "./guest-notice";
 
 type State =
@@ -29,14 +29,31 @@ export function GuestChat() {
   /** The chat has been shown once: keep it mounted (hidden) under the notice. */
   const [unlocked, setUnlocked] = useState(false);
 
+  /** The session the chat on screen belongs to. */
+  const shownToken = useRef<string | null>(null);
+
   const start = useCallback(async () => {
-    setState({ status: "starting" });
+    // Back from the login page (#393): the chat is still here, so keep it on
+    // screen while its session is checked. Any other session starts empty.
+    const keep = shownToken.current !== null && shownToken.current === readGuestToken();
+    if (!keep) {
+      setState({ status: "starting" });
+      setUnlocked(false);
+      setChatKey((k) => k + 1);
+    }
     try {
       const result = await ensureGuestSession();
+      if (keep && result.token !== shownToken.current) {
+        setUnlocked(false);
+        setChatKey((k) => k + 1);
+      }
+      shownToken.current = result.token;
       if (result.expired) setExpired(true);
       setState({ status: result.notice.accepted ? "ready" : "notice", token: result.token });
       if (result.notice.accepted) setUnlocked(true);
     } catch (err) {
+      // The chat stays; the next question reports the problem.
+      if (keep && readGuestToken() === shownToken.current) return;
       const guestErr = err instanceof GuestError ? err : null;
       setState({
         status: "error",
@@ -100,6 +117,8 @@ export function GuestChat() {
         <GuestNotice token={token} onAccepted={onAccepted} onSessionInvalid={onSessionInvalid} />
       ) : null}
 
+      {/* The callbacks in `guest` read shownToken when called, never while rendering. */}
+      {/* eslint-disable-next-line react-hooks/refs */}
       {unlocked && guest ? (
         <div hidden={showNotice} inert={showNotice}>
           {/* Below the page header (4rem), the guest line and the padding. */}

@@ -140,6 +140,9 @@ def test_migration_downgrade_and_upgrade(test_engine, monkeypatch) -> None:
 
     with Session(test_engine) as session:
         client, profile = _parties(session)
+        # Verified: requests to an unverified lawyer are declined by the
+        # SCRUM-550 backfill on the way up.
+        profile.verified, profile.verification_status = True, "approved"
         sent = Request(client_id=client.id, lawyer_id=profile.id)
         session.add(sent)
         session.commit()

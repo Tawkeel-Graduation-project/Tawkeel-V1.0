@@ -4,6 +4,10 @@ import os
 
 import pytest
 
+# Alembic prefers this one over DATABASE_URL, which is all the tests set: left in
+# the shell, a test's downgrade would run on the developer's real database.
+os.environ.pop("MIGRATION_DATABASE_URL", None)
+
 os.environ.setdefault(
     "DATABASE_URL",
     "postgresql://test_user:test_password@localhost/test_database",
@@ -25,6 +29,9 @@ os.environ.setdefault(
     "test_verification_encryption_key_at_least_32_chars_sep",
 )
 
+# Never report test errors, even if the developer's .env has a DSN (SCRUM-601).
+os.environ["SENTRY_DSN"] = ""
+
 
 @pytest.fixture(autouse=True)
 def _reset_ai_rate_limiter():
@@ -39,11 +46,17 @@ def _reset_ai_rate_limiter():
     )
     from app.auth.security import clear_revoked_tokens
     from app.lawyer.router import get_upload_rate_limiter
+    from app.notifications.router import (
+        get_count_rate_limiter,
+        get_notifications_rate_limiter,
+    )
 
     caches = (
         get_ai_rate_limiter,
         get_claim_failure_limiter,
         get_guest_abuse_limiter,
+        get_count_rate_limiter,
+        get_notifications_rate_limiter,
         get_refresh_failure_limiter,
         get_refresh_family_limiter,
         get_upload_rate_limiter,
@@ -55,6 +68,19 @@ def _reset_ai_rate_limiter():
     for cache in caches:
         cache.cache_clear()
     clear_revoked_tokens()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_readiness_timer():
+    """SCRUM-444: the app checks its database and models every minute. No test
+    app does; the readiness tests start the timer themselves, with stand-ins."""
+    from contextlib import nullcontext
+
+    import app.main
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(app.main, "keep_readiness_fresh", nullcontext)
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -97,7 +123,6 @@ def usage_meter(monkeypatch):
     from services.llm import usage
     from usage_fakes import InMemoryLedger
 
-    import app.main
     from app.llm import metering
 
     meter = usage.Meter(InMemoryLedger())
@@ -112,6 +137,6 @@ def usage_meter(monkeypatch):
         meter.webhook_url = None  # never post from tests
         return meter
 
-    monkeypatch.setattr(app.main, "build_meter", build)
+    monkeypatch.setattr("app.core.preflight.build_meter", build)
     yield meter
     usage.configure_meter(None)

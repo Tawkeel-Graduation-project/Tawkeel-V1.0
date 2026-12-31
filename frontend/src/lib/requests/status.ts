@@ -36,6 +36,17 @@ export const REQUEST_STATUS_TONES: Record<RequestStatus, Tone> = {
   cancelled: "neutral",
 };
 
+/**
+ * What a lawyer's screens show. "closed": the platform declined the request
+ * (SCRUM-550), which "declined" would report as the lawyer's own answer.
+ */
+export type LawyerRequestStatus = RequestStatus | "closed";
+
+export const LAWYER_REQUEST_STATUS_LABELS: Record<LawyerRequestStatus, string> = {
+  ...REQUEST_STATUS_LABELS,
+  closed: "مغلق",
+};
+
 /** What the status means for the client, in one sentence. */
 export const REQUEST_STATUS_MESSAGES: Record<RequestStatus, string> = {
   sent: "بانتظار رد المحامي. ستتغير الحالة عندما يقبل الطلب أو يرفضه.",
@@ -45,6 +56,20 @@ export const REQUEST_STATUS_MESSAGES: Record<RequestStatus, string> = {
   expired: "انتهت مهلة الرد على هذا الطلب دون رد من المحامي.",
   cancelled: "أُلغي هذا الطلب.",
 };
+
+/**
+ * A request the platform declined (SCRUM-550): the lawyer was unverified or
+ * left. Not the lawyer's decision, so it is labelled and explained apart.
+ */
+export function requestStatusLabel(r: { status: RequestStatus; declinedBySystem?: boolean }): string {
+  return r.status === "declined" && r.declinedBySystem ? "غير متاح" : REQUEST_STATUS_LABELS[r.status];
+}
+
+export function requestStatusMessage(r: { status: RequestStatus; declinedBySystem?: boolean }): string {
+  return r.status === "declined" && r.declinedBySystem
+    ? "لم يعد هذا المحامي متاحًا على المنصة، ويمكنك اختيار محامٍ آخر."
+    : REQUEST_STATUS_MESSAGES[r.status];
+}
 
 /**
  * The lawyer said no (or never answered): the client may send the same

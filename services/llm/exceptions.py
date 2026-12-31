@@ -26,6 +26,11 @@ class ProviderAuthError(LLMConfigurationError):
     """The provider rejected the API key (HTTP 401/403). Never retried."""
 
 
+class ModelUnverifiedError(LLMConfigurationError):
+    """The key may not read models, so a health check can't tell if this one
+    works. Neither healthy nor broken; never report it as healthy."""
+
+
 class OutboundBlockedError(LLMConfigurationError):
     """Client text was not sent to an online model (no redaction filter)."""
 

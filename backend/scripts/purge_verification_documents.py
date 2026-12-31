@@ -36,6 +36,7 @@ from services.security.verification_storage import (  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
+from app.core.error_tracking import report_script_errors  # noqa: E402
 from app.db.session import get_engine  # noqa: E402
 
 
@@ -46,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     settings = get_settings()
-    with Session(get_engine()) as db:
+    with report_script_errors(settings), Session(get_engine()) as db:
         counts = purge_verification_documents(
             db,
             EncryptedVerificationStore(),

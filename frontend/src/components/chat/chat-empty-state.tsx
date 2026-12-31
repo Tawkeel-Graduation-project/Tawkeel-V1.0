@@ -4,9 +4,11 @@ import { Badge } from "@/components/ui";
 
 interface ChatEmptyStateProps {
   onSelectQuestion: (question: string) => void;
+  /** No free questions left: the examples can't be asked (SCRUM-543). */
+  disabled?: boolean;
 }
 
-export function ChatEmptyState({ onSelectQuestion }: ChatEmptyStateProps) {
+export function ChatEmptyState({ onSelectQuestion, disabled = false }: ChatEmptyStateProps) {
   return (
     <div className="flex flex-col items-center justify-center py-6 text-center sm:py-10">
       <Scale aria-hidden className="mb-4 size-8 text-primary" />
@@ -34,8 +36,9 @@ export function ChatEmptyState({ onSelectQuestion }: ChatEmptyStateProps) {
             <button
               key={item.id}
               type="button"
+              disabled={disabled}
               onClick={() => onSelectQuestion(item.question)}
-              className="group flex flex-col items-start gap-1.5 rounded-xl border border-border bg-surface p-3.5 text-start transition-all hover:border-primary/40 hover:bg-surface-muted"
+              className="group disabled:pointer-events-none disabled:opacity-50 flex flex-col items-start gap-1.5 rounded-xl border border-border bg-surface p-3.5 text-start transition-all hover:border-primary/40 hover:bg-surface-muted"
             >
               <div className="flex w-full items-center justify-between">
                 <Badge tone="neutral" className="text-[11px]">

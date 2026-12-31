@@ -56,6 +56,7 @@ LAWYER_KEYS = {
     "intake_id",
     "responded_at",
     "case_id",
+    "declined_by_system",  # the flag only, never who or why
 }
 FORBIDDEN_KEYS = {
     "conversation_id",

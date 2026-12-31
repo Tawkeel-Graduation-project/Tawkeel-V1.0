@@ -11,16 +11,19 @@ interface RequestLawyerDialogProps {
   /** False after an error a retry can't fix: "continue" is then disabled. */
   canRetry?: boolean;
   onConfirm: () => void;
+  /** Guests (#393): log in or sign up instead of starting right away. */
+  onAccount?: (path: "/login" | "/register?role=client") => void;
   onCancel: () => void;
 }
 
-/** Confirms starting the lawyer-request intake (SCRUM-330). */
+/** Confirms starting the lawyer-request intake (SCRUM-330); asks guests for an account first (#393). */
 export function RequestLawyerDialog({
   open,
   loading = false,
   error,
   canRetry = true,
   onConfirm,
+  onAccount,
   onCancel,
 }: RequestLawyerDialogProps) {
   const blocked = Boolean(error) && !canRetry;
@@ -75,12 +78,15 @@ export function RequestLawyerDialog({
               طلب محامٍ متخصص
             </h2>
             <p id="request-lawyer-desc" className="text-sm leading-relaxed text-muted">
-              سنبدأ بجمع معلومات قضيتك لتجهيز طلب واضح للمحامي.
+              {onAccount
+                ? "تحتاج إلى حساب عميل لطلب محامٍ. سجّل الدخول أو أنشئ حسابًا، ثم نكمل من هذه المحادثة نفسها."
+                : "سنبدأ بجمع معلومات قضيتك لتجهيز طلب واضح للمحامي."}
             </p>
           </div>
         </div>
 
         <ul className="mt-4 list-disc space-y-1.5 ps-5 text-sm leading-relaxed text-foreground">
+          {onAccount ? <li>ستُحفظ محادثاتك في هذه الجلسة داخل حسابك.</li> : null}
           <li>سيُنقل نص هذه المحادثة والمصادر القانونية المذكورة فيها إلى وكيل جمع المعلومات.</li>
           <li>قد يطرح عليك الوكيل أسئلة إضافية لاستكمال بيانات القضية.</li>
           <li>
@@ -103,9 +109,20 @@ export function RequestLawyerDialog({
           <Button variant="secondary" onClick={onCancel} disabled={loading}>
             إلغاء
           </Button>
-          <Button autoFocus={!blocked} onClick={onConfirm} loading={loading} disabled={blocked}>
-            متابعة وبدء الطلب
-          </Button>
+          {onAccount ? (
+            <>
+              <Button variant="secondary" onClick={() => onAccount("/register?role=client")}>
+                إنشاء حساب
+              </Button>
+              <Button autoFocus onClick={() => onAccount("/login")}>
+                تسجيل الدخول
+              </Button>
+            </>
+          ) : (
+            <Button autoFocus={!blocked} onClick={onConfirm} loading={loading} disabled={blocked}>
+              متابعة وبدء الطلب
+            </Button>
+          )}
         </div>
       </div>
     </div>

@@ -6,7 +6,11 @@ import { AlertCircle, ArrowDown, Briefcase, RotateCcw, Scale, WifiOff } from "lu
 import type { ChatMessage, ChatStatus, Citation } from "@/lib/chat/types";
 import { streamLegalResponse } from "@/lib/chat/mock-stream";
 import { ChatApiError, askLegalAssistantStream, chatUsesBackend, failedFields, showsErrorBar } from "@/lib/chat/api";
+import { balanceAfterFailure, creditsLabel, newQuestionKey } from "@/lib/chat/credits";
+import { useCredits } from "@/lib/chat/use-credits";
 import { useAuth } from "@/lib/auth/auth-context";
+import { saveLawyerRequest } from "@/lib/guest/lawyer-request";
+import { refreshGuestSession } from "@/lib/guest/session";
 import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy, intakeErrorMessage } from "@/lib/intake/copy";
 import { Button } from "@/components/ui";
@@ -14,6 +18,7 @@ import { ChatEmptyState } from "./chat-empty-state";
 import { ChatInput } from "./chat-input";
 import { ChatMessageItem } from "./chat-message-item";
 import { ChatTypingIndicator } from "./chat-typing-indicator";
+import { CreditsExhausted } from "./credits-exhausted";
 import { DisclaimerBanner } from "./disclaimer-banner";
 import { RequestLawyerDialog } from "./request-lawyer-dialog";
 import { SourcePanel } from "./source-panel";
@@ -49,7 +54,7 @@ function isAnswer(m: ChatMessage) {
 
 /**
  * Guest mode (SCRUM-539): questions go to /guest with the guest token, and
- * "Request a lawyer" is not offered here (it needs an account, SCRUM-540).
+ * "Request a lawyer" first asks for an account (#393, SCRUM-540).
  */
 export interface GuestChatOptions {
   token: string;
@@ -72,6 +77,9 @@ export function ChatScreen({
   const router = useRouter();
   const { token: userToken } = useAuth();
   const token = guest ? guest.token : userToken;
+  const { credits, exhausted, setBalance, setExhausted, refresh, recheck } = useCredits(
+    guest ? null : userToken,
+  );
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -101,8 +109,12 @@ export function ChatScreen({
     return null;
   }, [messages]);
   const isBusy = status === "loading" || status === "streaming";
+  // The last question is charged before its answer: let the answer finish first.
+  const showExhausted = exhausted && !isBusy;
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  /** The failed question's Idempotency-Key: a retry sends it again (SCRUM-543). */
+  const retryKeyRef = useRef<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -133,9 +145,18 @@ export function ChatScreen({
     }
   }, [messages, status, scrollToBottom]);
 
+  // The out-of-credits card takes room from the messages: keep the last answer in view.
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (showExhausted && el) el.scrollTo({ top: el.scrollHeight });
+  }, [showExhausted]);
+
+  const mountedRef = useRef(false);
   // Clean up abort controller on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       abortControllerRef.current?.abort();
     };
   }, []);
@@ -160,9 +181,9 @@ export function ChatScreen({
   );
 
   const handleSendMessage = useCallback(
-    async (textToSend?: string) => {
+    async (textToSend?: string, isRetry = false) => {
       const query = (textToSend ?? input).trim();
-      if (!query || status === "loading" || status === "streaming") return;
+      if (!query || exhausted || status === "loading" || status === "streaming") return;
 
       if (isOffline) {
         setErrorText("تعذّر إرسال السؤال؛ أنت غير متصل بالإنترنت حالياً.");
@@ -207,16 +228,25 @@ export function ChatScreen({
       // Real legal assistant (SCRUM-462): one answer per request, saved in the
       // client's conversation, which "Request a Lawyer" then reuses.
       if (chatUsesBackend) {
+        const key = (isRetry && retryKeyRef.current) || newQuestionKey();
+        retryKeyRef.current = key;
+        let afterCharge: number | null = null;
+        let sawSentence = false;
         try {
-          const { conversationId, fields } = await askLegalAssistantStream(
+          const { conversationId, fields, creditsRemaining } = await askLegalAssistantStream(
             query,
             intakeConversationId,
             token,
             {
-              onStarted: setIntakeConversationId,
+              onStarted: (id, remaining) => {
+                setIntakeConversationId(id);
+                setBalance(remaining);
+                afterCharge = remaining ?? null;
+              },
               // Show each sentence as soon as it is written and checked; the
               // citations come with the final answer below.
               onClaim: (claim) => {
+                sawSentence = true;
                 setStatus("streaming");
                 setMessages((prev) => {
                   const current = prev.find((m) => m.id === assistantId) ?? assistantMessage;
@@ -230,7 +260,11 @@ export function ChatScreen({
             },
             controller.signal,
             guest ? "guest" : "client",
+            key,
           );
+          setBalance(creditsRemaining);
+          // Answered, so this key is used up. A failed reply keeps it for a retry.
+          if (fields.status !== "error") retryKeyRef.current = null;
           setIntakeConversationId(conversationId);
           const answer = { ...assistantMessage, ...fields, createdAt: Date.now() };
           setMessages((prev) =>
@@ -240,13 +274,28 @@ export function ChatScreen({
           );
           setStatus("idle");
         } catch (err) {
-          if ((err as Error)?.name === "AbortError") {
+          const balance = balanceAfterFailure(afterCharge, sawSentence, err);
+          if (balance !== null) setBalance(balance);
+          if (err instanceof ChatApiError && err.message === "credits_exhausted") {
+            // Nothing was asked: the card above the box says why, and the
+            // question goes back into the box.
+            setExhausted(err.resetsAt);
+            setInput(query);
+            setMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
+            setStatus("idle");
+          } else if ((err as Error)?.name === "AbortError") {
+            retryKeyRef.current = null;
             setStatus("idle");
             setMessages((prev) => prev.filter((m) => m.id !== assistantId));
           } else {
             // SCRUM-527 / SCRUM-615: the backend's own Arabic message is shown
             // as is, with the title and actions its code calls for.
             const fields = failedFields(err);
+            // Already charged under this key: a retry is a new question.
+            const duplicate = err instanceof ChatApiError && err.message === "duplicate_request";
+            if (duplicate) retryKeyRef.current = null;
+            // The count may be behind here: the server knows.
+            if (duplicate || (err as Error)?.message === "general") refresh();
             setStatus("error");
             setErrorText(fields.errorMessage);
             // Sentences already streamed are dropped on purpose: their
@@ -340,13 +389,25 @@ export function ChatScreen({
         }
       }
     },
-    [input, status, isOffline, intakeConversationId, token, guest],
+    [input, status, isOffline, intakeConversationId, token, guest, exhausted, setBalance, setExhausted, refresh],
   );
 
   function openRequestLawyer() {
     setRequestError(null);
     setRequestRetryable(true);
     setRequestOpen(true);
+    if (guest) {
+      void refreshGuestSession(guest.token).then((active) => {
+        // Already on the login page: a new guest session must not start there.
+        if (!active && mountedRef.current) guest.onSessionInvalid();
+      });
+    }
+  }
+
+  function handleGuestAccount(path: "/login" | "/register?role=client") {
+    saveLawyerRequest(intakeConversationId, messages);
+    setRequestOpen(false); // not still open if they come back
+    router.push(path);
   }
 
   const closeRequestLawyer = useCallback(() => {
@@ -385,17 +446,17 @@ export function ChatScreen({
   }
 
   function handleRetry() {
-    if (!lastQuery) return;
+    if (!lastQuery || exhausted) return;
     setErrorText(null);
     // Remove last error assistant message
     setMessages((prev) => prev.filter((m) => m.status !== "error"));
-    handleSendMessage(lastQuery);
+    handleSendMessage(lastQuery, true);
   }
 
   return (
     <div className={`flex flex-col ${heightClassName} min-h-[550px] w-full max-w-4xl mx-auto`}>
       {/* Header toolbar */}
-      <div className="flex items-center justify-between border-b border-border/80 pb-3 mb-3 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3 mb-3 shrink-0">
         <div className="flex items-center gap-2.5">
           <span className="flex size-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
             <Scale aria-hidden className="size-5" />
@@ -424,7 +485,7 @@ export function ChatScreen({
 
         {messages.length > 0 ? (
           <div className="flex items-center gap-2">
-            {latestAnswerId && !guest ? (
+            {latestAnswerId ? (
               <Button
                 size="sm"
                 onClick={openRequestLawyer}
@@ -472,7 +533,7 @@ export function ChatScreen({
         aria-label="سجل المحادثة"
       >
         {messages.length === 0 ? (
-          <ChatEmptyState onSelectQuestion={(q) => handleSendMessage(q)} />
+          <ChatEmptyState onSelectQuestion={(q) => handleSendMessage(q)} disabled={showExhausted} />
         ) : (
           <>
             {messages.map((message) => (
@@ -481,12 +542,10 @@ export function ChatScreen({
                 message={message}
                 onSelectCitation={handleSelectCitation}
                 activeCitationId={selectedCitation?.id}
-                onRetry={handleRetry}
-                onRephrase={() => {
-                  setInput(lastQuery);
-                }}
+                onRetry={showExhausted ? undefined : handleRetry}
+                onRephrase={showExhausted ? undefined : () => setInput(lastQuery)}
                 onRequestLawyer={
-                  message.id === latestAnswerId && !isBusy && !guest ? openRequestLawyer : undefined
+                  message.id === latestAnswerId && !isBusy ? openRequestLawyer : undefined
                 }
                 allowLawyerCta={!guest}
               />
@@ -504,9 +563,11 @@ export function ChatScreen({
                   <AlertCircle aria-hidden className="size-4 shrink-0" />
                   <span>{errorText}</span>
                 </div>
-                <Button size="sm" variant="danger" onClick={handleRetry}>
-                  إعادة المحاولة
-                </Button>
+                {showExhausted ? null : (
+                  <Button size="sm" variant="danger" onClick={handleRetry}>
+                    إعادة المحاولة
+                  </Button>
+                )}
               </div>
             ) : null}
 
@@ -530,14 +591,28 @@ export function ChatScreen({
 
       {/* Docked bottom input area */}
       <div className="shrink-0 pt-3 border-t border-border/80">
-        <ChatInput
-          value={input}
-          onChange={setInput}
-          onSubmit={() => handleSendMessage()}
-          onStop={handleStopStream}
-          status={status}
-          disabled={isOffline}
-        />
+        {credits && showExhausted ? (
+          <CreditsExhausted
+            isGuest={Boolean(guest)}
+            resetsAt={credits.resetsAt}
+            onRecheck={recheck}
+          />
+        ) : credits && credits.balance > 0 ? (
+          <p aria-live="polite" className="mb-2 px-1 text-start text-xs text-muted">
+            {creditsLabel(credits.balance)}
+          </p>
+        ) : null}
+        {/* A guest can only log in now; a client's box comes back when the month renews. */}
+        {guest && showExhausted ? null : (
+          <ChatInput
+            value={input}
+            onChange={setInput}
+            onSubmit={() => handleSendMessage()}
+            onStop={handleStopStream}
+            status={status}
+            disabled={isOffline || showExhausted}
+          />
+        )}
       </div>
 
       <RequestLawyerDialog
@@ -546,6 +621,7 @@ export function ChatScreen({
         error={requestError}
         canRetry={requestRetryable}
         onConfirm={handleConfirmRequestLawyer}
+        onAccount={guest ? handleGuestAccount : undefined}
         onCancel={closeRequestLawyer}
       />
 

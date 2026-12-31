@@ -168,6 +168,7 @@ _LAWYER_CASE_READS = (
     "updated_at",
 )
 _CHAT_READS = (
+    "credits_remaining",
     "conversation_id",
     "reply.kind",
     "reply.claims.text",
@@ -241,6 +242,9 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         200,
         sends=("token", "new_password"),
     ),
+    # --- guest chat into an account (lib/guest/session.ts, #393). No body and
+    # no field read; the guest token goes in X-Guest-Token.
+    Call("guest/session.ts", "POST", "/guest/claim", 200),
     # --- legal texts and consents (lib/legal/api.ts, SCRUM-559) -------------
     Call(
         "legal/api.ts",
@@ -317,6 +321,14 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         "/client/chat/stream",
         200,
         sends=("question", "conversation_id"),
+    ),
+    # Free questions left (SCRUM-543).
+    Call(
+        "chat/credits.ts",
+        "GET",
+        "/credits",
+        200,
+        reads=("balance", "monthly_allowance", "resets_at", "unlimited"),
     ),
     # --- intake, summary, approval, send (lib/intake/api.ts) -----------------
     Call(

@@ -1,6 +1,8 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
+import { clearKeptChat, readKeptChat } from "@/lib/guest/keep-chat";
 import { ChatScreen } from "./chat-screen";
 
 /**
@@ -11,5 +13,12 @@ import { ChatScreen } from "./chat-screen";
  */
 export function ClientChat() {
   const { user } = useAuth();
-  return <ChatScreen key={user?.id} />;
+  return user ? <AccountChat key={user.id} userId={user.id} /> : null;
+}
+
+/** Opens with the guest chat this user just kept, if any (#398), once. */
+function AccountChat({ userId }: { userId: string }) {
+  const [keptChat] = useState(() => readKeptChat(userId));
+  useEffect(() => clearKeptChat(), []);
+  return <ChatScreen keptChat={keptChat} />;
 }

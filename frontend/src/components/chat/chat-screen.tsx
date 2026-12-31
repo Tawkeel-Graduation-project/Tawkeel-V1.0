@@ -9,11 +9,12 @@ import { ChatApiError, askLegalAssistantStream, chatUsesBackend, failedFields, s
 import { balanceAfterFailure, creditsLabel, newQuestionKey } from "@/lib/chat/credits";
 import { useCredits } from "@/lib/chat/use-credits";
 import { useAuth } from "@/lib/auth/auth-context";
+import { rememberGuestChat, type KeptChat } from "@/lib/guest/keep-chat";
 import { saveLawyerRequest } from "@/lib/guest/lawyer-request";
 import { refreshGuestSession } from "@/lib/guest/session";
 import { IntakeError, startIntake } from "@/lib/intake/api";
 import { intakeErrorCopy, intakeErrorMessage } from "@/lib/intake/copy";
-import { Button } from "@/components/ui";
+import { Alert, Button } from "@/components/ui";
 import { ChatEmptyState } from "./chat-empty-state";
 import { ChatInput } from "./chat-input";
 import { ChatMessageItem } from "./chat-message-item";
@@ -66,9 +67,12 @@ export interface GuestChatOptions {
 
 export function ChatScreen({
   guest,
+  keptChat,
   heightClassName = "h-[calc(100vh-8.5rem)]",
 }: {
   guest?: GuestChatOptions;
+  /** Opens with the chat the client kept from their guest session (#398). */
+  keptChat?: KeptChat | null;
   /** The chat fills this height (default: inside the app shell). */
   heightClassName?: string;
 } = {}) {
@@ -81,7 +85,7 @@ export function ChatScreen({
     guest ? null : userToken,
   );
 
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(keptChat?.messages ?? []);
   const [input, setInput] = useState("");
   const [status, setStatus] = useState<ChatStatus>("idle");
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -100,7 +104,17 @@ export function ChatScreen({
   // (e.g. the AI budget is used up): the dialog then offers no retry.
   const [requestRetryable, setRequestRetryable] = useState(true);
   /** Returned by the first start, so a second click reuses the same intake. */
-  const [intakeConversationId, setIntakeConversationId] = useState<string | null>(null);
+  const [intakeConversationId, setIntakeConversationId] = useState<string | null>(
+    keptChat?.conversationId ?? null,
+  );
+
+  // A login from this tab asks whether to keep this chat (#398). With the
+  // backend, a chat exists once it has an id. "New chat" doesn't undo that.
+  const guestToken = guest?.token;
+  useEffect(() => {
+    const asked = chatUsesBackend ? intakeConversationId !== null : messages.length > 0;
+    if (guestToken && asked) rememberGuestChat(guestToken, intakeConversationId, messages);
+  }, [guestToken, intakeConversationId, messages]);
 
   const latestAnswerId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -523,6 +537,13 @@ export function ChatScreen({
       <div className="shrink-0 mb-3">
         <DisclaimerBanner />
       </div>
+
+      {/* Above the list, which scrolls to its end when it opens. */}
+      {messages.length === 0 && keptChat && intakeConversationId ? (
+        <Alert tone="info" title="محادثتك السابقة محفوظة في حسابك" className="mb-3 shrink-0">
+          لا يمكن عرض نصها بعد إعادة تحميل الصفحة، لكن سؤالك القادم سيكمل المحادثة نفسها.
+        </Alert>
+      ) : null}
 
       {/* Scrollable messages container */}
       <div

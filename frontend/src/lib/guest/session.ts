@@ -17,6 +17,8 @@
  */
 
 export const GUEST_TOKEN_KEY = "tawkeel.guestToken";
+/** Which conversation this guest session is about (#398, keep-chat.ts). */
+export const GUEST_CHAT_KEY = "tawkeel.guestChat";
 export const DEVICE_ID_KEY = "tawkeel.deviceId";
 
 /** Read when called (not at import), so tests can set the URL. */
@@ -91,9 +93,11 @@ function saveGuestToken(token: string) {
   }
 }
 
+/** Forget the guest session, and with it the chat it was about. */
 export function clearGuestToken() {
   try {
     session()?.removeItem(GUEST_TOKEN_KEY);
+    session()?.removeItem(GUEST_CHAT_KEY);
   } catch {
     /* ignore */
   }

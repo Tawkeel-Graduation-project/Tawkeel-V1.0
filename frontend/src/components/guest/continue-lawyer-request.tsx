@@ -6,6 +6,7 @@ import { ConsentGate } from "@/components/legal/consent-gate";
 import { Alert, ButtonLink, ErrorState, LoadingState } from "@/components/ui";
 import { useAuth } from "@/lib/auth/auth-context";
 import { roleHome } from "@/lib/auth/types";
+import { moveRetryMessage } from "@/lib/guest/keep-chat";
 import {
   canContinueRequest,
   claimForLawyerRequest,
@@ -74,12 +75,7 @@ export function ContinueLawyerRequest() {
     return (
       <ErrorState
         title="تعذّر نقل محادثتك إلى حسابك"
-        description={
-          outcome.messageAr ??
-          (outcome.network
-            ? "تعذّر الاتصال بالخادم. محادثتك ما زالت محفوظة؛ تحقّق من اتصالك وحاول مرة أخرى."
-            : "حدث خطأ غير متوقع. محادثتك ما زالت محفوظة؛ حاول مرة أخرى.")
-        }
+        description={moveRetryMessage(outcome)}
         onRetry={() => void claim()}
       />
     );

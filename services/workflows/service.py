@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Workflow
+from app.db.models import User, Workflow
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.workflows.states import (
@@ -56,8 +56,26 @@ def create_run(
     return run
 
 
-def get_run(session: Session, run_id: uuid.UUID, *, lock: bool = False) -> Workflow:
-    """Fetch a single workflow run by ID, optionally acquiring a row lock."""
+def get_run(
+    session: Session,
+    run_id: uuid.UUID,
+    *,
+    lock: bool = False,
+    actor_id: uuid.UUID | None = None,
+) -> Workflow:
+    """Fetch a single workflow run by ID, optionally acquiring a row lock.
+
+    ``actor_id``: the user whose change is about to be logged, locked first
+    (the lock order in ``services.requests.service``).
+    """
+    if actor_id is not None:
+        # KEY SHARE, as the audit event's foreign key takes: waits only for a
+        # deletion of this user.
+        session.execute(
+            select(User.id)
+            .where(User.id == actor_id)
+            .with_for_update(read=True, key_share=True)
+        )
     stmt = select(Workflow).where(Workflow.id == run_id)
     if lock:
         stmt = stmt.with_for_update()
@@ -76,7 +94,7 @@ def transition(
     actor_id: uuid.UUID | None = None,
 ) -> Workflow:
     """Move a run to `target` if the state machine rules allow it, and commit."""
-    run = get_run(session, run_id, lock=True)
+    run = get_run(session, run_id, lock=True, actor_id=actor_id)
     current = run.status
 
     if not can_transition(run.kind, current, target):

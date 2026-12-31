@@ -35,6 +35,7 @@ export const NOTES_AUTOSAVE_MS = 15_000;
 type LoadState =
   | { status: "loading" }
   | { status: "error"; message: string }
+  | { status: "gone" }
   | { status: "success"; item: LawyerCase };
 
 /** SCRUM-360: one case: the client's contact, the approved summary, private notes. */
@@ -76,6 +77,18 @@ export function LawyerCaseDetail({ id }: { id: string }) {
           title="تعذّر فتح القضية"
           description={state.message}
           onRetry={() => void load()}
+        />
+      </div>
+    );
+  }
+
+  if (state.status === "gone") {
+    return (
+      <div className="mx-auto w-full max-w-4xl">
+        <div className="mb-4">{back}</div>
+        <ErrorState
+          title="لم تعد هذه القضية متاحة"
+          description="ربما حذف العميل بياناته، فحُذفت القضية معها. لم تُحفظ ملاحظاتك الأخيرة."
         />
       </div>
     );
@@ -128,6 +141,7 @@ export function LawyerCaseDetail({ id }: { id: string }) {
         <CaseNotes
           item={item}
           onSaved={(saved) => setState({ status: "success", item: saved })}
+          onGone={() => setState({ status: "gone" })}
         />
       </div>
 
@@ -155,9 +169,12 @@ const SAVE_LABELS: Record<SaveState, string> = {
 function CaseNotes({
   item,
   onSaved,
+  onGone,
 }: {
   item: LawyerCase;
   onSaved: (item: LawyerCase) => void;
+  /** The case was deleted with its client's data (SCRUM-560). */
+  onGone: () => void;
 }) {
   const { token } = useAuth();
   const [notes, setNotes] = useState(item.notes);
@@ -174,10 +191,15 @@ function CaseNotes({
       savedRef.current = text;
       setSaveState(latestRef.current === text ? "saved" : "dirty");
       onSaved({ ...saved, notes: latestRef.current });
-    } catch {
+    } catch (err) {
+      if (err instanceof LawyerApiError && err.code === "not_found") {
+        savedRef.current = latestRef.current; // nothing left to save on leaving
+        onGone();
+        return;
+      }
       setSaveState("error");
     }
-  }, [item.id, token, onSaved]);
+  }, [item.id, token, onSaved, onGone]);
 
   // Autosave after a pause in typing.
   useEffect(() => {

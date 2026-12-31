@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
@@ -42,6 +43,19 @@ def hash_token(raw_token: str) -> str:
     """SHA-256 hex digest. The token has 256 random bits, so a fast hash is
     enough: there is nothing to brute-force."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def lock_user(db: Session, user_id: uuid.UUID) -> User | None:
+    """Lock and reload the user row; None if it can't hold a session."""
+    user = db.scalar(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if user is None or user.deleted_at is not None or user.role == "system":
+        return None
+    return user
 
 
 def issue_token(
@@ -88,18 +102,17 @@ def consume_token(
     if not raw_token or len(raw_token) > MAX_TOKEN_LENGTH:
         return None
     current = now or utc_now()
-    token = db.scalar(
-        select(EmailToken)
-        .where(
-            EmailToken.token_hash == hash_token(raw_token),
-            EmailToken.purpose == purpose,
-        )
-        .with_for_update()
+    wanted = (
+        EmailToken.token_hash == hash_token(raw_token),
+        EmailToken.purpose == purpose,
     )
-    if token is None or token.used_at is not None or token.expires_at <= current:
+    user_id = db.scalar(select(EmailToken.user_id).where(*wanted))
+    # The user before the token, like the account deletion.
+    user = None if user_id is None else lock_user(db, user_id)
+    if user is None:
         return None
-    user = db.get(User, token.user_id)
-    if user is None or user.deleted_at is not None:
+    token = db.scalar(select(EmailToken).where(*wanted).with_for_update())
+    if token is None or token.used_at is not None or token.expires_at <= current:
         return None
     token.used_at = current
     db.flush()

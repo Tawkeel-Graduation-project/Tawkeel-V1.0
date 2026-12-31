@@ -63,7 +63,8 @@ def _notify_parties(
 def _hold_parties(db: Session, request: Request) -> None:
     """Lock the lawyer's profile and the client's user row before the request.
 
-    Lock order, everywhere: lawyer profile, users, intake, requests. Deleting an
+    Lock order, everywhere: lawyer profile, users, then what belongs to a user:
+    emailed and refresh tokens, intake, requests, cases. Deleting an
     account takes the same rows FOR UPDATE, so it and a status change wait for
     each other instead of deadlocking. KEY SHARE is what the notification's and
     the audit event's foreign keys would take later anyway.
@@ -73,6 +74,19 @@ def _hold_parties(db: Session, request: Request) -> None:
         select(User.id).where(User.id == request.client_id),
     ):
         db.execute(row.with_for_update(read=True, key_share=True))
+
+
+def hold_case(db: Session, case: Case) -> Case | None:
+    """Before changing a case: keep its client from being deleted until the
+    caller commits, so the deletion finds the change too. The case as it is now,
+    or None if the client was first: it is gone."""
+    request = db.get(Request, case.request_id)
+    if request is None:
+        return None
+    _hold_parties(db, request)
+    return db.scalar(
+        select(Case).where(Case.id == case.id).execution_options(populate_existing=True)
+    )
 
 
 def transition_request(

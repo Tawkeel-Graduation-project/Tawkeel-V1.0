@@ -28,6 +28,7 @@ from app.auth.email_tokens import (
     consume_token,
     invalidate_tokens,
     issue_token,
+    lock_user,
     utc_now,
 )
 from app.core.config import Settings, get_settings
@@ -106,8 +107,10 @@ def _link(settings: Settings, path: str, raw_token: str) -> str:
 
 
 def _find_user(db: Session, email: str) -> User | None:
-    user = db.scalar(select(User).where(User.email == email))
-    if user is None or user.deleted_at is not None or user.role not in EMAIL_ROLES:
+    user_id = db.scalar(select(User.id).where(User.email == email))
+    # Locked before their tokens, like the account deletion.
+    user = None if user_id is None else lock_user(db, user_id)
+    if user is None or user.role not in EMAIL_ROLES:
         return None
     return user
 

@@ -154,15 +154,15 @@ Token rules:
 
 - Tokens are 32 bytes from `secrets.token_urlsafe`. Only their SHA-256 is stored, in `email_tokens` (`purpose`, `expires_at`, `used_at`).
 - Verification links expire after `EMAIL_VERIFICATION_TOKEN_TTL_HOURS` (24), reset links after `PASSWORD_RESET_TOKEN_TTL_MINUTES` (30).
-- A token works once. It is read with a row lock, then `used_at` is set; reuse, expiry, a wrong token, a token of the other purpose and a deleted account all get the same `400`.
+- A token works once. The user row is locked first, then the token, and `used_at` is set; reuse, expiry, a wrong token, a token of the other purpose and a deleted account all get the same `400`.
 - A new reset (or verification) request deletes the user's earlier unused tokens of that purpose.
 - A password reset sets `users.password_changed_at`, exactly as `POST /me/password` does, so the `pwc` check ends every existing session (see [account.md](account.md#how-older-tokens-are-revoked)). It also revokes all of the user's refresh tokens. A reset also marks the email verified.
 - Raw tokens and links are only written by `ConsoleEmailSender`. They are not logged elsewhere, not put in exception messages, and `/auth/` validation errors never echo submitted values.
-- Deleting an account (SCRUM-560) deletes its `email_tokens`.
+- Deleting an account (SCRUM-560) deletes its `email_tokens`. The deletion, asking for a link and using one all lock the user row before the tokens, so at the same moment one waits for the other: a link used during the deletion gets the usual `400`, and asking for one gets the usual `202`.
 - The audit log gets `account.email_verified` and `account.password_reset`, with the user as actor and no values.
 - These request bodies refuse unknown fields (`422`).
 
-Account enumeration: `forgot-password` and `resend-verification` return the same `202` body for known, unknown, deleted and already verified addresses, and the email is sent after the response. A known address still does one more small database write than an unknown one; there is no artificial delay.
+Account enumeration: `forgot-password` and `resend-verification` return the same `202` body for known, unknown, deleted and already verified addresses, and the email is sent after the response. A known address still does a little more database work than an unknown one (it locks the user row and writes a token), and it waits if that account is being deleted or signed in to at that moment; there is no artificial delay.
 
 Rate limiting: `forgot-password` and `resend-verification` reuse the sliding-window limiter from the AI endpoints, keyed by normalized email (default 3) and by direct client IP (default 10) per hour. A blocked request gets `429 rate_limited` with an Arabic message and `Retry-After`, the same for known and unknown addresses. The IP is checked first, and a request it blocks does not count against the email, so a blocked client cannot use up another person's allowance. `verify-email` and `reset-password` share a separate window with the same per-IP limit; asking for links does not use it up.
 

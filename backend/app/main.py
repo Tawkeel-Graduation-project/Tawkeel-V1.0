@@ -12,6 +12,7 @@ from services.llm.exceptions import BudgetExceededError
 from services.llm.factory import get_llm_provider
 from services.llm.fallback import FallbackProvider, warn_if_unreachable
 from services.rag.answer_cache import purge_legacy_answer_cache
+from services.workflows.service import WorkflowNotFoundError
 
 from app.account.router import router as account_router
 from app.account.settings import router as account_settings_router
@@ -170,6 +171,12 @@ async def sensitive_validation_exception_handler(
         for error in exc.errors()
     ]
     return JSONResponse(status_code=422, content={"detail": detail})
+
+
+@app.exception_handler(WorkflowNotFoundError)
+async def intake_gone_handler(_request: Request, _exc: WorkflowNotFoundError):
+    """Its client deleted their data after the route found it (SCRUM-560)."""
+    return JSONResponse(status_code=404, content={"detail": "Intake not found"})
 
 
 # Everything except /auth, /guest, /legal, /me/consents, /me/delete-data,

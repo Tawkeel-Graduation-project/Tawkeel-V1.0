@@ -85,6 +85,11 @@ class World:
         assert resp.status_code == 201, resp.text
         return resp.json()
 
+    def cancel(self, meeting_id, side="client", who: User | None = None):
+        lawyer_user = self.db.get(User, self.lawyer.user_id)
+        self.act_as(who or (self.client if side == "client" else lawyer_user))
+        return self.http.post(f"/{side}/meetings/{meeting_id}/cancel")
+
     def meetings(self) -> list[Meeting]:
         self.db.expire_all()
         return list(self.db.scalars(select(Meeting).order_by(Meeting.starts_at)))
@@ -263,6 +268,91 @@ def test_scrum_381_only_the_requests_own_client_books(world) -> None:
     )
     assert unknown.status_code == 404
     assert world.meetings() == []
+
+
+# --- Cancelling (SCRUM-506) ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("side", ["client", "lawyer"])
+def test_scrum_506_either_side_cancels_and_the_time_is_free_again(world, side) -> None:
+    first = world.booked()
+
+    resp = world.cancel(first["id"], side)
+
+    assert (resp.status_code, resp.json()) == (200, first | {"status": "cancelled"})
+    # Another client can take it, or the same one books again.
+    other = world.accepted(client=_user(world.db))
+    taken = world.booked(request=other)
+    refused(world.book(), "slot_taken")
+    again = world.booked(MONDAY_TEN + HALF_HOUR)
+    assert len({first["id"], taken["id"], again["id"]}) == 3
+
+
+def test_scrum_506_the_same_client_takes_the_same_time_back(world) -> None:
+    first = world.booked()
+    world.cancel(first["id"])
+    again = world.booked()
+    assert again["id"] != first["id"]
+    # The request shows the meeting that counts, not the cancelled one.
+    shown = world.http.get(f"/client/requests/{world.request.id}").json()["meeting"]
+    assert shown == again
+
+
+def test_scrum_506_a_cancelled_meeting_stays_visible(world) -> None:
+    meeting = world.booked()
+    cancelled = world.cancel(meeting["id"], "lawyer").json()
+    world.act_as(world.client)
+    shown = world.http.get(f"/client/requests/{world.request.id}").json()["meeting"]
+    assert shown == cancelled
+
+
+def test_scrum_506_cancelling_twice_changes_nothing(world) -> None:
+    meeting = world.booked()
+    first = world.cancel(meeting["id"], "client")
+    world.now = MONDAY_TEN + timedelta(days=1)  # also after it would have started
+    second = world.cancel(meeting["id"], "lawyer")
+    assert (second.status_code, second.json()) == (200, first.json())
+
+
+def test_scrum_506_until_it_starts(world) -> None:
+    meeting = world.booked()
+    world.now = MONDAY_TEN
+    for side in ("client", "lawyer"):
+        refused(world.cancel(meeting["id"], side), "meeting_started")
+    world.now = MONDAY_TEN - timedelta(seconds=1)
+    assert world.cancel(meeting["id"]).status_code == 200
+
+
+def test_scrum_506_only_the_two_of_them_cancel(world) -> None:
+    meeting = world.booked()
+    stranger = _user(world.db)
+    other_lawyer = world.db.get(User, world.new_lawyer().user_id)
+    lawyer_user = world.db.get(User, world.lawyer.user_id)
+
+    assert world.cancel(meeting["id"], "client", stranger).status_code == 403
+    assert world.cancel(meeting["id"], "lawyer", other_lawyer).status_code == 403
+    # Each side only through its own route.
+    assert world.cancel(meeting["id"], "client", lawyer_user).status_code == 403
+    assert world.cancel(meeting["id"], "lawyer", world.client).status_code == 403
+    for side in ("client", "lawyer"):
+        assert world.cancel(uuid.uuid4(), side).status_code == 404
+    assert world.meetings()[0].status == "booked"
+
+
+def test_scrum_506_a_lawyer_no_longer_verified_can_still_cancel(world) -> None:
+    meeting = world.booked()
+    world.lawyer.verified = False
+    world.lawyer.verification_status = "not_submitted"
+    world.db.commit()
+    assert world.cancel(meeting["id"], "lawyer").status_code == 200
+
+
+def test_scrum_381_booking_and_cancelling_can_not_be_looped(world) -> None:
+    for _ in range(5):
+        assert world.cancel(world.booked()["id"]).status_code == 200
+    resp = world.book()
+    assert resp.status_code == 429
+    assert resp.json()["detail"]["code"] == "booking_limit"
 
 
 # --- What each side sees ----------------------------------------------------------

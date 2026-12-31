@@ -4,21 +4,24 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from services.accounts.live import AccountDeletedError
 from services.meetings.service import (
     BookingLimitError,
     MeetingConflictError,
     MeetingError,
     book_meeting,
+    cancel_meeting,
 )
 from sqlalchemy.orm import Session
 
-from app.auth.dependencies import require_client
+from app.auth.dependencies import require_client, require_lawyer
 from app.auth.ownership import verify_request_ownership
-from app.db.models import User
+from app.db.models import Meeting, User
 from app.db.session import get_db
 from app.meetings.schemas import BookMeetingBody, MeetingResponse
 
 client_meetings_router = APIRouter(dependencies=[Depends(require_client)])
+lawyer_meetings_router = APIRouter(dependencies=[Depends(require_lawyer)])
 
 MESSAGES_AR = {
     MeetingError.REQUEST_NOT_ACCEPTED: "يمكنك حجز موعد بعد قبول المحامي لطلبك.",
@@ -28,6 +31,7 @@ MESSAGES_AR = {
     MeetingError.SLOT_TAKEN: "حُجز هذا الموعد للتو. اختر موعداً آخر.",
     MeetingError.CLIENT_BUSY: "لديك موعد آخر في هذا الوقت. اختر موعداً آخر.",
     MeetingError.SLOT_UNAVAILABLE: "هذا الموعد لم يعد متاحاً. اختر موعداً آخر.",
+    MeetingError.MEETING_STARTED: "بدأ هذا الموعد بالفعل، ولا يمكن إلغاؤه.",
 }
 LIMIT_MESSAGE_AR = (
     "وصلت إلى الحد الأقصى لحجز المواعيد لهذا الطلب خلال 24 ساعة. حاول لاحقاً."
@@ -93,3 +97,63 @@ def book_client_meeting(
     result = MeetingResponse.model_validate(meeting)
     db.commit()
     return result
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found"
+    )
+
+
+def _cancel(
+    db: Session, meeting_id: uuid.UUID, user: User, now: datetime
+) -> MeetingResponse:
+    meeting = db.get(Meeting, meeting_id)
+    if meeting is None:
+        raise _not_found()
+    request = verify_request_ownership(db, meeting.request_id, user)
+    try:
+        meeting = cancel_meeting(db, request, meeting, now=now)
+    except MeetingConflictError as exc:
+        raise _conflict(exc) from exc
+    result = MeetingResponse.model_validate(meeting)
+    db.commit()
+    return result
+
+
+CANCEL_RESPONSES = {409: {"description": "`meeting_started`"}}
+
+
+@client_meetings_router.post(
+    "/meetings/{meeting_id}/cancel",
+    response_model=MeetingResponse,
+    responses=CANCEL_RESPONSES,
+)
+def cancel_client_meeting(
+    meeting_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_client),
+    now: datetime = Depends(meeting_clock),
+) -> MeetingResponse:
+    """Cancel your own meeting until it starts (SCRUM-506). The time is free
+    again, and you can book another. Cancelling twice changes nothing."""
+    return _cancel(db, meeting_id, current_user, now)
+
+
+@lawyer_meetings_router.post(
+    "/meetings/{meeting_id}/cancel",
+    response_model=MeetingResponse,
+    responses=CANCEL_RESPONSES,
+)
+def cancel_lawyer_meeting(
+    meeting_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_lawyer),
+    now: datetime = Depends(meeting_clock),
+) -> MeetingResponse:
+    """Cancel a meeting with a client until it starts (SCRUM-506). The client
+    can book another time. Cancelling twice changes nothing."""
+    try:
+        return _cancel(db, meeting_id, current_user, now)
+    except AccountDeletedError as exc:  # the client's, not this lawyer's
+        raise _not_found() from exc

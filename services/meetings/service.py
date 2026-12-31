@@ -1,4 +1,4 @@
-"""Book a meeting on an accepted request (SCRUM-381).
+"""Book and cancel a meeting on an accepted request (SCRUM-381, SCRUM-506).
 
 Every change locks, in the order of ``services.requests.service``: the lawyer's
 profile, the client's user row, then the request. The profile and the client are
@@ -35,7 +35,7 @@ LIMIT_WINDOW = timedelta(hours=24)
 
 
 class MeetingError(StrEnum):
-    """Why a meeting can't be booked (HTTP 409)."""
+    """Why a meeting can't be booked or cancelled (HTTP 409)."""
 
     REQUEST_NOT_ACCEPTED = "request_not_accepted"
     CASE_CLOSED = "case_closed"
@@ -44,6 +44,7 @@ class MeetingError(StrEnum):
     SLOT_TAKEN = "slot_taken"
     CLIENT_BUSY = "client_busy"
     SLOT_UNAVAILABLE = "slot_unavailable"
+    MEETING_STARTED = "meeting_started"
 
 
 # The same answer if a constraint ever has to refuse it.
@@ -74,7 +75,7 @@ def _naive(value: datetime) -> datetime:
 
 
 def _hold(db: Session, request: Request) -> LawyerProfile:
-    """Lock what a booking depends on. AccountDeletedError if the client just
+    """Lock what a meeting depends on. AccountDeletedError if the client just
     deleted their data."""
     profile = db.scalar(
         select(LawyerProfile)
@@ -213,6 +214,29 @@ def book_meeting(
             raise
         raise MeetingConflictError(code) from exc
     return meeting, True
+
+
+def cancel_meeting(
+    db: Session, request: Request, meeting: Meeting, *, now: datetime
+) -> Meeting:
+    """Either side cancels the request's meeting, until it starts. The time is
+    free again at once, and the client can book again. Cancelling twice changes
+    nothing.
+
+    Raises:
+        MeetingConflictError: it has started.
+        AccountDeletedError: the client just deleted their data, and the
+            meeting with it.
+    """
+    _hold(db, request)
+    db.refresh(meeting)
+    if meeting.status == CANCELLED:
+        return meeting
+    if meeting.starts_at <= _naive(now):
+        raise MeetingConflictError(MeetingError.MEETING_STARTED)
+    meeting.status = CANCELLED
+    db.flush()
+    return meeting
 
 
 def meetings_by_request(

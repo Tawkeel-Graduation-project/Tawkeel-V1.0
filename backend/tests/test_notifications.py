@@ -133,7 +133,7 @@ def test_links_follow_the_frontend_routes() -> None:
     assert link_for(_n("intake", iid), "client") == f"/client/requests/{iid}"
     assert link_for(_n("case", cid), "lawyer") == f"/lawyer/cases/{cid}"
     assert link_for(_n("case", cid), "client") == "/client"
-    assert link_for(_n("verification", pid), "lawyer") == "/lawyer/profile"
+    assert link_for(_n("verification", pid), "lawyer") == "/lawyer/verification"
     assert link_for(_n("profile"), "lawyer") == "/lawyer/profile"
     assert link_for(_n("profile"), "client") == "/client/profile"
     assert link_for(request, "admin") == "/"
@@ -238,7 +238,7 @@ def test_verification_notification_for_the_lawyer() -> None:
         profile.id,
     )
     assert n.request_id is None and n.params == {}
-    assert link_for(n, "lawyer") == "/lawyer/profile"
+    assert link_for(n, "lawyer") == "/lawyer/verification"
 
 
 # --- API without a database ---------------------------------------------------------

@@ -360,7 +360,8 @@ def test_pr560_security_run_preserves_model_name(results: Path) -> None:
         (
             "m" * 129,
             "gpt-4o\x00\x1b[31m\nINJECTED",
-            "sk-proj-1234567890abcdef1234567890",
+            "sk-test-1234567890abcdef",
+            "provider/sk-test-1234567890",
             123,
             {"nested": "x"},
         )

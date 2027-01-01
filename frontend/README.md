@@ -11,7 +11,7 @@ npm run lint
 npm test           # Vitest unit tests (src/**/*.test.ts)
 ```
 
-> Next.js 16 changes some APIs: error boundaries receive `retry` instead of `reset`, and `cacheComponents` is on.
+> Next.js 16 changes some APIs: error boundaries receive `retry` instead of `reset`. `cacheComponents` is off because pages return 500 with it on Cloudflare Workers.
 > See `AGENTS.md` and `node_modules/next/dist/docs/` before using a Next API you haven't used before.
 
 ## What's here (sprint story: Arabic-first RTL app shell)

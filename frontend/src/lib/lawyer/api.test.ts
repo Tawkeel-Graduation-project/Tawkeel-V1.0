@@ -43,10 +43,17 @@ describe("a request the platform declined (SCRUM-550)", () => {
     expect(LAWYER_STATUS_HINT[request.status]).toBe("اعتذرت عن هذا الطلب.");
   });
 
-  it("is listed under all requests, not under the ones the lawyer declined", async () => {
+  it("is listed under all requests as closed", async () => {
     answer([declined, bySystem]);
+    expect((await listLawyerRequests("t")).map((r) => [r.id, r.status])).toEqual([
+      ["mine", "declined"],
+      ["platform", "closed"],
+    ]);
+  });
+
+  it("is left out of the declined tab by the server, which gets the filter", async () => {
+    answer([declined]);
     expect((await listLawyerRequests("t", "declined")).map((r) => r.id)).toEqual(["mine"]);
-    answer([declined, bySystem]);
-    expect((await listLawyerRequests("t")).map((r) => r.id)).toEqual(["mine", "platform"]);
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe("http://api.test/lawyer/requests?status=declined");
   });
 });

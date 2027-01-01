@@ -470,7 +470,7 @@ export function ChatScreen({
   return (
     <div className={`flex flex-col ${heightClassName} min-h-[550px] w-full max-w-4xl mx-auto`}>
       {/* Header toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3 mb-3 shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-3 border-b border-border/80 pb-3 mb-3 shrink-0">
         <div className="flex items-center gap-2.5">
           <span className="flex size-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
             <Scale aria-hidden className="size-5" />
@@ -498,10 +498,12 @@ export function ChatScreen({
         </div>
 
         {messages.length > 0 ? (
-          <div className="flex items-center gap-2">
+          // On phones: a row of their own, full width and 44 px high.
+          <div className="flex items-center gap-2 max-sm:w-full">
             {latestAnswerId ? (
               <Button
                 size="sm"
+                className="max-sm:h-11 max-sm:flex-1"
                 onClick={openRequestLawyer}
                 disabled={isBusy}
                 icon={<Briefcase aria-hidden className="size-3.5" />}
@@ -512,6 +514,7 @@ export function ChatScreen({
             <Button
               size="sm"
               variant="secondary"
+              className="max-sm:h-11 max-sm:flex-1"
               onClick={handleResetChat}
               icon={<RotateCcw aria-hidden className="size-3.5" />}
             >

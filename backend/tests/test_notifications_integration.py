@@ -176,7 +176,7 @@ def test_list_count_read_and_read_all(api, db) -> None:
     links = {i["type"]: i["link"] for i in items}
     assert links == {
         "request_received": f"/lawyer/requests/{req.id}",
-        "verification_approved": "/lawyer/profile",
+        "verification_approved": "/lawyer/verification",
     }
     # accepted, so the lawyer may see the client's name
     assert any("عميل خاص" in i["message"] for i in items)

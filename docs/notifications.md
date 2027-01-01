@@ -58,7 +58,10 @@ Names are looked up when the notification is read, so the rule follows the reque
 | request | `/client/requests/{intake_id}` (`/client/requests` for old requests with no intake) | `/lawyer/requests/{request_id}` |
 | case | `/client` | `/lawyer/cases/{case_id}` |
 | intake | `/client/requests/{intake_id}` | `/lawyer` |
-| verification, profile | `/client/profile` | `/lawyer/profile` |
+| verification | – | `/lawyer/verification` |
+| profile | `/client/profile` | `/lawyer/profile` |
+
+Links are not stored: they are built each time a notification is read, so older notifications follow this table too.
 
 ## Writing notifications (backend)
 
@@ -76,8 +79,8 @@ Every notification is written in the **same transaction** as the change it repor
 | Platform declines (lawyer unverified, or the lawyer deleted their data) | `decline_sent_requests` → `transition_request(by_system=True)` | client | `request_lawyer_unavailable` | `/client/requests/{intake_id}` |
 | Request expires (`scripts.expire_requests`, SCRUM-575) | `transition_request` → expired | client and lawyer | `request_expired` | as above, per role |
 | Client cancels (`POST /client/requests/{id}/cancel`, SCRUM-575) | `transition_request` → cancelled | lawyer | `request_cancelled` | `/lawyer/requests/{request_id}` |
-| Verification approved (queue approve or `/verify`) | `services.lawyers.profile.set_verified` | lawyer | `verification_approved` | `/lawyer/profile` |
-| Verification rejected | `services.lawyers.verification.reject` | lawyer | `verification_rejected` | `/lawyer/profile` |
+| Verification approved (queue approve or `/verify`) | `services.lawyers.profile.set_verified` | lawyer | `verification_approved` | `/lawyer/verification` |
+| Verification rejected | `services.lawyers.verification.reject` | lawyer | `verification_rejected` | `/lawyer/verification` |
 
 Every status change of a request goes through `services.requests.service.transition_request`, so the cancel and expiry flows notify without code of their own. Unverifying a lawyer sends the lawyer nothing (only their clients hear, through `request_lawyer_unavailable`).
 

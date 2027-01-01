@@ -21,7 +21,7 @@ from services.lawyers.verification_states import RejectionReason, VerificationSt
 from services.requests.service import DECLINE_REASON_MAX_LENGTH
 from services.requests.states import RequestStatus
 
-from app.client.schemas import LawyerSummaryResponse
+from app.client.schemas import LawyerSummaryResponse, SystemFlag
 from app.core.timestamps import UTCDateTime
 from app.db.models import LawyerProfile, User
 
@@ -42,6 +42,9 @@ class LawyerRequestResponse(BaseModel):
     summary: dict[str, Any] | None
     status: RequestStatus
     decline_reason: str | None
+    # SCRUM-550: the platform declined it, not this lawyer. Only the flag: never
+    # who, or why.
+    declined_by_system: SystemFlag = False
     created_at: UTCDateTime
     # SCRUM-347
     intake_id: uuid.UUID | None

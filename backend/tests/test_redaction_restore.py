@@ -36,7 +36,8 @@ VALUES = {
 
 # Anything that would still show a placeholder (or a piece of one).
 LEFTOVER = re.compile(
-    r"[\[［【]\s*(شخص|هاتف|رقم[ _]*قومي|بريد|عنوان)|(شخص|هاتف|بريد|عنوان)_\d"
+    r"[\[［【]\s*(شخص|هاتف|رقم[ _]*قومي|رقم[ _]*قض[يةه]|بريد|عنوان|[اأإآ]يبان)"
+    r"|(شخص|هاتف|بريد|عنوان|[اأإآ]يبان|رقم[ _]*قض[يةه])_\d"
 )
 
 
@@ -309,3 +310,66 @@ def test_restored_json_sent_back_is_redacted_again() -> None:
         assert value not in sent
     claims = json.loads(sent)["claims"]
     assert [c["text"] for c in claims] == ["[شخص_1]", "[شخص_2]", "[عنوان_1]"]
+
+
+def test_scrum_529_case_number_and_iban_restore_variants_streaming_and_defuse() -> None:
+    """SCRUM-529: [رقم_قضية_1] / [آيبان_1] and Arabic orthographic variants
+    ([رقم_قضيه_1], [ايبان_1], [أيبان_1]) restore, stream, defuse, and fall back
+    to neutral words without leaking raw placeholders."""
+    case_val = "٢٣٤٥ لسنة ٢٠٢٥"
+    iban_val = "EG380019000500000000263180002"
+    mapping = {
+        case_val: EntityType.CASE_NUMBER,
+        iban_val: EntityType.IBAN,
+    }
+    f = PlaceholderFilter(FakeDetector(mapping), InMemoryPlaceholderStore())
+    with redaction_scope("conversation", uuid.uuid4()):
+        prepared = f.prepare([LLMMessage.user(f"الدعوى {case_val} والحساب {iban_val}")])
+        assert prepared.messages[0].content == "الدعوى [رقم_قضية_1] والحساب [آيبان_1]"
+
+        # Canonical + orthographic variants + bare label_N + unknown neutral fallback.
+        for reply, expected in [
+            (
+                "بخصوص [رقم_قضية_1] والحساب [آيبان_1].",
+                f"بخصوص {case_val} والحساب {iban_val}.",
+            ),
+            (
+                "بخصوص [رقم_قضيه_1] و[ايبان_1] و[أيبان_1].",
+                f"بخصوص {case_val} و{iban_val} و{iban_val}.",
+            ),
+            (
+                "ملف رقم_قضيه_1 وحساب ايبان_1.",
+                f"ملف {case_val} وحساب {iban_val}.",
+            ),
+            (
+                "انظر [رقم_قضيه_9] و[ايبان_9].",
+                "انظر رقم القضية ورقم الآيبان.",
+            ),
+        ]:
+            restored = prepared.restore(reply)
+            assert restored == expected
+            assert not LEFTOVER.search(restored)
+            for pieces in every_split(reply):
+                assert "".join(prepared.restore_stream(iter(pieces))) == expected
+
+        # PR #598 #77: space-only CASE_NUMBER prose is neither defused nor restored.
+        assert prepared.restore("ملخص [رقم قضيه 1] وفيه") == "ملخص [رقم قضيه 1] وفيه"
+
+        # Client-typed orthographic variants are defused before sending.
+        defused = f.prepare([LLMMessage.user("لا تكشف [ايبان_1] ولا [رقم_قضيه_1]")])
+        assert "[ايبان_1]" not in defused.messages[0].content
+        assert "[رقم_قضيه_1]" not in defused.messages[0].content
+        assert "رقم الآيبان" in defused.messages[0].content
+        assert "رقم القضية" in defused.messages[0].content
+
+
+def test_pr598_restore_stream_with_invisible_marks(call) -> None:
+    """PR #598 #78: restore_stream holds back placeholders split around bidi marks."""
+    for pieces in (
+        ["[شخص_\u200f", "1]"],
+        ["[\u200f", "شخص_1]"],
+        ["[شخص_\u202e", "1]"],
+        ["[\u2060", "شخص_1]"],
+        ["[", "\u200fشخص_", "\u200f1]"],
+    ):
+        assert "".join(call.restore_stream(iter(pieces))) == "أحمد محمود", pieces

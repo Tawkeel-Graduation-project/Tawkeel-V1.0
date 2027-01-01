@@ -13,6 +13,7 @@ import email.utils
 import http.client
 import json
 import logging
+import re
 import threading
 import time
 import urllib.error
@@ -27,6 +28,7 @@ from services.llm.exceptions import (
     ModelNotFoundError,
     ProviderAuthError,
     ProviderRateLimitedError,
+    ProviderRefusalError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
@@ -47,6 +49,31 @@ SSE_OTHER_FIELDS = (":", "event:", "id:", "retry:")
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+
+_ZERO_WIDTH_RE = re.compile(
+    r"[\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
+)
+_POLICY_REFUSAL_CODES = frozenset(
+    {"invalid_prompt", "content_filter", "content_policy_violation"}
+)
+
+
+def _policy_refusal_code(raw_body: bytes) -> str | None:
+    """Return the provider error code if an HTTP 400 body is a policy refusal."""
+    try:
+        parsed = json.loads(raw_body.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    err = parsed.get("error")
+    if not isinstance(err, dict):
+        return None
+    err_code = err.get("code")
+    if isinstance(err_code, str) and err_code.lower() in _POLICY_REFUSAL_CODES:
+        return err_code.lower()
+    return None
 
 
 def _is_timeout(exc: BaseException) -> bool:
@@ -95,6 +122,7 @@ class LocalLLMProvider(BaseLLMProvider):
     # How errors name the server, and whether they quote its error body.
     _label = "local LLM provider"
     _error_detail = True
+    _policy_refusal_400 = False
 
     def __init__(
         self,
@@ -167,6 +195,26 @@ class LocalLLMProvider(BaseLLMProvider):
                 )
             if code == 429:
                 return ProviderRateLimitedError(f"{self._label}: HTTP 429")
+            if code == 400:
+                try:
+                    raw_body = exc.read(8192)
+                except OSError:
+                    raw_body = b""
+                if self._policy_refusal_400:
+                    refusal_code = _policy_refusal_code(raw_body)
+                    if refusal_code is not None:
+                        return ProviderRefusalError(
+                            f"{self._label} refused the prompt ({refusal_code})",
+                            billable=False,
+                        )
+                detail = (
+                    f" - {raw_body.decode('utf-8', errors='replace')}"
+                    if self._error_detail
+                    else ""
+                )
+                return InvalidPromptError(
+                    f"{self._label} error: HTTP {code} {exc.reason}{detail}"
+                )
             detail = ""
             if self._error_detail:
                 body = exc.read().decode("utf-8", errors="replace")
@@ -287,14 +335,29 @@ class LocalLLMProvider(BaseLLMProvider):
             raise LLMProviderError(f"No choices returned from {self._label}")
 
         choice = choices[0]
-        content = choice.get("message", {}).get("content", "")
+        message = choice.get("message") or {}
+        refusal = message.get("refusal")
+        content = message.get("content")
         finish_reason = choice.get("finish_reason", "stop")
-        usage_dict = body.get("usage", {})
+        usage_dict = body.get("usage") or {}
         usage = TokenUsage(
             prompt_tokens=usage_dict.get("prompt_tokens", 0),
             completion_tokens=usage_dict.get("completion_tokens", 0),
             total_tokens=usage_dict.get("total_tokens", 0),
         )
+        if refusal and not (content and _ZERO_WIDTH_RE.sub("", content).strip()):
+            raise ProviderRefusalError(
+                f"{self._label} refused the request",
+                usage=(
+                    usage
+                    if usage.total_tokens
+                    or usage.prompt_tokens
+                    or usage.completion_tokens
+                    else None
+                ),
+            )
+        if content is None:
+            content = ""
 
         return LLMResponse(
             content=content,
@@ -328,6 +391,8 @@ class LocalLLMProvider(BaseLLMProvider):
 
         finish_reason: str | None = None
         usage: TokenUsage | None = None
+        has_content = False
+        refusal_parts: list[str] = []
         answered = done = False
 
         with resp:
@@ -344,7 +409,9 @@ class LocalLLMProvider(BaseLLMProvider):
                     error = chunk_json.get("error")
                     choices = chunk_json.get("choices") or []
                     choice = choices[0] if choices else {}
-                    content = (choice.get("delta") or {}).get("content")
+                    delta = choice.get("delta") or {}
+                    content = delta.get("content")
+                    refusal = delta.get("refusal") or ""
                     chunk = LLMStreamChunk(delta=content or "", is_complete=False)
                     finish_reason = choice.get("finish_reason") or finish_reason
                     usage_data = chunk_json.get("usage")
@@ -365,7 +432,11 @@ class LocalLLMProvider(BaseLLMProvider):
                         f"{self._label} reported an error in the stream"
                     )
                 answered = answered or bool(choices)
+                if refusal:
+                    refusal_parts.append(refusal)
                 if chunk.delta:
+                    if _ZERO_WIDTH_RE.sub("", chunk.delta).strip():
+                        has_content = True
                     yield chunk
 
         # A dropped connection can look like a normal end of the body, so only
@@ -374,6 +445,20 @@ class LocalLLMProvider(BaseLLMProvider):
             raise ProviderUnavailableError(f"No choices streamed from {self._label}")
         if not done and finish_reason is None:
             raise ProviderUnavailableError(f"{self._label} stream ended early")
+
+        if refusal_parts and not has_content:
+            reported_usage = (
+                usage
+                if usage is not None
+                and (
+                    usage.prompt_tokens or usage.completion_tokens or usage.total_tokens
+                )
+                else None
+            )
+            raise ProviderRefusalError(
+                f"{self._label} refused the request",
+                usage=reported_usage,
+            )
 
         yield LLMStreamChunk(
             delta="",

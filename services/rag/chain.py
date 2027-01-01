@@ -60,6 +60,7 @@ class AnswerFailure(StrEnum):
     SCHEMA_MISMATCH = FailureKind.SCHEMA_MISMATCH.value
     SEMANTIC_INVALID = FailureKind.SEMANTIC_INVALID.value
     PROVIDER_UNAVAILABLE = FailureKind.PROVIDER_UNAVAILABLE.value
+    PROVIDER_REFUSAL = FailureKind.PROVIDER_REFUSAL.value
     TIMEOUT = FailureKind.TIMEOUT.value
     CONFIGURATION_ERROR = FailureKind.CONFIGURATION_ERROR.value
 

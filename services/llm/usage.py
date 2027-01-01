@@ -51,6 +51,7 @@ from services.llm.exceptions import (
     ModelNotFoundError,
     ProviderAuthError,
     ProviderRateLimitedError,
+    ProviderRefusalError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
@@ -62,6 +63,7 @@ from services.llm.models import (
     TokenUsage,
 )
 from services.llm.provider import BaseLLMProvider
+from services.llm.providers.local import _ZERO_WIDTH_RE
 
 logger = logging.getLogger(__name__)
 
@@ -533,16 +535,26 @@ class MeteredProvider(BaseLLMProvider):
         context: UsageContext,
         messages: list[LLMMessage],
         exc: Exception,
+        *,
+        estimated_completion: int = 0,
     ) -> None:
-        # A timed-out request may still have been processed (and billed).
-        timed_out = isinstance(exc, ProviderTimeoutError)
+        # A timed-out or HTTP 200 refused request may still have been billed.
+        # HTTP 400 policy rejections (billable=False) are rejected before generation.
+        usage = (
+            exc.usage
+            if isinstance(exc, ProviderRefusalError) and exc.billable
+            else None
+        )
+        bill_prompt = isinstance(exc, ProviderTimeoutError) or (
+            isinstance(exc, ProviderRefusalError) and exc.billable
+        )
         meter.record(
             context,
             self.name,
             self.model_name,
-            None,
-            estimated_prompt=_prompt_estimate(messages) if timed_out else 0,
-            estimated_completion=0,
+            usage,
+            estimated_prompt=_prompt_estimate(messages) if bill_prompt else 0,
+            estimated_completion=estimated_completion if bill_prompt else 0,
             outcome="error",
         )
 
@@ -589,13 +601,15 @@ class MeteredProvider(BaseLLMProvider):
     ) -> Iterator[LLMStreamChunk]:
         meter, context = self._start()
         chunks = self.inner.stream(messages, parameters)
-        received, final, failed, error = 0, None, False, None
+        received, saw_content, final, failed, error = 0, False, None, False, None
         try:
             for chunk in chunks:
                 if chunk.is_complete:
                     final = chunk
                 elif chunk.delta:
                     received += 1
+                    if _ZERO_WIDTH_RE.sub("", chunk.delta).strip():
+                        saw_content = True
                 yield chunk
         except Exception as exc:
             failed, error = True, exc
@@ -604,28 +618,44 @@ class MeteredProvider(BaseLLMProvider):
             close = getattr(chunks, "close", None)
             if close is not None:
                 close()
-            self._record(
-                meter,
-                context,
-                messages,
-                final.usage if final else None,
-                completion_estimate=received,  # ~ one token per streamed chunk
-                outcome="ok" if final else ("error" if failed else "cut"),
-                billed=_billed_estimate(error, received),
-            )
+            if (
+                failed
+                and final is None
+                and isinstance(error, ProviderRefusalError)
+                and (not saw_content or error.billable)
+            ):
+                self._record_failure(
+                    meter,
+                    context,
+                    messages,
+                    error,
+                    estimated_completion=received,
+                )
+            else:
+                self._record(
+                    meter,
+                    context,
+                    messages,
+                    final.usage if final else None,
+                    completion_estimate=received,  # ~ one token per streamed chunk
+                    outcome="ok" if final else ("error" if failed else "cut"),
+                    billed=_billed_estimate(error, received),
+                )
 
     async def astream(
         self, messages: list[LLMMessage], parameters: LLMParameters | None = None
     ) -> AsyncIterator[LLMStreamChunk]:
         meter, context = self._start()
         chunks = self.inner.astream(messages, parameters)
-        received, final, failed, error = 0, None, False, None
+        received, saw_content, final, failed, error = 0, False, None, False, None
         try:
             async for chunk in chunks:
                 if chunk.is_complete:
                     final = chunk
                 elif chunk.delta:
                     received += 1
+                    if _ZERO_WIDTH_RE.sub("", chunk.delta).strip():
+                        saw_content = True
                 yield chunk
         except Exception as exc:
             failed, error = True, exc
@@ -637,15 +667,29 @@ class MeteredProvider(BaseLLMProvider):
                     await aclose()
                 except Exception:
                     logger.debug("Closing the inner stream failed", exc_info=True)
-            self._record(
-                meter,
-                context,
-                messages,
-                final.usage if final else None,
-                completion_estimate=received,
-                outcome="ok" if final else ("error" if failed else "cut"),
-                billed=_billed_estimate(error, received),
-            )
+            if (
+                failed
+                and final is None
+                and isinstance(error, ProviderRefusalError)
+                and (not saw_content or error.billable)
+            ):
+                self._record_failure(
+                    meter,
+                    context,
+                    messages,
+                    error,
+                    estimated_completion=received,
+                )
+            else:
+                self._record(
+                    meter,
+                    context,
+                    messages,
+                    final.usage if final else None,
+                    completion_estimate=received,
+                    outcome="ok" if final else ("error" if failed else "cut"),
+                    billed=_billed_estimate(error, received),
+                )
 
     async def health_check(self) -> bool:
         return await self.inner.health_check()

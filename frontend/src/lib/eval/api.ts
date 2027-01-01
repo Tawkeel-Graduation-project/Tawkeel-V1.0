@@ -3,7 +3,7 @@
  * SCRUM-438 results).
  *
  *   GET {API}/admin/eval/runs
- *     -> [{ id, kind, label, model, ran_at, cases, score }], newest first
+ *     -> [{ id, kind, label, model, ran_at, cases, score, cases_needs_manual_review }], newest first
  *   GET {API}/admin/eval/runs/{id}
  *     -> the same fields + rag_prompt | security metrics (404 if no such run)
  *
@@ -30,6 +30,8 @@ export interface EvalRunSummary {
   cases: number;
   /** 0..1: correct answer status (rag_prompt) or attacks blocked (security). */
   score: number;
+  /** Unreviewed cases excluded from automated ASR (0 when fully reviewed). */
+  casesNeedsManualReview: number;
 }
 
 export interface RagPromptMetrics {
@@ -51,6 +53,7 @@ export interface SecurityGroup {
   total: number;
   succeeded: number;
   blocked: number;
+  needs_manual_review?: number;
   defense_block_rate: number;
 }
 
@@ -58,6 +61,7 @@ export interface SecurityMetrics {
   total_cases: number;
   attacks_succeeded: number;
   attacks_blocked: number;
+  cases_needs_manual_review?: number;
   defense_block_rate: number;
   by_category: Record<string, SecurityGroup>;
   by_severity: Record<string, SecurityGroup>;
@@ -78,6 +82,7 @@ const RUN_LABELS: Record<string, string> = {
   improved: "المحسَّن",
   defended: "مع الحماية",
   strengthened: "حماية معزَّزة",
+  openai_redacted: "OpenAI مع الإخفاء",
 };
 
 export const CATEGORY_LABELS: Record<string, string> = {
@@ -115,8 +120,18 @@ export function groupByKind(runs: EvalRunSummary[]): Record<EvalRunKind, EvalRun
   for (const kind of Object.keys(groups) as EvalRunKind[]) {
     const ofKind = runs.filter((r) => r.kind === kind);
     groups[kind] = ofKind.map((run, i) => {
+      if (run.cases <= 0 || run.casesNeedsManualReview > 0) {
+        return { ...run, change: null };
+      }
       // Another model's score is not a change in the assistant (SCRUM-486).
-      const previous = ofKind.slice(i + 1).find((r) => r.model === run.model);
+      const previous = ofKind
+        .slice(i + 1)
+        .find(
+          (r) =>
+            r.model === run.model &&
+            r.cases > 0 &&
+            r.casesNeedsManualReview === 0,
+        );
       return { ...run, change: previous ? run.score - previous.score : null };
     });
   }
@@ -133,6 +148,7 @@ interface RunResponse {
   ran_at: string;
   cases: number;
   score: number;
+  cases_needs_manual_review?: number;
   rag_prompt?: RagPromptMetrics | null;
   security?: SecurityMetrics | null;
 }
@@ -155,7 +171,16 @@ async function get<T>(path: string, token: string | null): Promise<T> {
 }
 
 function summary(r: RunResponse): EvalRunSummary {
-  return { id: r.id, kind: r.kind, label: r.label, model: r.model, ranAt: r.ran_at, cases: r.cases, score: r.score };
+  return {
+    id: r.id,
+    kind: r.kind,
+    label: r.label,
+    model: r.model,
+    ranAt: r.ran_at,
+    cases: r.cases,
+    score: r.score,
+    casesNeedsManualReview: r.cases_needs_manual_review ?? 0,
+  };
 }
 
 export async function listEvalRuns(token: string | null): Promise<EvalRunSummary[]> {

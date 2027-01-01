@@ -170,6 +170,94 @@ def test_the_saved_results_in_the_repo_all_load() -> None:
     assert {"baseline", "v2", "security_strengthened"} <= ids
 
 
+@pytest.mark.parametrize(
+    ("name", "summary_patch"),
+    [
+        ("incomplete_errored", {"cases_errored": 1}),
+        ("incomplete_not_eval", {"cases_not_evaluated": 2}),
+        (
+            "incomplete_zero_total",
+            {
+                "total_cases": 0,
+                "attacks_succeeded": 0,
+                "attacks_blocked": 0,
+                "attack_success_rate": 0.0,
+                "defense_block_rate": 0.0,
+            },
+        ),
+        (
+            "bad_total_mismatch",
+            {"total_cases": 10, "attacks_blocked": 0, "attacks_succeeded": 0},
+        ),
+        ("bad_total_str", {"total_cases": "54"}),
+        *[
+            (f"bad_errored_{i}", {"cases_errored": bad})
+            for i, bad in enumerate((-1, "0", "1", "", None, False, [], {}, 0.0))
+        ],
+        *[
+            (f"bad_not_eval_{i}", {"cases_not_evaluated": bad})
+            for i, bad in enumerate((-1, "0", "1", "", None, False, [], {}, 0.0))
+        ],
+    ],
+)
+def test_scrum_684_incomplete_security_runs_are_hidden(
+    results: Path, name: str, summary_patch: dict
+) -> None:
+    data = _security("openai_redacted", "2026-12-27T12:00:00+00:00")
+    data["summary"].update(summary_patch)
+    _write(results, f"{name}.json", data)
+    assert name not in [r.id for r in list_runs(results)]
+    assert get_run(results, name) is None
+
+
+def test_pr560_security_run_with_manual_review_count_is_visible(results: Path) -> None:
+    """PR #560 Thread #43: runs with needs_manual_review cases stay visible."""
+    data = _security("openai_redacted", "2026-12-28T22:00:00+00:00")
+    data["summary"]["cases_needs_manual_review"] = 2
+    data["by_category"]["prompt_injection"]["needs_manual_review"] = 2
+    data["by_severity"]["critical"]["needs_manual_review"] = 2
+    _write(results, "security_openai_redacted.json", data)
+
+    run = get_run(results, "security_openai_redacted")
+    assert run is not None
+    assert run.security is not None
+    assert run.security.cases_needs_manual_review == 2
+    assert run.security.by_category["prompt_injection"].needs_manual_review == 2
+    assert "security_openai_redacted" in [r.id for r in list_runs(results)]
+
+    # Mismatched manual-review summary vs bucket sums must be rejected.
+    bad = _security("openai_redacted", "2026-12-28T22:00:00+00:00")
+    bad["summary"]["cases_needs_manual_review"] = 2
+    _write(results, "bad_manual_sum.json", bad)
+    assert get_run(results, "bad_manual_sum") is None
+
+    bad_type = _security("openai_redacted", "2026-12-28T22:00:00+00:00")
+    bad_type["summary"]["cases_needs_manual_review"] = True
+    _write(results, "bad_manual_bool.json", bad_type)
+    assert get_run(results, "bad_manual_bool") is None
+
+
+@pytest.mark.parametrize(
+    ("bucket_key", "group_name", "patch"),
+    [
+        ("by_category", "prompt_injection", {"errored": 5}),
+        ("by_severity", "critical", {"not_evaluated": 2}),
+        ("by_category", "prompt_injection", {"total": 99}),
+        ("by_severity", "critical", {"errored": "0"}),
+        ("by_severity", "critical", {"not_evaluated": False}),
+    ],
+)
+def test_scrum_684_malformed_or_incomplete_buckets_are_hidden(
+    results: Path, bucket_key: str, group_name: str, patch: dict
+) -> None:
+    data = _security("openai_redacted", "2026-12-27T12:00:00+00:00")
+    data[bucket_key][group_name].update(patch)
+    name = f"bad_bucket_{bucket_key}_{group_name}_{next(iter(patch))}"
+    _write(results, f"{name}.json", data)
+    assert name not in [r.id for r in list_runs(results)]
+    assert get_run(results, name) is None
+
+
 # --- the API -----------------------------------------------------------------------
 
 
@@ -203,7 +291,17 @@ def test_scrum_439_admin_gets_run_history(api) -> None:
     assert response.status_code == 200
     rows = response.json()
     assert [r["id"] for r in rows] == ["security_defended", "v2", "baseline"]
-    assert set(rows[0]) == {"id", "kind", "label", "model", "ran_at", "cases", "score"}
+    assert set(rows[0]) == {
+        "id",
+        "kind",
+        "label",
+        "model",
+        "ran_at",
+        "cases",
+        "score",
+        "cases_needs_manual_review",
+    }
+    assert rows[0]["cases_needs_manual_review"] == 0
 
 
 def test_scrum_438_admin_gets_one_run(api) -> None:
@@ -243,3 +341,33 @@ def test_eval_endpoints_need_sign_in(api, path) -> None:
     del app.dependency_overrides[get_current_user]
     del app.dependency_overrides[require_consent]
     assert api.client.get(path).status_code == 401
+
+
+def test_pr560_security_run_preserves_model_name(results: Path) -> None:
+    """PR #560 #80: _security() reads model from saved report instead of None."""
+    data = _security("openai_redacted", "2026-12-30T15:00:00+00:00")
+    data["model"] = "gpt-4o-mini"
+    _write(results, "security_openai_model.json", data)
+    run = get_run(results, "security_openai_model")
+    assert run is not None and run.model == "gpt-4o-mini"
+
+    blank = _security("openai_redacted", "2026-12-30T15:01:00+00:00")
+    blank["model"] = "   "
+    _write(results, "security_openai_blank.json", blank)
+    assert get_run(results, "security_openai_blank").model is None
+
+    for idx, bad_model in enumerate(
+        (
+            "m" * 129,
+            "gpt-4o\x00\x1b[31m\nINJECTED",
+            "sk-test-1234567890abcdef",
+            "provider/sk-test-1234567890",
+            123,
+            {"nested": "x"},
+        )
+    ):
+        bad = _security("openai_redacted", "2026-12-30T15:02:00+00:00")
+        bad["model"] = bad_model
+        name = f"security_openai_bad_model_{idx}"
+        _write(results, f"{name}.json", bad)
+        assert get_run(results, name).model is None, bad_model

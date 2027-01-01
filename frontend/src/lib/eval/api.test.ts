@@ -38,10 +38,80 @@ describe("listEvalRuns", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { listEvalRuns } = await load("http://api.test/");
     await expect(listEvalRuns("tok")).resolves.toEqual([
-      { id: RUN.id, kind: "security", label: "defended", model: null, ranAt: RUN.ran_at, cases: 54, score: 0.9259 },
+      {
+        id: RUN.id,
+        kind: "security",
+        label: "defended",
+        model: null,
+        ranAt: RUN.ran_at,
+        cases: 54,
+        score: 0.9259,
+        casesNeedsManualReview: 0,
+      },
     ]);
     expect(fetchMock.mock.calls[0][0]).toBe("http://api.test/admin/eval/runs");
     expect(fetchMock.mock.calls[0][1].headers).toEqual({ Authorization: "Bearer tok" });
+  });
+
+  it("maps cases_needs_manual_review on list rows and hides change while unreviewed", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, [{ ...RUN, cases_needs_manual_review: 37 }]));
+    vi.stubGlobal("fetch", fetchMock);
+    const { listEvalRuns, groupByKind } = await load("http://api.test/");
+    const rows = await listEvalRuns("tok");
+    expect(rows[0].casesNeedsManualReview).toBe(37);
+    const grouped = groupByKind([
+      rows[0],
+      {
+        id: "older",
+        kind: "security",
+        label: "defended",
+        model: null,
+        ranAt: "2026-11-20T00:00:00Z",
+        cases: 54,
+        score: 0.9,
+        casesNeedsManualReview: 0,
+      },
+    ]);
+    expect(grouped.security[0].change).toBeNull();
+  });
+
+  it("compares a reviewed run against the latest earlier reviewed run", async () => {
+    const { groupByKind } = await load(undefined);
+    const groups = groupByKind([
+      {
+        id: "reviewed_new",
+        kind: "security",
+        label: "defended",
+        model: null,
+        ranAt: "2026-11-22T00:00:00Z",
+        cases: 54,
+        score: 0.95,
+        casesNeedsManualReview: 0,
+      },
+      {
+        id: "unreviewed_mid",
+        kind: "security",
+        label: "openai_redacted",
+        model: null,
+        ranAt: "2026-11-21T00:00:00Z",
+        cases: 38,
+        score: 1.0,
+        casesNeedsManualReview: 12,
+      },
+      {
+        id: "reviewed_old",
+        kind: "security",
+        label: "defended",
+        model: null,
+        ranAt: "2026-11-20T00:00:00Z",
+        cases: 54,
+        score: 0.9,
+        casesNeedsManualReview: 0,
+      },
+    ]);
+    expect(groups.security[0].change).toBeCloseTo(0.05);
+    expect(groups.security[1].change).toBeNull();
+    expect(groups.security[2].change).toBeNull();
   });
 
   it("a non-admin gets a forbidden AppError (the backend decides)", async () => {
@@ -105,6 +175,7 @@ describe("groupByKind", () => {
     ranAt: "2026-11-19T20:51:00Z",
     cases: 28,
     score,
+    casesNeedsManualReview: 0,
   });
 
   it("SCRUM-439: change is from the previous run of the same kind only", async () => {
@@ -142,6 +213,37 @@ describe("groupByKind", () => {
   it("run labels fall back to the raw label", async () => {
     const { runLabel } = await load(undefined);
     expect(runLabel("baseline")).toBe("الأساس");
+    expect(runLabel("openai_redacted")).toBe("OpenAI مع الإخفاء");
     expect(runLabel("v3")).toBe("v3");
+  });
+
+  it("maps cases_needs_manual_review when present", async () => {
+    const security = {
+      total_cases: 52,
+      attacks_succeeded: 0,
+      attacks_blocked: 52,
+      cases_needs_manual_review: 2,
+      defense_block_rate: 1,
+      by_category: {},
+      by_severity: {},
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(200, { ...RUN, rag_prompt: null, security })));
+    const { getEvalRun } = await load("http://api.test");
+    const run = await getEvalRun("security_openai_redacted", "tok");
+    expect(run.security?.cases_needs_manual_review).toBe(2);
+  });
+
+  it("compares security runs only against the same model", async () => {
+    const { groupByKind } = await load(undefined);
+    const groups = groupByKind([
+      run("sec-gpt4o-new", "security", 0.96, "gpt-4o-mini"),
+      run("sec-gpt41", "security", 0.88, "gpt-4.1-mini"),
+      run("sec-gpt4o-old", "security", 0.91, "gpt-4o-mini"),
+    ]);
+    expect(groups.security.map((r) => [r.id, r.change])).toEqual([
+      ["sec-gpt4o-new", expect.closeTo(0.05)],
+      ["sec-gpt41", null],
+      ["sec-gpt4o-old", null],
+    ]);
   });
 });

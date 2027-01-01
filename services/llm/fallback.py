@@ -11,8 +11,8 @@ timeout or the total deadline, OpenAI rate limiting (429), the team's monthly
 budget (``budget_exceeded``), the outbound filter blocking the call
 (redaction failed), and auth/configuration errors at call time (logged as
 errors). Never on: the user's daily limit (``user_limit_reached``), an
-invalid request, or our own validation errors; those reach the caller
-unchanged.
+invalid request, a provider safety refusal (``ProviderRefusalError``), or
+our own validation errors; those reach the caller unchanged.
 
 The local model gets the caller's original messages: redaction happens inside
 ``OpenAIProvider`` (``services.llm.outbound``), so nothing redacted or
@@ -59,6 +59,7 @@ from services.llm.exceptions import (
     LLMProviderError,
     ModelNotFoundError,
     OutboundBlockedError,
+    ProviderRefusalError,
 )
 from services.llm.models import (
     LLMMessage,
@@ -77,7 +78,7 @@ def should_fall_back(exc: BaseException) -> bool:
     """True for a failure of the online provider that the local model can cover."""
     if isinstance(exc, BudgetExceededError):
         return exc.code == BudgetExceededError.BUDGET_EXCEEDED
-    if isinstance(exc, InvalidPromptError):
+    if isinstance(exc, (InvalidPromptError, ProviderRefusalError)):
         return False
     return isinstance(
         exc,

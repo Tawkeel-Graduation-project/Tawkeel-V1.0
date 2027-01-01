@@ -72,7 +72,16 @@ class Call:
 
 _ACCOUNT_READS = ("id", "email", "full_name", "phone", "role", "created_at")
 
-_EVAL_RUN_READS = ("id", "kind", "label", "model", "ran_at", "cases", "score")
+_EVAL_RUN_READS = (
+    "id",
+    "kind",
+    "label",
+    "model",
+    "ran_at",
+    "cases",
+    "score",
+    "cases_needs_manual_review",
+)
 
 _LAWYER_PROFILE = (
     "id",

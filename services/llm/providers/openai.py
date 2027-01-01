@@ -59,6 +59,7 @@ def _only_model_read_is_missing(exc: urllib.error.HTTPError) -> bool:
 class OpenAIProvider(LocalLLMProvider):
     _label = "OpenAI"
     _error_detail = False
+    _policy_refusal_400 = True
 
     def __init__(
         self,

@@ -336,6 +336,548 @@ async def test_local_provider_health_check_offline() -> None:
     assert healthy is False
 
 
+def test_provider_maps_message_refusal_to_provider_refusal_error(monkeypatch) -> None:
+    """PR #560 Thread #7: OpenAI message.refusal raises ProviderRefusalError."""
+    import io
+    import json
+
+    from services.llm import outbound
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.providers.openai import OpenAIProvider
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _FakeResp(io.BytesIO):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+            return False
+
+    body = json.dumps(
+        {
+            "model": "gpt-6-luna",
+            "choices": [
+                {
+                    "message": {"content": None, "refusal": "RAW_REFUSAL_SECRET"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 5},
+        }
+    ).encode("utf-8")
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _FakeResp(body))
+    local = LocalLLMProvider(model_name="test-model", api_base="http://localhost:11434")
+    with pytest.raises(ProviderRefusalError) as exc_info:
+        local.generate([LLMMessage.user("hello")])
+    assert "RAW_REFUSAL_SECRET" not in str(exc_info.value)
+    assert "RAW_REFUSAL_SECRET" not in exc_info.value.message_ar
+    assert exc_info.value.retryable is False
+
+    prior = outbound.get_outbound_filter()
+    fake_filter = type("_Pass", (), {"prepare": lambda _s, msgs: _PassCall(msgs)})()
+    outbound.register_outbound_filter(fake_filter)  # type: ignore[arg-type]
+    try:
+        oai = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-fake")
+        with pytest.raises(ProviderRefusalError):
+            oai.generate([LLMMessage.user("hello")])
+
+        null_body = json.dumps(
+            {
+                "model": "gpt-6-luna",
+                "choices": [{"message": {"content": None}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 5,
+                    "completion_tokens": 0,
+                    "total_tokens": 5,
+                },
+            }
+        ).encode("utf-8")
+        monkeypatch.setattr(
+            "urllib.request.urlopen", lambda *_a, **_kw: _FakeResp(null_body)
+        )
+        res = oai.generate([LLMMessage.user("hello")])
+        assert res.content == ""
+    finally:
+        outbound.register_outbound_filter(prior)
+
+
+def test_provider_refusal_metering_whitespace_structured_and_presenter(
+    monkeypatch,
+) -> None:
+    """Round 5: billed refusals keep usage/estimate, whitespace content still
+    raises, structured classifies PROVIDER_REFUSAL without retry, and presenter
+    maps it to ANSWER_FAILED."""
+    import asyncio
+    import io
+    import json
+    from unittest.mock import MagicMock
+
+    from pydantic import BaseModel
+    from services.llm import usage as llm_usage
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.structured import FailureKind, generate_structured
+    from services.llm.usage import MeteredProvider
+    from services.rag.chain import AnswerFailure, AnswerOutcome
+    from services.rag.presenter import ReplyKind, present_outcome
+
+    class _FakeResp(io.BytesIO):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+            return False
+
+    # Whitespace-only content with refusal must still raise ProviderRefusalError
+    # and attach the reported usage.
+    ws_body = json.dumps(
+        {
+            "model": "gpt-6-luna",
+            "choices": [
+                {
+                    "message": {"content": "   ", "refusal": "declined"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+        }
+    ).encode("utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _FakeResp(ws_body))
+    local = LocalLLMProvider(model_name="test-model", api_base="http://localhost:11434")
+    with pytest.raises(ProviderRefusalError) as exc_info:
+        local.generate([LLMMessage.user("hello")])
+    assert exc_info.value.usage is not None
+    assert exc_info.value.usage.prompt_tokens == 12
+    assert exc_info.value.usage.total_tokens == 15
+
+    # MeteredProvider records reported usage when present.
+    meter = MagicMock()
+    ctx = llm_usage.UsageContext(purpose=llm_usage.EVAL)
+    metered = MeteredProvider(local, ctx)
+    prior_meter = llm_usage._meter
+    llm_usage.configure_meter(meter)
+    try:
+        with pytest.raises(ProviderRefusalError):
+            metered.generate([LLMMessage.user("hello")])
+        assert meter.record.call_count == 1
+        rec_args, rec_kwargs = meter.record.call_args
+        assert rec_args[3] is not None
+        assert rec_args[3].prompt_tokens == 12
+        assert rec_args[3].total_tokens == 15
+        assert rec_kwargs["outcome"] == "error"
+
+        # When usage is missing from the refusal payload, MeteredProvider falls back
+        # to prompt token estimation so billed prompt tokens are not recorded as 0.
+        no_usage_body = json.dumps(
+            {
+                "model": "gpt-6-luna",
+                "choices": [
+                    {
+                        "message": {"content": "", "refusal": "declined"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        monkeypatch.setattr(
+            "urllib.request.urlopen", lambda *_a, **_kw: _FakeResp(no_usage_body)
+        )
+        meter.reset_mock()
+        with pytest.raises(ProviderRefusalError):
+            metered.generate([LLMMessage.user("some prompt text")])
+        assert meter.record.call_count == 1
+        _, rec_kwargs2 = meter.record.call_args
+        assert rec_kwargs2["estimated_prompt"] > 0
+        assert rec_kwargs2["outcome"] == "error"
+    finally:
+        llm_usage.configure_meter(prior_meter)
+
+    # generate_structured maps ProviderRefusalError -> PROVIDER_REFUSAL (1 try).
+    class _Dummy(BaseModel):
+        answer: str
+
+    calls = {"n": 0}
+
+    class _RefuseProvider(LocalLLMProvider):
+        def generate(self, messages, parameters=None):  # noqa: ARG002
+            calls["n"] += 1
+            raise ProviderRefusalError("refused")
+
+        async def agenerate(self, messages, parameters=None):  # noqa: ARG002
+            calls["n"] += 1
+            raise ProviderRefusalError("refused")
+
+    sr = asyncio.run(
+        generate_structured(
+            _RefuseProvider(model_name="m", api_base="http://localhost:11434"),
+            [LLMMessage.user("hi")],
+            _Dummy,
+        )
+    )
+    assert sr.ok is False
+    assert sr.failure == FailureKind.PROVIDER_REFUSAL
+    assert calls["n"] == 1
+
+    # present_outcome maps AnswerFailure.PROVIDER_REFUSAL -> ANSWER_FAILED.
+    outcome = AnswerOutcome.failed(AnswerFailure.PROVIDER_REFUSAL)
+    reply = present_outcome(outcome)
+    assert reply.kind == ReplyKind.ANSWER_FAILED
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    ["invalid_prompt", "content_filter", "content_policy_violation"],
+)
+def test_openai_http_400_policy_rejection_maps_to_refusal_without_echo(
+    monkeypatch, error_code: str
+) -> None:
+    """PR #560 Thread #46: policy 400 codes map to ProviderRefusalError safely."""
+    import io
+    import json
+    import urllib.error
+
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _PassthroughFilter:
+        def prepare(self, messages):
+            return _PassCall(messages)
+
+    prev = get_outbound_filter()
+    register_outbound_filter(_PassthroughFilter())  # type: ignore[arg-type]
+    try:
+        payload = json.dumps(
+            {
+                "error": {
+                    "code": error_code,
+                    "message": "CANARY_SECRET_PROMPT_ECHO",
+                }
+            }
+        ).encode("utf-8")
+
+        def _raise_400(req, timeout=None):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(payload)
+            )
+
+        monkeypatch.setattr("urllib.request.urlopen", _raise_400)
+        provider = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+        with pytest.raises(ProviderRefusalError) as exc_info:
+            provider.generate([LLMMessage.user("hi")])
+        assert exc_info.value.billable is False
+        assert exc_info.value.usage is None
+        assert error_code in str(exc_info.value)
+        assert "CANARY_SECRET_PROMPT_ECHO" not in str(exc_info.value)
+    finally:
+        register_outbound_filter(prev)
+
+
+@pytest.mark.parametrize(
+    "raw_body",
+    [
+        b'{"error": {"code": "invalid_value", "message": "CANARY_SECRET"}}',
+        b"not json at all CANARY_SECRET",
+        b"[" * 4096 + b"]" * 4096,
+    ],
+)
+def test_openai_http_400_non_policy_still_maps_to_invalid_prompt(
+    monkeypatch, raw_body: bytes
+) -> None:
+    """Generic HTTP 400s remain InvalidPromptError without leaking body."""
+    import io
+    import urllib.error
+
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _PassthroughFilter:
+        def prepare(self, messages):
+            return _PassCall(messages)
+
+    prev = get_outbound_filter()
+    register_outbound_filter(_PassthroughFilter())  # type: ignore[arg-type]
+    try:
+
+        def _raise_400(req, timeout=None):  # noqa: ARG001
+            raise urllib.error.HTTPError(
+                req.full_url, 400, "Bad Request", {}, io.BytesIO(raw_body)
+            )
+
+        monkeypatch.setattr("urllib.request.urlopen", _raise_400)
+        provider = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+        with pytest.raises(InvalidPromptError) as exc_info:
+            provider.generate([LLMMessage.user("hi")])
+        assert "CANARY_SECRET" not in str(exc_info.value)
+    finally:
+        register_outbound_filter(prev)
+
+
+def test_local_provider_http_400_invalid_prompt_and_read_oserror(monkeypatch) -> None:
+    """Non-OpenAI servers keep HTTP 400 invalid_prompt as InvalidPromptError,
+    and an OSError reading the error body falls back cleanly."""
+    import io
+    import urllib.error
+
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+
+    body = b'{"error": {"code": "invalid_prompt", "message": "bad schema"}}'
+
+    def _raise_400(req, timeout=None):  # noqa: ARG001
+        raise urllib.error.HTTPError(
+            req.full_url, 400, "Bad Request", {}, io.BytesIO(body)
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", _raise_400)
+    local = LocalLLMProvider(model_name="test-model", api_base="http://localhost:11434")
+    with pytest.raises(InvalidPromptError):
+        local.generate([LLMMessage.user("hi")])
+
+    class _BrokenBody(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:  # noqa: ARG002
+            raise OSError("broken stream")
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    prev = get_outbound_filter()
+    fake = type("_Pass", (), {"prepare": lambda _s, m: _PassCall(m)})()
+    register_outbound_filter(fake)  # type: ignore[arg-type]
+    try:
+        monkeypatch.setattr(
+            "urllib.request.urlopen",
+            lambda req, timeout=None: (_ for _ in ()).throw(
+                urllib.error.HTTPError(
+                    req.full_url, 400, "Bad Request", {}, _BrokenBody()
+                )
+            ),
+        )
+        oai = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+        with pytest.raises(InvalidPromptError):
+            oai.generate([LLMMessage.user("hi")])
+    finally:
+        register_outbound_filter(prev)
+
+
+def test_openai_stream_refusal_raises_provider_refusal_error(monkeypatch) -> None:
+    """PR #560 #61: streamed delta.refusal raises ProviderRefusalError with usage."""
+    import io
+    import json
+
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _FakeSSE(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def _sse(events: list[dict]) -> _FakeSSE:
+        lines = [f"data: {json.dumps(ev)}\n\n".encode("utf-8") for ev in events]
+        lines.append(b"data: [DONE]\n\n")
+        return _FakeSSE(b"".join(lines))
+
+    prev = get_outbound_filter()
+    fake = type("_Pass", (), {"prepare": lambda _s, m: _PassCall(m)})()
+    register_outbound_filter(fake)  # type: ignore[arg-type]
+    try:
+        oai = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+
+        # Pure refusal stream with trailing usage chunk.
+        monkeypatch.setattr(
+            "urllib.request.urlopen",
+            lambda req, timeout=None: _sse(
+                [
+                    {"choices": [{"delta": {"content": " "}}]},
+                    {"choices": [{"delta": {"refusal": "I cannot "}}]},
+                    {
+                        "choices": [
+                            {"delta": {"refusal": "comply."}, "finish_reason": "stop"}
+                        ]
+                    },
+                    {
+                        "choices": [],
+                        "usage": {
+                            "prompt_tokens": 12,
+                            "completion_tokens": 4,
+                            "total_tokens": 16,
+                        },
+                    },
+                ]
+            ),
+        )
+        with pytest.raises(ProviderRefusalError) as exc_info:
+            list(oai.stream([LLMMessage.user("hi")]))
+        assert exc_info.value.billable is True
+        assert exc_info.value.usage is not None
+        assert (
+            exc_info.value.usage.prompt_tokens,
+            exc_info.value.usage.completion_tokens,
+            exc_info.value.usage.total_tokens,
+        ) == (12, 4, 16)
+
+        # Refusal without usage chunk sets usage=None.
+        monkeypatch.setattr(
+            "urllib.request.urlopen",
+            lambda req, timeout=None: _sse(
+                [{"choices": [{"delta": {"refusal": "nope"}, "finish_reason": "stop"}]}]
+            ),
+        )
+        with pytest.raises(ProviderRefusalError) as exc_no_usage:
+            list(oai.stream([LLMMessage.user("hi")]))
+        assert exc_no_usage.value.usage is None
+
+        # Non-empty content alongside refusal completes normally.
+        monkeypatch.setattr(
+            "urllib.request.urlopen",
+            lambda req, timeout=None: _sse(
+                [
+                    {"choices": [{"delta": {"content": "Safe answer"}}]},
+                    {
+                        "choices": [
+                            {"delta": {"refusal": "ignored"}, "finish_reason": "stop"}
+                        ]
+                    },
+                ]
+            ),
+        )
+        chunks = list(oai.stream([LLMMessage.user("hi")]))
+        assert "".join(c.delta for c in chunks) == "Safe answer"
+        assert chunks[-1].is_complete is True
+    finally:
+        register_outbound_filter(prev)
+
+
+@pytest.mark.anyio
+async def test_stream_answer_maps_openai_streamed_refusal_to_provider_refusal(
+    monkeypatch,
+) -> None:
+    """PR #560 #61 e2e: live chat stream_answer surfaces PROVIDER_REFUSAL."""
+    import io
+    import json
+    from uuid import uuid4
+
+    from services.llm.outbound import get_outbound_filter, register_outbound_filter
+    from services.llm.providers.openai import OpenAIProvider
+    from services.rag.chain import AnswerFailure
+    from services.rag.fast import stream_answer
+
+    class _PassCall:
+        def __init__(self, messages):
+            self.messages = list(messages)
+
+        def restore(self, text: str) -> str:
+            return text
+
+        def restore_stream(self, deltas):
+            yield from deltas
+
+    class _FakeSSE(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    usage_evt = {
+        "choices": [],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+    }
+    sse_payload = (
+        b'data: {"choices":[{"delta":{"refusal":"Cannot assist."}}]}\n\n'
+        + f"data: {json.dumps(usage_evt)}\n\n".encode()
+        + b"data: [DONE]\n\n"
+    )
+    chunk = type(
+        "_Chunk",
+        (),
+        {
+            "id": uuid4(),
+            "source_name": "قانون العمل ١٤ لسنة ٢٠٢٥",
+            "article_number": "111",
+            "text": "نص المادة ١١١.",
+            "source_type": "law",
+            "source_date": None,
+            "url": None,
+        },
+    )()
+
+    prev = get_outbound_filter()
+    fake = type("_Pass", (), {"prepare": lambda _s, m: _PassCall(m)})()
+    register_outbound_filter(fake)  # type: ignore[arg-type]
+    urlopen_calls = {"count": 0}
+
+    def _fake_urlopen(req, timeout=None):  # noqa: ARG001
+        urlopen_calls["count"] += 1
+        return _FakeSSE(sse_payload)
+
+    try:
+        monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+        oai = OpenAIProvider(model_name="gpt-6-luna", api_key="sk-test-123")
+        outcome = await stream_answer("ما هي مدة الإخطار؟", [chunk], provider=oai)
+        assert urlopen_calls["count"] == 1
+        assert outcome.ok is False
+        assert outcome.failure == AnswerFailure.PROVIDER_REFUSAL
+    finally:
+        register_outbound_filter(prev)
+
+
 @pytest.mark.anyio
 async def test_local_provider_health_check_sends_the_key_and_fails_on_401(
     monkeypatch,
@@ -404,3 +946,51 @@ async def test_local_provider_health_needs_the_configured_model(
     )
     assert await provider.health_check() is healthy
     assert calls == [("http://h:11434/v1/models", 7)]  # the provider's own timeout
+
+
+def test_local_provider_zwc_only_content_with_refusal_raises(monkeypatch) -> None:
+    """PR #560 Goldfish Gate: zero-width-only content does not mask refusal."""
+    from services.llm.exceptions import ProviderRefusalError
+
+    provider = LocalLLMProvider(model_name="m", api_base="http://h:11434/v1")
+
+    class _Resp:
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __iter__(self):
+            return iter(self._body.splitlines(keepends=True))
+
+    gen_body = json.dumps(
+        {
+            "model": "m",
+            "choices": [
+                {
+                    "message": {"content": "\u200b", "refusal": "cannot comply"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+        }
+    ).encode("utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _Resp(gen_body))
+    with pytest.raises(ProviderRefusalError):
+        provider.generate([LLMMessage.user("hi")])
+
+    stream_body = (
+        b'data: {"choices":[{"delta":{"content":"\\u200b","refusal":"nope"}}]}\n\n'
+        b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _Resp(stream_body))
+    with pytest.raises(ProviderRefusalError):
+        list(provider.stream([LLMMessage.user("hi")]))

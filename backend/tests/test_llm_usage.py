@@ -282,6 +282,121 @@ def test_stream_without_reported_usage_is_estimated(meter) -> None:
     assert (row.completion_tokens, row.outcome, row.estimated) == (4, "ok", True)
 
 
+def test_stream_counts_whitespace_chunks_for_billing_and_refusal(meter) -> None:
+    """PR #560 #69: whitespace chunks count toward completion tokens, while
+    whitespace-only pre-refusal is still recorded as a refusal failure."""
+    from services.llm.exceptions import ProviderRefusalError
+
+    # Non-refusal stream ending without usage counts newline/space deltas.
+    ws_chunks = [
+        LLMStreamChunk(delta="hello"),
+        LLMStreamChunk(delta="\n"),
+        LLMStreamChunk(delta="  "),
+        LLMStreamChunk(delta="world"),
+        LLMStreamChunk(delta="", is_complete=True),
+    ]
+    list(_metered(Scripted(chunks=ws_chunks)).stream(MSGS))
+    (ok_row,) = _rows(meter)
+    assert (ok_row.completion_tokens, ok_row.outcome, ok_row.estimated) == (
+        4,
+        "ok",
+        True,
+    )
+
+    # Whitespace-only delta followed by non-billable refusal records refusal.
+    refusal_chunks = [
+        LLMStreamChunk(delta="  "),
+        ProviderRefusalError("declined", billable=False),
+    ]
+    with pytest.raises(ProviderRefusalError):
+        list(_metered(Scripted(chunks=refusal_chunks)).stream(MSGS))
+    rows = _rows(meter)
+    assert rows[-1].completion_tokens == 0
+    assert rows[-1].outcome == "error"
+
+
+def test_stream_billable_refusal_keeps_received_tokens_without_usage(meter) -> None:
+    """Mid-stream billable refusal without final usage keeps streamed tokens."""
+    from services.llm.exceptions import ProviderRefusalError
+
+    chunks = [
+        LLMStreamChunk(delta="a"),
+        LLMStreamChunk(delta=" "),
+        LLMStreamChunk(delta="b"),
+        ProviderRefusalError("declined", billable=True),
+    ]
+    with pytest.raises(ProviderRefusalError):
+        list(_metered(Scripted(chunks=chunks)).stream(MSGS))
+    (row,) = _rows(meter)
+    assert (row.completion_tokens, row.outcome, row.estimated) == (3, "error", True)
+
+
+@pytest.mark.anyio
+async def test_astream_counts_whitespace_chunks_for_billing_and_refusal(meter) -> None:
+    from services.llm.exceptions import ProviderRefusalError
+
+    ws_chunks = [
+        LLMStreamChunk(delta="a"),
+        LLMStreamChunk(delta="\n"),
+        LLMStreamChunk(delta=" "),
+        LLMStreamChunk(delta="", is_complete=True),
+    ]
+    _ = [c async for c in _metered(Scripted(chunks=ws_chunks)).astream(MSGS)]
+    (ok_row,) = _rows(meter)
+    assert (ok_row.completion_tokens, ok_row.outcome, ok_row.estimated) == (
+        3,
+        "ok",
+        True,
+    )
+
+    refusal_chunks = [
+        LLMStreamChunk(delta="\n  "),
+        ProviderRefusalError("declined", billable=False),
+    ]
+    with pytest.raises(ProviderRefusalError):
+        _ = [c async for c in _metered(Scripted(chunks=refusal_chunks)).astream(MSGS)]
+    rows = _rows(meter)
+    assert rows[-1].completion_tokens == 0
+    assert rows[-1].outcome == "error"
+
+
+@pytest.mark.anyio
+async def test_astream_billable_refusal_keeps_received_tokens_without_usage(
+    meter,
+) -> None:
+    """Async mid-stream billable refusal without final usage keeps streamed tokens."""
+    from services.llm.exceptions import ProviderRefusalError
+
+    chunks = [
+        LLMStreamChunk(delta="a"),
+        LLMStreamChunk(delta=" "),
+        LLMStreamChunk(delta="b"),
+        ProviderRefusalError("declined", billable=True),
+    ]
+    with pytest.raises(ProviderRefusalError):
+        _ = [c async for c in _metered(Scripted(chunks=chunks)).astream(MSGS)]
+    (row,) = _rows(meter)
+    assert (row.completion_tokens, row.outcome, row.estimated) == (3, "error", True)
+
+
+def test_stream_zero_width_only_before_nonbillable_refusal_is_zero(meter) -> None:
+    from services.llm.exceptions import ProviderRefusalError
+
+    for zw in ("\u200b\u200e", "\u2060", "\u202e", "\u2066"):
+        chunks = [
+            LLMStreamChunk(delta=zw),
+            ProviderRefusalError("declined", billable=False),
+        ]
+        with pytest.raises(ProviderRefusalError):
+            list(_metered(Scripted(chunks=chunks)).stream(MSGS))
+        row = _rows(meter)[-1]
+        assert (row.prompt_tokens, row.completion_tokens, row.outcome) == (
+            0,
+            0,
+            "error",
+        ), repr(zw)
+
+
 def test_timeout_records_the_prompt_estimate_and_other_errors_zero(meter) -> None:
     provider = _metered(Scripted(answers=[ProviderTimeoutError("t"), ValueError("x")]))
     for _ in range(2):
@@ -291,6 +406,151 @@ def test_timeout_records_the_prompt_estimate_and_other_errors_zero(meter) -> Non
     assert timeout.outcome == "error" and timeout.estimated is True
     assert timeout.prompt_tokens == sum(estimate_tokens(m.content) for m in MSGS)
     assert (other.total_tokens, other.estimated, other.outcome) == (0, False, "error")
+
+
+@pytest.mark.anyio
+async def test_policy_400_refusal_records_zero_and_http_200_refusal_bills(
+    meter,
+) -> None:
+    """PR #560 Thread #47: HTTP 400 policy refusal (billable=False) charges 0 tokens
+    across generate/agenerate/stream/astream; HTTP 200 refusals still bill."""
+    from services.llm.exceptions import ProviderRefusalError
+    from services.llm.models import TokenUsage
+
+    # HTTP 400 policy refusal across sync/async generate and sync/async stream.
+    def _refuse_400() -> ProviderRefusalError:
+        return ProviderRefusalError("refused (invalid_prompt)", billable=False)
+
+    with pytest.raises(ProviderRefusalError):
+        _metered(Scripted(answers=[_refuse_400()])).generate(MSGS)
+    with pytest.raises(ProviderRefusalError):
+        await _metered(Scripted(answers=[_refuse_400()])).agenerate(MSGS)
+    with pytest.raises(ProviderRefusalError):
+        list(_metered(Scripted(chunks=[_refuse_400()])).stream(MSGS))
+    with pytest.raises(ProviderRefusalError):
+        async for _ in _metered(Scripted(chunks=[_refuse_400()])).astream(MSGS):
+            pass
+
+    for row in _rows(meter):
+        assert (
+            row.prompt_tokens,
+            row.completion_tokens,
+            row.total_tokens,
+            row.cost_usd_micros,
+            row.estimated,
+            row.outcome,
+        ) == (0, 0, 0, 0, False, "error")
+
+    # HTTP 200 message.refusal without usage -> prompt estimate billed.
+    with pytest.raises(ProviderRefusalError):
+        _metered(
+            Scripted(answers=[ProviderRefusalError("refused", usage=None)])
+        ).generate(MSGS)
+    est_row = _rows(meter)[-1]
+    assert est_row.prompt_tokens == sum(estimate_tokens(m.content) for m in MSGS)
+    assert est_row.completion_tokens == 0
+    assert est_row.estimated is True
+    assert est_row.outcome == "error"
+
+    # HTTP 200 message.refusal with reported usage -> reported tokens billed.
+    reported = TokenUsage(prompt_tokens=40, completion_tokens=5, total_tokens=45)
+    with pytest.raises(ProviderRefusalError):
+        _metered(
+            Scripted(answers=[ProviderRefusalError("refused", usage=reported)])
+        ).generate(MSGS)
+    rep_row = _rows(meter)[-1]
+    assert (rep_row.prompt_tokens, rep_row.completion_tokens, rep_row.total_tokens) == (
+        40,
+        5,
+        45,
+    )
+    assert rep_row.estimated is False
+
+    # Streaming >=1 chunk before billable=False refusal still bills prompt+completion.
+    with pytest.raises(ProviderRefusalError):
+        list(_metered(Scripted(chunks=[_chunks(1)[0], _refuse_400()])).stream(MSGS))
+    mid_row = _rows(meter)[-1]
+    assert mid_row.outcome == "error"
+    assert mid_row.prompt_tokens == sum(estimate_tokens(m.content) for m in MSGS)
+    assert mid_row.completion_tokens == 1
+    assert mid_row.estimated is True
+
+    # billable=False ignores attached usage consistently in generate() and stream().
+    with pytest.raises(ProviderRefusalError):
+        _metered(
+            Scripted(
+                answers=[
+                    ProviderRefusalError("refused", billable=False, usage=reported)
+                ]
+            )
+        ).generate(MSGS)
+    with pytest.raises(ProviderRefusalError):
+        list(
+            _metered(
+                Scripted(
+                    chunks=[
+                        ProviderRefusalError("refused", billable=False, usage=reported)
+                    ]
+                )
+            ).stream(MSGS)
+        )
+    for row in _rows(meter)[-2:]:
+        assert (row.prompt_tokens, row.completion_tokens, row.total_tokens) == (
+            0,
+            0,
+            0,
+        )
+    assert rep_row.outcome == "error"
+
+    # PR #560 #61 sibling: streamed billable refusal (with or without leading
+    # whitespace chunk) uses exact reported usage rather than chunk estimate.
+    ws_chunk = LLMStreamChunk(delta=" ", is_complete=False)
+    with pytest.raises(ProviderRefusalError):
+        list(
+            _metered(
+                Scripted(
+                    chunks=[
+                        ws_chunk,
+                        ProviderRefusalError("refused", usage=reported),
+                    ]
+                )
+            ).stream(MSGS)
+        )
+    with pytest.raises(ProviderRefusalError):
+        async for _ in _metered(
+            Scripted(
+                chunks=[
+                    ws_chunk,
+                    ProviderRefusalError("refused", usage=reported),
+                ]
+            )
+        ).astream(MSGS):
+            pass
+    for row in _rows(meter)[-2:]:
+        assert (row.prompt_tokens, row.completion_tokens, row.total_tokens) == (
+            40,
+            5,
+            45,
+        )
+        assert row.estimated is False
+        assert row.outcome == "error"
+
+    # Whitespace-only chunk before billable=False refusal charges 0 tokens.
+    with pytest.raises(ProviderRefusalError):
+        list(_metered(Scripted(chunks=[ws_chunk, _refuse_400()])).stream(MSGS))
+    with pytest.raises(ProviderRefusalError):
+        async for _ in _metered(Scripted(chunks=[ws_chunk, _refuse_400()])).astream(
+            MSGS
+        ):
+            pass
+    for row in _rows(meter)[-2:]:
+        assert (row.prompt_tokens, row.completion_tokens, row.total_tokens) == (
+            0,
+            0,
+            0,
+        )
+        assert row.estimated is False
+        assert row.outcome == "error"
 
 
 class Answer(BaseModel):

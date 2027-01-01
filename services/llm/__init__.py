@@ -14,6 +14,7 @@ from services.llm.exceptions import (
     OutputValidationError,
     ProviderAuthError,
     ProviderRateLimitedError,
+    ProviderRefusalError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
@@ -81,6 +82,7 @@ __all__ = [
     "OutputValidationError",
     "ProviderAuthError",
     "ProviderRateLimitedError",
+    "ProviderRefusalError",
     "ProviderTimeoutError",
     "ProviderUnavailableError",
     "StructuredResult",

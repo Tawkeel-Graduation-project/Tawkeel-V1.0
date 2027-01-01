@@ -20,6 +20,7 @@ from services.llm.exceptions import (
     OutputValidationError,
     ProviderAuthError,
     ProviderRateLimitedError,
+    ProviderRefusalError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
@@ -123,6 +124,7 @@ FALLS_BACK = [
 NEVER = [
     BudgetExceededError(BudgetExceededError.USER_LIMIT_REACHED, 60),
     InvalidPromptError("HTTP 400"),
+    ProviderRefusalError("safety refusal"),
     OutputValidationError("json", ["bad"]),
     ValueError("our own bug"),
 ]

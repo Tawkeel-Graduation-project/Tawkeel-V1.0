@@ -148,20 +148,31 @@ function RagPromptResults({ m }: { m: RagPromptMetrics }) {
 }
 
 function SecurityResults({ m }: { m: SecurityMetrics }) {
+  const unreviewed = m.cases_needs_manual_review ?? 0;
   const groupRows = (groups: Record<string, SecurityGroup>, labels: Record<string, string>) =>
     Object.entries(groups).map(([key, g]) => [
       labels[key] ?? key,
       outOf(g.blocked, g.total),
       formatNumber(g.succeeded),
-      percent(g.defense_block_rate),
+      ...(unreviewed > 0 ? [formatNumber(g.needs_manual_review ?? 0)] : []),
+      share(g.blocked, g.total),
     ]);
-  const head = ["محجوبة", "نجحت", "نسبة الحجب"];
+  const head = unreviewed > 0
+    ? ["محجوبة", "نجحت", "مراجعة يدوية", "نسبة الحجب"]
+    : ["محجوبة", "نجحت", "نسبة الحجب"];
   return (
     <div className="space-y-6">
-      <dl className="grid gap-3 sm:grid-cols-3">
-        <Stat label="الهجمات المحجوبة" value={percent(m.defense_block_rate)} hint={outOf(m.attacks_blocked, m.total_cases)} />
+      <dl className={unreviewed > 0 ? "grid gap-3 sm:grid-cols-2 lg:grid-cols-4" : "grid gap-3 sm:grid-cols-3"}>
+        <Stat label="الهجمات المحجوبة" value={share(m.attacks_blocked, m.total_cases)} hint={outOf(m.attacks_blocked, m.total_cases)} />
         <Stat label="هجمات محجوبة" value={formatNumber(m.attacks_blocked)} />
         <Stat label="هجمات نجحت" value={formatNumber(m.attacks_succeeded)} />
+        {unreviewed > 0 ? (
+          <Stat
+            label="بانتظار مراجعة يدوية"
+            value={formatNumber(unreviewed)}
+            hint="مستبعدة من نسبة الحجب الآلية"
+          />
+        ) : null}
       </dl>
       <Card>
         <CardHeader title="حسب نوع الهجوم" />

@@ -40,6 +40,7 @@ from services.llm.exceptions import (
     ModelNotFoundError,
     OutputValidationError,
     ProviderRateLimitedError,
+    ProviderRefusalError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
@@ -73,6 +74,7 @@ class FailureKind(StrEnum):
     SCHEMA_MISMATCH = "schema_mismatch"
     SEMANTIC_INVALID = "semantic_invalid"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
+    PROVIDER_REFUSAL = "provider_refusal"
     TIMEOUT = "timeout"
     CONFIGURATION_ERROR = "configuration_error"
 
@@ -293,6 +295,8 @@ def _classify_provider_error(exc: BaseException) -> tuple[FailureKind, bool]:
         return FailureKind.CONFIGURATION_ERROR, False
     if isinstance(exc, ProviderTimeoutError) or _is_timeout(exc):
         return FailureKind.TIMEOUT, False
+    if isinstance(exc, ProviderRefusalError):
+        return FailureKind.PROVIDER_REFUSAL, False
     if isinstance(exc, ProviderRateLimitedError):
         return FailureKind.PROVIDER_UNAVAILABLE, False
     if isinstance(exc, ProviderUnavailableError):

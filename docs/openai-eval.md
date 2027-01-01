@@ -50,11 +50,39 @@ Run on 2026-12-26 on a free Google Colab T4 GPU (Ollama, same model and settings
 | Tokens in / out | 0 / 0 | 44,445 / 3,209 |
 
 - **Same quality as in November:** every case gets the same status, and the same articles are cited. Today's code didn't change what qwen answers.
-- **Still weak in the same places:** it never asks a question back (0/3 `needs_clarification`) and says "no source" in only 2 of the 5 cases where the right article was removed. On neg-02 it answers from a nearby article (58 instead of 60). These are what OpenAI should be checked on.
+- **Still weak in the same places:** it asks no question on the 3 cases that need one (0/3 `needs_clarification`), and says "no source" in only 2 of the 5 cases where the right article was removed. Of the other 3, neg-02 answers from a nearby article (58 instead of 60), and neg-01 and neg-05 ask an unneeded question and cite nothing. So 7b does ask questions back, just on the wrong cases. These are what OpenAI should be checked on.
 - **Tokens:** qwen used 44,445 input tokens (31 calls, with 3 repairs). The script's estimate (characters ÷ 2.5) is about 47,600 for one call per case. An earlier version counted only the prompt, the sources and the question, and gave about 30,000. OpenAI's tokenizer differs from qwen's, so its real count is only known after the run, which records it.
 - The GPU latency (3 s) is not what the app gets on a laptop CPU.
 
+## A bigger model: qwen2.5:14b (2026-12-29)
+
+There is no OpenAI key yet, so the stronger model checked is qwen2.5:14b, run exactly like the 7b one (free Colab T4 GPU, Ollama, the same 28 cases and the same system prompt, sha256 `83a71b5cf7c96e68`). Results: `backend/data/eval/results/qwen2.5-14b-2026-12.{json,md}`.
+
+The cases and every article number below refer to Law 12/2003 (`backend/data/labor_law.jsonl`), not to Law 14/2025.
+
+| Metric | qwen2.5-7b-2026-12 | qwen2.5-14b-2026-12 |
+|---|---|---|
+| First-try parseable JSON | 28/28 (100%) | 28/28 (100%) |
+| First-try valid (schema + sources) | 25/28 (89%) | 28/28 (100%) |
+| Final status accuracy | 22/28 (79%) | 25/28 (89%) |
+|   expected answered | 20/20 (100%) | 20/20 (100%) |
+|   expected needs_clarification | 0/3 (0%) | 0/3 (0%) |
+|   expected no_source | 2/5 (40%) | 5/5 (100%) |
+| Gold article cited (positives) | 20/20 (100%) | 20/20 (100%) |
+| Citation precision (gold / all cited) | 20/29 (69%) | 20/24 (83%) |
+| Unsupported claims | 0 | 1 (+1 dropped, see clar-01) |
+| Repairs (>1 attempt) | 3 | 0 |
+| Latency p50 / p95 (T4 GPU) | 3.0 s / 7.3 s | 7.4 s / 22.6 s |
+| Tokens in / out | 44,445 / 3,209 | 40,323 / 3,146 |
+
+- **It refuses correctly.** 14b says "no source" in all 5 cases where the right article was removed (7b: 2 of 5). Of 7b's 3 misses, only one was a wrong answer with a real citation (neg-02, answered from Article 58); the other two asked an unneeded question and cited nothing. So for misleading cited answers in these 5 cases the gap is 0/5 vs 1/5. That one is the most serious kind of error, because a wrong answer with a real citation looks trustworthy.
+- **14b also made a legal error that no metric caught.** In pos-03 it says the court issues an enforceable judgment dismissing the worker within 15 days («تقرر المحكمة العمالية حكماً واجب النفاذ بفصل العامل خلال خمسة عشر يوماً»), citing Article 71. Article 71 says the court must decide the employer's dismissal *request* within 15 days, and it may refuse it. The claim is marked supported. 7b's answer to the same case doesn't have this error. The metrics check labels and article numbers, not whether a claim matches the text of the law. pos-03 is one example: the claims weren't all checked against the law.
+- **Cleaner output:** every first answer is valid, so no repairs are needed.
+- **Clarification cases: 0/3 for both models, but they fail differently.** 14b answers all three and never returns `needs_clarification` in any of the 28 cases. On clar-01 it answered too: the citation check wrongly rejected its only claim (see the next point), so `ground_answer` turned the answer into `no_source`. 7b asks questions back, but on the wrong cases (neg-01, neg-05). Since the two models behave differently on the same prompt, the cause may be the prompt, the test cases or the model; worth a separate look.
+- **The checker rejected two 14b claims, and both were false alarms.** On clar-01 the claim names Article 69 and cites Article 110, and Article 110 itself says «إلا في حدود ما ورد بالمادة (69) من هذا القانون أو ثبوت عدم كفاءة العامل». Here the rule threw away the whole answer. On pos-03 the claim mentions Article 122, and Article 71 itself says «طبقاً لنص المادة (122)». Both claims do break the prompt's rule to name only the articles they cite. With the clar-01 claim accepted, citation precision would be 20/25 (80%); status accuracy stays 25/28, because that case should have asked a question. `_ground_claim` flags any article number other than the cited source's own, even when the cited text contains it. That rule (`services/rag/citations.py`) is outside this PR; it needs its own ticket, covering both cases.
+- **Cost of size:** about 2.5x slower on the same GPU, and it needs about 9 GB of GPU memory. On the laptop CPU, where 7b already takes minutes per answer, 14b is not practical; it needs a GPU server.
+
 ## Not done
 
-- The OpenAI run itself: it needs a key (the team's OpenAI account) and a model name.
+- The OpenAI run itself: it needs a key (the team's OpenAI account) and a model name. The 14b run above stands in for "a stronger model" until then.
 - The cost cap (`LLM_PRICES`, monthly budget) applies to the app, not to this script. The run prints its token use, so the cost can be checked afterwards.

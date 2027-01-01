@@ -3209,3 +3209,155 @@ def test_scrum_529_pr_598_round6_redos_and_gate_regressions() -> None:
             flt_10.prepare([LLMMessage.user("العقد بدأ 10/2025")]).messages[0].content
             == "العقد بدأ 10/2025"
         )
+
+
+def test_pr598_round7_threads_67_to_78() -> None:
+    """PR #598 Round 7 (#67-#78): exact Noura & Esraa examples + sibling variants."""
+    detector = RuleBasedDetector()
+
+    def _cases(text: str) -> list[str]:
+        return [
+            s.text
+            for s in detector.detect(text)
+            if s.entity_type is EntityType.CASE_NUMBER
+        ]
+
+    def _ibans(text: str) -> list[str]:
+        return [
+            s.text for s in detector.detect(text) if s.entity_type is EntityType.IBAN
+        ]
+
+    # #67: IndexError crash in _find_intl_ibans (Esraa + Noura blockers).
+    assert _ibans("Article no 12 of the contract") == []
+    assert _ibans("Law No. 14 of 2025 for the") == []
+    assert _ibans("حسابي SA03800000006080101675191") == []
+
+    # #68: Arabic comma between case word and number cue keeps context.
+    for txt_68 in (
+        "رفعت قضية، رقمها 1234 لسنة 2025",
+        "الدعوى، رقم 1234 لسنة 2025",
+        "محضر، برقم 55 لسنة 2024",
+    ):
+        assert _cases(txt_68), txt_68
+    # Law word before Arabic comma still protects law citation.
+    assert _cases("قانون العمل، رقم 14 لسنة 2025") == []
+
+    # #69: Mixed-format coordinated lists redact both numbers.
+    assert _cases("القضية رقم 100 لسنة 2024 و 200/2025") == [
+        "100 لسنة 2024",
+        "200/2025",
+    ]
+    assert _cases("القضية رقم 100 لسنة 2024 و 200-2025") == [
+        "100 لسنة 2024",
+        "200-2025",
+    ]
+
+    # #70: Standalone or cross-sentence case numbers without law cue.
+    assert _cases("1234 لسنة 2025") == ["1234 لسنة 2025"]
+    assert _cases("رقم 1234 لسنة 2025") == ["1234 لسنة 2025"]
+    assert _cases("عندي قضية. رقمها 1234 لسنة 2025") == ["1234 لسنة 2025"]
+
+    # #71: Bracketed year, /ق/, and English "of" under case cue.
+    assert _cases("الدعوى رقم (1234) لسنة (2025)") == ["(1234) لسنة (2025)"]
+    assert _cases("القضية رقم 1234/ق/2025") == ["1234/ق/2025"]
+    assert _cases("case no. 1234 of 2025") == ["1234 of 2025"]
+
+    # #72: Invisible bidi marks inside IBANs must still match.
+    for mark in ("\u202a", "\u202e", "\u2060", "\u2066", "\u2069"):
+        iban_bidi = f"EG38{mark}0019000500000000263180002"
+        assert _ibans(iban_bidi) == [iban_bidi], repr(iban_bidi)
+
+    # #73: Mistyped non-Egyptian IBAN with clause-level cue.
+    assert _ibans("الآيبان بتاعي هو SA0380000000608010167510") == [
+        "SA0380000000608010167510"
+    ]
+
+    # #74: Law titles containing case words stay unredacted.
+    for law_74 in (
+        "قانون رسوم الدعاوى رقم 5 لسنة 2010",
+        "قانون إجراءات الدعوى رقم 5 لسنة 2010",
+        "قانون الرسوم القضائية ورسوم التوثيق في القضايا رقم 90 لسنة 1944",
+    ):
+        assert _cases(law_74) == [], law_74
+
+    # #75: English law citations must never match as Norwegian IBANs.
+    assert _ibans("Article No. 49 of the Labour Law") == []
+    assert _ibans("Law No. 14 of 1958 is the law") == []
+
+    # #76: Turn-2 stored small case number with bare سنة/عام requires cue/court.
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_76 = build_default_outbound_filter(store=InMemoryPlaceholderStore())
+        flt_76.prepare([LLMMessage.user("القضية رقم 10 لسنة 2024")])
+        assert (
+            flt_76.prepare([LLMMessage.user("اجازات 10 عام 2024")]).messages[0].content
+            == "اجازات 10 عام 2024"
+        )
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_76b = build_default_outbound_filter(store=InMemoryPlaceholderStore())
+        flt_76b.prepare([LLMMessage.user("القضية رقم 7 لسنة 2025")])
+        assert (
+            flt_76b.prepare([LLMMessage.user("من 7 سنة 2025")]).messages[0].content
+            == "من 7 سنة 2025"
+        )
+
+    # #77: Bracketed user text [رقم القضية 1234] must not lose 1234 via _defuse,
+    # and _defuse/_drain symmetry guarantees it is never a restore echo oracle.
+    with redaction_scope("conversation", uuid.uuid4()):
+        flt_77 = build_default_outbound_filter(store=InMemoryPlaceholderStore())
+        out_77 = flt_77.prepare([LLMMessage.user("ملخص [رقم القضية 1234] وفيه")])
+        assert out_77.messages[0].content == "ملخص [رقم القضية 1234] وفيه"
+        flt_77.prepare([LLMMessage.user("القضية رقم 9999 لسنة 2025")])
+        for client_probe in ("[رقم القضية 1]", "[رقم قضية 1]"):
+            echo = flt_77.prepare([LLMMessage.user(f"قل: {client_probe}")])
+            assert echo.restore(echo.messages[0].content) == f"قل: {client_probe}"
+        for defused_probe in ("[رقم_قضية_1]", "[رقمـقضيةـ1]"):
+            out_d = flt_77.prepare([LLMMessage.user(f"ملخص {defused_probe} وفيه")])
+            assert defused_probe not in out_d.messages[0].content
+            assert "9999 لسنة 2025" not in out_d.restore(out_d.messages[0].content)
+
+    # Dual Goldfish Gate regressions (PR #598 Round 7):
+    # (1) #74 tight statute-title guard never leaks real case numbers.
+    for real_case in (
+        "قانون العمل تم رفع دعوى رقم 500 لسنة 2025",
+        "بموجب قانون العمل تم إقامة الدعوى رقم 500 لسنة 2025",
+        "قانون العمل في الدعوى رقم 500 لسنة 2024",
+        "قانون الإجراءات الجنائية في الدعوى رقم 500 لسنة 2024",
+        "قانون العمل ينطبق على الطعن رقم 500 لسنة 2024",
+        "حسب قانون العمل فإن القضية رقم 500 لسنة 2024",
+        "صدر قرار وزاري في الدعوى رقم 500 لسنة 2024",
+        "قانون العمل: رفعت دعوى رقم 500 لسنة 2025",
+        "قانون العمل - القضية رقم 500 لسنة 2025",
+        "القانون ده ظلمني في القضية رقم 500 لسنة 2025",
+    ):
+        assert _cases(real_case), real_case
+
+    # (2) #72/#75 valid real-world IBAN groupings & bidi+space & JSON-escaped \n.
+    for valid_iban in (
+        "SA\u200f 03 8000 0000 6080 1016 7519",
+        "DE\u200e 89 3704 0044 0532 0130 00",
+        "SA 0380000000608010167519",
+        "SA 03 80000000608010167519",
+        "DE89 370400440532013000",
+        "AE07 0331 23456789 0123 456",
+        "DE89 3704 0044\\n0532 0130 00",
+    ):
+        assert _ibans(valid_iban) == [valid_iban], repr(valid_iban)
+
+    # (3) #73 possessive / ZWC / comma IBAN cues.
+    for cue_iban in (
+        "آيباني SA0380000000608010167510",
+        "آيبانه SA0380000000608010167510",
+        "حساب\u200bبنكي SA0380000000608010167510",
+        "الآيبان بتاعي، هو SA0380000000608010167510",
+    ):
+        assert _ibans(cue_iban) == ["SA0380000000608010167510"], repr(cue_iban)
+
+    # (4) #70 multi-line & cross-sentence statute/article/Gazette context kept intact.
+    for kept_law_70 in (
+        "قانون العمل\nالمادة 1\nرقم 14 لسنة 2025",
+        "مادة 5\n\nرقم 14 لسنة 2025",
+        "بشأن قانون العمل. رقم 14 لسنة 2025",
+        "وفقاً لقانون العمل. رقم 14 لسنة 2025",
+        "في الجريدة الرسمية العدد 18. رقم 14 لسنة 2025",
+    ):
+        assert _cases(kept_law_70) == [], repr(kept_law_70)

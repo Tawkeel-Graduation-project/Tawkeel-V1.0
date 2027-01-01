@@ -28,7 +28,7 @@ import {
   type IntakeFieldValue,
   type SentRequest,
 } from "@/lib/intake/api";
-import { toRequestStatus, type RequestStatus } from "@/lib/requests/status";
+import { toRequestStatus, type LawyerRequestStatus } from "@/lib/requests/status";
 import { noticeConsentRequired } from "@/lib/legal/api";
 import type { WeeklySlot } from "@/lib/availability/slots";
 
@@ -72,8 +72,9 @@ export interface ApprovedSummary {
 export interface LawyerRequest {
   id: string;
   niche: string | null;
-  status: RequestStatus;
+  status: LawyerRequestStatus;
   createdAt: string;
+  /** When the lawyer answered; null if they did not. */
   respondedAt: string | null;
   declineReason: string | null;
   /** The case opened when this lawyer accepted (SCRUM-359); null otherwise. */
@@ -123,6 +124,7 @@ interface RequestResponse {
   created_at: string;
   responded_at: string | null;
   decline_reason: string | null;
+  declined_by_system?: boolean;
   case_id?: string | null;
   summary: Record<string, unknown> | null;
 }
@@ -165,12 +167,14 @@ export function fromSnapshot(raw: Record<string, unknown> | null): ApprovedSumma
 }
 
 function fromResponse(data: RequestResponse): LawyerRequest {
+  const status = toRequestStatus(data.status);
+  const closed = status === "declined" && Boolean(data.declined_by_system); // SCRUM-550
   return {
     id: data.id,
     niche: data.niche,
-    status: toRequestStatus(data.status),
+    status: closed ? "closed" : status,
     createdAt: data.created_at,
-    respondedAt: data.responded_at,
+    respondedAt: closed ? null : data.responded_at,
     declineReason: data.decline_reason,
     caseId: data.case_id ?? null,
     summary: fromSnapshot(data.summary),
@@ -207,7 +211,8 @@ const real = {
       401: "unauthorized",
       404: "no_profile",
     })) as RequestResponse[];
-    return data.map(fromResponse);
+    // The server's "declined" includes the ones the platform closed.
+    return data.map(fromResponse).filter((r) => status === null || r.status === status);
   },
   async get(id: string, token: string | null) {
     const data = (await callJson(`/lawyer/requests/${encodeURIComponent(id)}`, token, {

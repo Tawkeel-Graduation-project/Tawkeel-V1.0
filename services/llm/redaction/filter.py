@@ -119,7 +119,9 @@ _LABEL_STARTS = frozenset(
     for parts in _LABEL_PARTS
     for ch in (_LETTER_VARIANTS.get(parts[0][0], parts[0][0]) + _LETTER_VARIANTS["ا"])
 )
-_TAIL = re.compile(rf"[{_HSPACE}_ـ\-]*(?:{_DIGIT}{{1,6}}[{_HSPACE}]*)?")
+_TAIL = re.compile(
+    rf"[{_HSPACE}_ـ\-{INVIS_BIDI_CHARS}]*(?:{_DIGIT}{{1,6}}[{_HSPACE}{INVIS_BIDI_CHARS}]*)?"
+)
 _MAX_HELD = 64  # never hold back more than this while a placeholder may be split
 
 
@@ -203,11 +205,25 @@ def _consume_label(text: str, parts: list[str]) -> int | None:
     return i
 
 
+def _is_prose_case_placeholder(label: str, sep: str) -> bool:
+    """True for space-only Arabic prose like '[رقم القضية 1234]' (neither '_'
+    nor tatweel). Shared by ``_defuse`` and ``_drain`` so client-typed prose
+    can never become a restore echo oracle."""
+    sep_clean = "".join(ch for ch in sep if ch not in _LABEL_MARKS_NO_TATWEEL)
+    lbl_clean = "".join(ch for ch in label if ch not in _LABEL_MARKS_NO_TATWEEL)
+    return (
+        "_" not in sep_clean
+        and "_" not in lbl_clean
+        and "\u0640" not in sep_clean
+        and "\u0640" not in lbl_clean
+    )
+
+
 def _could_continue(tail: str) -> bool:
     """Could ``tail`` (the end of the text so far) still become a placeholder?"""
     rest = tail
     if rest[0] in _OPENS:
-        rest = rest[1:].lstrip(_HSPACE)
+        rest = rest[1:].lstrip(_HSPACE + "".join(_LABEL_MARKS_NO_TATWEEL))
         if not rest:
             return True
     for parts in _LABEL_PARTS:
@@ -273,6 +289,10 @@ class _Restorer:
                 continue
             entity = entity_for_label(m.group("label"))
             if entity is None:  # cannot happen: the regex only knows our labels
+                continue
+            if entity is EntityType.CASE_NUMBER and _is_prose_case_placeholder(
+                m.group("label"), m.group("sep")
+            ):
                 continue
             self._emit(head[pos : m.start()], out)
             number = int(to_ascii_digits(m.group("num")))
@@ -714,6 +734,16 @@ class PlaceholderFilter:
                     for cn in cand_norms:
                         existing = by_norm.get((hit.entity_type, cn))
                         if existing is not None:
+                            break
+                if (
+                    existing is None
+                    and hit.entity_type is EntityType.CASE_NUMBER
+                    and all(_bare_case_key(ck) is None for ck in cands)
+                ):
+                    for ck in cands:
+                        matches = known_bare_courts.get(ck, ())
+                        if len(matches) == 1:
+                            existing = next(iter(matches))
                             break
                 if existing is not None:
                     by_key[(hit.entity_type, key)] = existing
@@ -1190,6 +1220,12 @@ def _defuse(text: str) -> str:
         after = text[m.end()] if m.end() < len(text) else None
         entity = entity_for_label(m.group("label"))
         if entity is None or not _accepted(m, before, after):
+            return m.group()
+        # Do not strip ordinary bracketed Arabic prose like "[رقم القضية 1234]"
+        # when the multi-word CASE_NUMBER label has no underscore/tatweel.
+        if entity is EntityType.CASE_NUMBER and _is_prose_case_placeholder(
+            m.group("label"), m.group("sep")
+        ):
             return m.group()
         return neutral_word(entity)
 

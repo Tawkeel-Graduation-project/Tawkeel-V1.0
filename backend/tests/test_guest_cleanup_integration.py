@@ -221,6 +221,7 @@ def test_idle_session_is_deleted_with_all_its_data(db, deleted) -> None:
         "messages": 4,
         "redaction_placeholders": 2,
         "llm_usage_unlinked": 0,
+        "credit_accounts_unlinked": 0,
     }
     # The run's totals are the sum of what each session's deletion reported.
     assert result.sessions == len(deleted)

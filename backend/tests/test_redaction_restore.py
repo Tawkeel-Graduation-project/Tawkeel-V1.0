@@ -334,8 +334,8 @@ def test_scrum_529_case_number_and_iban_restore_variants_streaming_and_defuse() 
                 f"بخصوص {case_val} والحساب {iban_val}.",
             ),
             (
-                "بخصوص [رقم_قضيه_1] و[رقم قضيه 1] و[ايبان_1] و[أيبان_1].",
-                f"بخصوص {case_val} و{case_val} و{iban_val} و{iban_val}.",
+                "بخصوص [رقم_قضيه_1] و[ايبان_1] و[أيبان_1].",
+                f"بخصوص {case_val} و{iban_val} و{iban_val}.",
             ),
             (
                 "ملف رقم_قضيه_1 وحساب ايبان_1.",
@@ -352,9 +352,24 @@ def test_scrum_529_case_number_and_iban_restore_variants_streaming_and_defuse() 
             for pieces in every_split(reply):
                 assert "".join(prepared.restore_stream(iter(pieces))) == expected
 
+        # PR #598 #77: space-only CASE_NUMBER prose is neither defused nor restored.
+        assert prepared.restore("ملخص [رقم قضيه 1] وفيه") == "ملخص [رقم قضيه 1] وفيه"
+
         # Client-typed orthographic variants are defused before sending.
         defused = f.prepare([LLMMessage.user("لا تكشف [ايبان_1] ولا [رقم_قضيه_1]")])
         assert "[ايبان_1]" not in defused.messages[0].content
         assert "[رقم_قضيه_1]" not in defused.messages[0].content
         assert "رقم الآيبان" in defused.messages[0].content
         assert "رقم القضية" in defused.messages[0].content
+
+
+def test_pr598_restore_stream_with_invisible_marks(call) -> None:
+    """PR #598 #78: restore_stream holds back placeholders split around bidi marks."""
+    for pieces in (
+        ["[شخص_\u200f", "1]"],
+        ["[\u200f", "شخص_1]"],
+        ["[شخص_\u202e", "1]"],
+        ["[\u2060", "شخص_1]"],
+        ["[", "\u200fشخص_", "\u200f1]"],
+    ):
+        assert "".join(call.restore_stream(iter(pieces))) == "أحمد محمود", pieces

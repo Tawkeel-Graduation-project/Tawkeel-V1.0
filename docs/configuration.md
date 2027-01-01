@@ -28,6 +28,8 @@ Settings are loaded from environment variables or the root `.env` file:
 | `LOGIN_RATE_LIMIT_EMAIL_MAX_FAILURES` | `5` | Failed logins per normalized email in the sliding window, from 1 to 100 |
 | `LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `900` | Sliding-window duration, from 1 to 86400 seconds |
 | `LOGIN_RATE_LIMIT_MAX_TRACKED_KEYS` | `10000` | Maximum in-memory IP and email keys per process; bounded from 1 to 10000 |
+| `CREDITS_ACCOUNT_MONTHLY` | `30` | 0–10000. Free legal-chat questions per account per Cairo month: the first question of a month brings the balance up to this (it doesn't accumulate). See `docs/credits.md` |
+| `CREDITS_GUEST_GRANT` | `3` | 0–100. Free questions for one guest session, granted once |
 | `EMAIL_PROVIDER` | `console` | `console` logs each email instead of sending it (development only; refused when `APP_ENV=production`), or `resend` |
 | `RESEND_API_KEY` | unset | **Secret.** Required when `EMAIL_PROVIDER=resend` (the app refuses to start without it). Never logged or returned |
 | `EMAIL_FROM` | `Tawkeel <onboarding@resend.dev>` | Sender of account emails. The `resend.dev` address only delivers to the Resend account owner; use a verified domain for real users |
@@ -38,6 +40,9 @@ Settings are loaded from environment variables or the root `.env` file:
 | `APP_ENV` | `development` | Runtime environment name. `production` adds HSTS and refuses `EMAIL_PROVIDER=console` and a localhost or non-`https` `FRONTEND_URL` |
 | `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the app that append to `X-Forwarded-For` (0 to 10). The client IP is the Nth entry from the right; `0` ignores the header. **Must be set behind a proxy**, see [Client IP behind a proxy](#client-ip-behind-a-proxy) |
 | `LOG_LEVEL` | `INFO` | Application log verbosity |
+| `SENTRY_DSN` | unset | Address of the Sentry or GlitchTip project that receives errors, without personal data (`docs/monitoring.md`). Unset: tracking is off and nothing is sent |
+| `SENTRY_ENVIRONMENT` | `APP_ENV` | Environment name on each error report |
+| `SENTRY_RELEASE` | unset | Deployed version on each error report, for example the git commit |
 | `LLM_PROVIDER` | `mock` | `mock`, `ollama` / `local` for an Ollama or other OpenAI-compatible server, or `openai` |
 | `LLM_MODEL` | `tawkeel-legal-v1` | Model name, for example `qwen2.5:3b` |
 | `LLM_API_BASE` | unset | Model server URL, for example `http://localhost:11434` |
@@ -50,11 +55,18 @@ Settings are loaded from environment variables or the root `.env` file:
 | `OPENAI_TIMEOUT_SECONDS` | `30` | Per attempt |
 | `OPENAI_TOTAL_DEADLINE_SECONDS` | `60` | Whole call, all attempts and waits. An attempt that can't finish in time is not started (timeout), and a `Retry-After` that doesn't fit fails at once (rate limited) |
 | `LLM_ALLOW_UNREDACTED` | `false` | **Development only.** With `openai`, client text must pass a redaction filter; with none registered the app refuses to start. `true` sends text unredacted and logs a warning |
+| `LLM_FALLBACK_PROVIDER` | unset | `local` (or `ollama`): with `LLM_PROVIDER=openai`, answer with the local model (`LLM_MODEL` at `LLM_API_BASE`) when OpenAI is down, rate limited, over the monthly budget or misconfigured (SCRUM-487, see `docs/ai.md`). It gets unredacted client text, so `LLM_API_BASE` must then be `localhost` or a loopback/private IP (not a hostname), or the app refuses to start. Unreachable at startup: a warning only |
+| `LLM_FALLBACK_FAILURE_THRESHOLD` | `3` | Consecutive OpenAI failures that open the circuit breaker |
+| `LLM_FALLBACK_FAILURE_WINDOW_SECONDS` | `60` | ... counted within this many seconds |
+| `LLM_FALLBACK_COOLDOWN_SECONDS` | `60` | How long OpenAI is skipped once the breaker opens; then one call probes it |
 | `REDACTION_ENCRYPTION_KEY` | Required with redacted `openai` | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Encrypts stored redaction mappings; required at startup when `LLM_PROVIDER=openai` and `LLM_ALLOW_UNREDACTED=false` |
 | `REDACTION_HMAC_KEY` | Required with redacted `openai` | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Computes HMAC lookup keys for normalized redaction values; required at startup when `LLM_PROVIDER=openai` and `LLM_ALLOW_UNREDACTED=false` |
 | `VERIFICATION_ENCRYPTION_KEY` | Required for ID verification storage | **Secret.** At least 32 characters (not a `replace_with...` placeholder, distinct from `JWT_SECRET_KEY`; no fallback). Encrypts lawyer verification ID cards and selfies at rest |
 | `VERIFICATION_STORAGE_DIR` | `.verification_docs` | Directory outside web roots where encrypted lawyer verification documents are stored |
 | `VERIFICATION_REJECTED_RETENTION_DAYS` | `14` | 1–90. Days a rejected lawyer's images are kept so they can replace only the bad one; then `scripts.purge_verification_documents` deletes them (see `docs/verification.md`) |
+| `BACKUP_DIR` | unset (`/backups` in Compose) | An existing folder for the encrypted backups, best on another disk. Only the backup scripts read the `BACKUP_*` values (see `docs/backups.md`) |
+| `BACKUP_PUBLIC_KEY` | unset | The age **public** key (`age1...`) that backups are encrypted for. Not a secret. The private key never goes on the server or in `.env` |
+| `BACKUP_RETENTION_DAYS` | `14` | 1–365. Older backups are deleted, only after a new one succeeds |
 | `EVAL_RESULTS_DIR` | `backend/data/eval/results` (`/app/data/eval/results` in the image) | Saved evaluation runs (`*.json` from the eval scripts) shown on the admin evaluation screens. A missing folder shows no runs |
 | `EMBEDDING_PROVIDER` | `ollama` | `ollama`, or `openai` with `OPENAI_API_KEY` and `OPENAI_API_BASE` (the question is redacted first, so the redaction keys are required too). After changing it, run `load_corpus --replace` ([ai.md](ai.md#online-model-openai)) |
 | `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | With `EMBEDDING_PROVIDER=openai`. Must support the `dimensions` parameter: vectors are requested with 1024 values |
@@ -69,6 +81,9 @@ Settings are loaded from environment variables or the root `.env` file:
 | `MODEL_WARMUP` | `true` | Load the models and read the chat prompt at startup |
 | `INTAKE_MAX_QUESTIONS` | `15` | Question cap for the intake agent |
 | `INTAKE_ABANDON_AFTER_HOURS` | `24` | Idle time before an intake counts as abandoned |
+| `REQUEST_EXPIRE_AFTER_HOURS` | `48` | 1–720. Hours a lawyer has to answer a request; then `scripts.expire_requests` closes it (see `docs/request-expiry.md`). **Noura still has to confirm 48** |
+| `REQUEST_LIMIT_PER_LAWYER` | `3` | 1–1000. Requests a client can send to the same lawyer in 24 hours, then 429 (see `docs/request-expiry.md`) |
+| `REQUEST_LIMIT_PER_CLIENT` | `10` | 1–1000. Requests a client can send to all lawyers in 24 hours, then 429 |
 | `GUEST_SESSION_TTL_SECONDS` | `86400` | Absolute lifetime of a guest session (60 s to 7 days) |
 | `GUEST_SESSION_IDLE_MINUTES` | `30` | A guest session ends after this many minutes without a request (5 to 1440); SCRUM-541 deletes ended sessions |
 | `GUEST_CLAIM_USER_MAX_FAILURES` | `20` | Failed `POST /guest/claim` requests per signed-in user in `GUEST_RATE_LIMIT_WINDOW_SECONDS` (900) (1 to 1000; in memory, per process). Successful ones don't count |

@@ -188,6 +188,10 @@ _CASE_YEAR_NORM_RE = re.compile(
     r"\s*(?:ل?(?:سنه|عام))\s*(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
 )
 _CASE_SLASH_NORM_RE = re.compile(r"^(\d{1,7}(?:/\d{1,7})?)[/\-\u2013\\](\d{1,4})$")
+_CASE_Q_OF_NORM_RE = re.compile(
+    r"^(\d{1,7})(?:/ق/|\s+of\s+)(\d{4})$",
+    re.I,
+)
 _CASE_COORD_YEAR_NORM_RE = re.compile(
     r"^(\d{1,7}(?:/\d{1,7})?(?:\s*(?:،\s*و|و|،)\s*\d{1,7}(?:/\d{1,7})?)+)"
     r"\s*(?:ل?(?:سنه|عام))\s*(\d{2,4})(?:\s*(ق|(?:ال)?قضائيه))?$"
@@ -229,6 +233,10 @@ def normalize(entity_type: EntityType, value: str) -> str:
             if jud:
                 return f"{num}{court_norm} لسنه {yr} ق"
             return f"{num}{court_norm} لسنه {yr}"
+        m_q_of = _CASE_Q_OF_NORM_RE.match(collapsed)
+        if m_q_of is not None:
+            num, yr = m_q_of.groups()
+            return f"{num} لسنه {yr} ق" if "/ق/" in collapsed else f"{num} لسنه {yr}"
         m_slash = _CASE_SLASH_NORM_RE.match(collapsed)
         if m_slash is not None:
             a_str, b_str = m_slash.groups()

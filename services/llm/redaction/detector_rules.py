@@ -21,12 +21,16 @@ from services.llm.redaction.normalize import (
 
 # Horizontal whitespace, NBSP, ASCII/Unicode dashes, and invisible/bidi marks
 # commonly inserted around IBANs by RTL editors and bank apps.
-_IBAN_SEP_CHARS = frozenset(
-    " \t\u00a0.-\u2010\u2011\u2012\u2013\u2014"
+_IBAN_INVIS_RAW = (
     "\u200b\u200c\u200d\u200e\u200f\u061c\ufeff"
+    "\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069"
 )
-_IBAN_HSEP = r"[ \t\u00a0\u2010-\u2014\u200b-\u200f\u061c\ufeff.\-]"
-_IBAN_SEP = rf"{_IBAN_HSEP}{{0,3}}(?:(?:\r?\n|\\r?\\n){_IBAN_HSEP}{{0,3}})?"
+_IBAN_INVIS_OPT = rf"[{INVIS_BIDI_CHARS}]*"
+_IBAN_SEP_CHARS = frozenset(
+    " \t\u00a0.-\u2010\u2011\u2012\u2013\u2014" + _IBAN_INVIS_RAW
+)
+_IBAN_HSEP = rf"[ \t\u00a0\u2010-\u2014{INVIS_BIDI_CHARS}.\-]"
+_IBAN_SEP = rf"{_IBAN_HSEP}{{0,3}}(?:(?:\r?\n|(?:\\r)?\\n){_IBAN_HSEP}{{0,3}})?"
 
 # Egyptian IBAN (EG + 27 digits, no MOD-97 requirement so check-digit typos and
 # synthetic test numbers are still redacted fail-closed). Allow adjoining letters
@@ -155,7 +159,10 @@ _ISO_IBAN_LENGTHS: dict[str, int] = {
     "YE": 30,
 }
 
-_INTL_IBAN_PREFIX_RE = re.compile(rf"([A-Za-z]{{2}}){_IBAN_SEP}(\d){_IBAN_SEP}(\d)")
+_INTL_IBAN_GAP = rf"[{INVIS_BIDI_CHARS} \t\u00a0\-]{{0,3}}"
+_INTL_IBAN_PREFIX_RE = re.compile(
+    rf"([A-Za-z]{{2}}){_INTL_IBAN_GAP}(\d){_IBAN_INVIS_OPT}(\d)"
+)
 _ISO_CURRENCY_SUFFIXES = frozenset(
     {
         "AED",
@@ -333,6 +340,16 @@ _CASE_NUM_CORE = (
     rf"|\[{_HSEP_OPT_CAP}\d{{1,7}}{_HSEP_OPT_CAP}\]"
     rf"|\d{{1,7}})"
 )
+_CASE_YR_4_OR_2 = (
+    rf"(?:\({_HSEP_OPT_CAP}(?:(?:19|20)\d{{2}}|\d{{2}}){_HSEP_OPT_CAP}\)"
+    rf"|\[{_HSEP_OPT_CAP}(?:(?:19|20)\d{{2}}|\d{{2}}){_HSEP_OPT_CAP}\]"
+    rf"|(?:19|20)\d{{2}}|\d{{2}})"
+)
+_CASE_YR_4 = (
+    rf"(?:\({_HSEP_OPT_CAP}(?:19|20)\d{{2}}{_HSEP_OPT_CAP}\)"
+    rf"|\[{_HSEP_OPT_CAP}(?:19|20)\d{{2}}{_HSEP_OPT_CAP}\]"
+    rf"|(?:19|20)\d{{2}})"
+)
 _MID_COURT_OPT = build_mid_court_opt(
     _HSEP_CAP, _ARABIC_MARK_OPT, named_group="mid_court"
 )
@@ -349,7 +366,16 @@ _CASE_NUMBER_YEAR_RE = re.compile(
     rf"ئ{_ARABIC_MARK_OPT}ي{_ARABIC_MARK_OPT}[ةه])(?!\w)"
     rf"|(?:ل{_ARABIC_MARK_OPT})?(?:س{_ARABIC_MARK_OPT}ن{_ARABIC_MARK_OPT}[ةه]"
     rf"|ع{_ARABIC_MARK_OPT}ا{_ARABIC_MARK_OPT}م){_ARABIC_MARK_OPT}"
-    rf"{_CASE_SEP_OPT}(?:(?:19|20)\d{{2}}|\d{{2}})(?!\d))"
+    rf"{_CASE_SEP_OPT}{_CASE_YR_4_OR_2}(?!\d))"
+)
+# Form D: "<digits>/ق/<YYYY>" (judicial) or English "<digits> of <YYYY>".
+_CASE_NUMBER_Q_SLASH_RE = re.compile(
+    rf"(?<![\d/]){_CASE_NUM_CORE}{_HSEP_OPT_CAP}/{_HSEP_OPT_CAP}"
+    rf"ق{_ARABIC_MARK_OPT}{_HSEP_OPT_CAP}/{_HSEP_OPT_CAP}{_CASE_YR_4}(?!\d)"
+)
+_CASE_NUMBER_OF_RE = re.compile(
+    rf"(?<![\d/]){_CASE_NUM_CORE}[ \t]+of[ \t]+{_CASE_YR_4}(?!\d)",
+    re.I,
 )
 _COORD_FIRST_NUM_RE = re.compile(
     rf"(?<![\d/\-])(\d{{1,7}}(?:{_HSEP_OPT_CAP}[/\-\u2013]{_HSEP_OPT_CAP}\d{{1,7}})?)"
@@ -411,6 +437,12 @@ _IBAN_CUE_RE = re.compile(
     rf"(?<!\w){_PROCLITIC}"
     r"(?:ايبان|iban|حساب(?:ي|ه|ها|نا)?(?:\s+بنكي|\s+البنكي|\s+رقم)?"
     r"|رقم\s+(?:ال)?(?:ايبان|iban|حساب))(?:\s+رقم)?$",
+    re.I,
+)
+_IBAN_CLAUSE_CUE_RE = re.compile(
+    rf"(?<!\w){_PROCLITIC}"
+    rf"(?:ايبان(?:ي|ه|ها|نا)?|iban|حساب(?:ي|ه|ها|نا)(?!\w)"
+    rf"|حساب[\s{INVIS_BIDI_CHARS}]*(?:ال)?بنكي)(?!\w)",
     re.I,
 )
 _POSS = r"(?:[يه]|ها|نا)"
@@ -949,12 +981,62 @@ def _iban_mod97(compact: str) -> int:
 
 
 def _has_iban_cue_before(norm: str, start: int) -> bool:
-    raw_before = norm[max(0, start - 35) : start]
+    raw_before = norm[max(0, start - 60) : start]
     seg_before = re.split(r"[\n.،؛!?؟]", raw_before)[-1]
-    cue_before = _fold_arabic(seg_before).rstrip(
-        " \t\u00a0:\u200b\u200c\u200d\u200e\u200f\u061c\ufeff"
-    )
-    return _IBAN_CUE_RE.search(cue_before) is not None
+    cue_before = _fold_arabic(seg_before).rstrip(" \t\u00a0:" + _IBAN_INVIS_RAW)
+    if _IBAN_CUE_RE.search(cue_before) is not None:
+        return True
+    sent_before = re.split(r"[\n.؛!?؟]", raw_before)[-1]
+    sent_folded = _fold_arabic(sent_before).rstrip(" \t\u00a0:" + _IBAN_INVIS_RAW)
+    return _IBAN_CLAUSE_CUE_RE.search(sent_folded) is not None
+
+
+def _is_valid_intl_iban_grouping(raw: str) -> bool:
+    """True when the IBAN text has no dots and uses compact, 4-char, or
+    multiple-of-4 grouping (optionally separating country code and check digits)."""
+    cleaned = "".join(ch for ch in raw if ch not in _IBAN_INVIS_RAW)
+    if "." in cleaned:
+        return False
+    if all(_is_ascii_alnum(ch) for ch in cleaned):
+        return True
+    groups = [
+        g
+        for g in re.split(r"(?:[ \t\u00a0\-\u2010-\u2014\r\n]|(?:\\r)?\\n)+", cleaned)
+        if g
+    ]
+    if not groups or any(not all(_is_ascii_alnum(ch) for ch in g) for g in groups):
+        return False
+    if (
+        len(groups) == 2
+        and len(groups[0]) == 2
+        and groups[0].isascii()
+        and groups[0].isalpha()
+        and len(groups[1]) >= 2
+        and groups[1][:2].isdigit()
+    ):
+        return True
+    if (
+        len(groups) >= 2
+        and len(groups[0]) == 2
+        and groups[0].isascii()
+        and groups[0].isalpha()
+        and len(groups[1]) == 2
+        and groups[1].isdigit()
+    ):
+        groups = groups[2:]
+    elif (
+        len(groups) >= 2
+        and len(groups[0]) == 4
+        and groups[0][:2].isascii()
+        and groups[0][:2].isalpha()
+        and groups[0][2:].isdigit()
+    ):
+        groups = groups[1:]
+    if not groups:
+        return False
+    if len(groups) == 1:
+        return True
+    return all(len(g) % 4 == 0 for g in groups[:-1]) and 1 <= len(groups[-1]) <= 4
 
 
 def _skip_iban_sep(norm: str, pos: int, n: int) -> int:
@@ -963,12 +1045,16 @@ def _skip_iban_sep(norm: str, pos: int, n: int) -> int:
     while pos < n and sep < 3 and norm[pos] in _IBAN_SEP_CHARS:
         pos += 1
         sep += 1
-    if pos < n and norm[pos] in ("\r", "\n"):
-        nl_pos = (
-            pos + 1
-            if norm[pos] == "\n"
-            else (pos + 2 if pos + 1 < n and norm[pos + 1] == "\n" else -1)
-        )
+    if pos < n and norm[pos] in ("\r", "\n", "\\"):
+        nl_pos = -1
+        if norm[pos] == "\n":
+            nl_pos = pos + 1
+        elif norm[pos] == "\r" and pos + 1 < n and norm[pos + 1] == "\n":
+            nl_pos = pos + 2
+        elif norm[pos] == "\\" and pos + 1 < n and norm[pos + 1] == "n":
+            nl_pos = pos + 2
+        elif norm[pos : pos + 4] == "\\r\\n":
+            nl_pos = pos + 4
         if nl_pos != -1:
             pos = nl_pos
             sep = 0
@@ -1013,10 +1099,12 @@ def _find_intl_ibans(norm: str, text: str, eg_index: _IntervalIndex) -> list[Spa
         has_attached_currency_suffix = False
         if pos < n and _is_ascii_alnum(norm[pos]):
             tail3 = norm[pos : pos + 3].upper()
-            after_ok = pos + 3 == n or not _is_ascii_alnum(norm[pos + 3])
+            after_ok = pos + 3 >= n or not _is_ascii_alnum(norm[pos + 3])
             if not (tail3 in _ISO_CURRENCY_SUFFIXES and after_ok):
                 continue
             has_attached_currency_suffix = True
+        if not _is_valid_intl_iban_grouping(norm[m.start() : pos]):
+            continue
         if eg_index.overlaps(m.start(), pos):
             continue
         compact = "".join(chars)
@@ -1092,9 +1180,16 @@ def _before_case_clause(norm: str, start: int, window: int = 400) -> str:
             prev = parts[idx]
             next_seg = parts[idx + 1]
             ends_num = bool(re.search(r"(?<!\d)\d{1,7}[ \t\u00a0]*$", prev))
-            if (
-                _LIST_TAIL_CITATION_RE.search(prev) or ends_num
-            ) and _LIST_ITEM_LEAD_RE.match(next_seg):
+            next_num_only = bool(
+                re.fullmatch(
+                    rf"{_NUM_WORD}{_COPULA_OPT}",
+                    _fold_arabic(_strip_cue_tail(next_seg)).strip(),
+                )
+            )
+            if (next_num_only and _LAW_CTX_RE.search(_fold_arabic(prev)) is None) or (
+                (_LIST_TAIL_CITATION_RE.search(prev) or ends_num)
+                and _LIST_ITEM_LEAD_RE.match(next_seg)
+            ):
                 kept = prev + "،" + kept
             else:
                 break
@@ -1354,6 +1449,43 @@ _GENAH_JENAYAT_RE = re.compile(
 )
 
 
+_STATUTE_TITLE_WORD_RE = re.compile(
+    r"^(?:(?:و)?(?:ال)?"
+    r"(?:رسوم|اجراءات|تنظيم|احكام|قضائيه|قضائي|توثيق|اصدار|تعديل|حمايه|بشان|شان|"
+    r"انشاء|حالات|محكمه|هيئه|دوائر|استئناف|استيناف|طعن|طعون|تظلم|تظلمات|شكاوي|"
+    r"دعاوي|دعوي|قضايا|جنح|جنايات|منازعات|مدنيه|اداريه|تجاريه|دستوريه|اسره|"
+    r"عمل|مرافعات|اثبات|عقوبات|مدني|تجاري|اداري|ضرائب|جمارك|جنائيه|اقتصاديه|"
+    r"رقم|برقم|ب|في|علي|بعض|قانونيه|وزاري|جمهوري|رئاسي|تنفيذي|وزير|رئيس|مجلس|"
+    r"محافظ|جمهوريه|دوله|العمل|العامه|الخاصه)"
+    r")$"
+)
+_SINGULAR_ACTIVE_CASE_PREP_RE = re.compile(
+    r"(?:^|\s)(?:في|علي|عن|بخصوص|امام|ضد)\s+(?:ال)?(?:دعوي|قضيه|طعن|شكوي|محضر)(?!\w)"
+)
+
+
+def _is_statute_title_between(last_law_match: str, between_raw: str) -> bool:
+    """True only for tight Egyptian statute-title phrases containing a case word
+    (e.g. 'قانون رسوم الدعاوى رقم ...', 'قانون الرسوم القضائية ورسوم التوثيق في
+    القضايا رقم ...'), never ordinary prose mentioning a law and a real lawsuit."""
+    if not re.search(
+        r"(?:^|\s)(?:ال)?(?:قانون|قوانين|قانونين|مرسوم|مراسيم|مرسومين"
+        r"|لائحه|لايحه|لوائح)(?!\w)",
+        last_law_match,
+    ):
+        return False
+    if re.search(r"[\d:،؛\-–—]", between_raw):
+        return False
+    if _SINGULAR_ACTIVE_CASE_PREP_RE.search(between_raw):
+        return False
+    if _CASE_CTX_RE.search(between_raw) is None:
+        return False
+    tokens = between_raw.split()
+    if not tokens or len(tokens) > 8:
+        return False
+    return all(_STATUTE_TITLE_WORD_RE.fullmatch(t) for t in tokens)
+
+
 def _has_law_without_case_override(
     before_clause: str, after_window: str, *, stored_mode: bool = False
 ) -> bool:
@@ -1374,6 +1506,10 @@ def _has_law_without_case_override(
     ):
         return False
     cue = _strip_cue_tail(before_clause)
+    if not stored_mode and last_match is not None:
+        between_raw = cue[last_law:].strip()
+        if _is_statute_title_between(last_match.group(0), between_raw):
+            return True
     if stored_mode:
         between = cue[last_law:].strip()
         if re.search(r"(?:^|\s|ال|ب|ل|و|ف)قرار(?:ين|ات)?(?:\s|$)", last_match.group(0)):
@@ -1527,6 +1663,46 @@ def _extend_coordinated_case_start(norm: str, start: int, prev_end: int) -> int:
 _LATIN_EXPLICIT_NUM_CUE_RE = re.compile(r"(?:no\.?|number|#|id|[:=])[\s\"'(\-]*$", re.I)
 
 
+_PRECEDING_STATUTE_LINE_RE = re.compile(
+    rf"(?<!\w){_PROCLITIC}(?:قانون|قوانين|قانونين|مرسوم|مراسيم|مرسومين"
+    r"|لائحه|لايحه|لوائح|ماده|الماده|جريده\s+رسميه|الجريده\s+الرسميه)(?!\w)"
+)
+_PRECEDING_LAW_SENT_RE = re.compile(
+    r"(?:بشان|وفقا|طبقا|بموجب|قانون|الجريده\s+الرسميه|العدد)"
+)
+
+
+def _has_preceding_law_context(norm: str, start: int) -> bool:
+    """True when the sentence, an immediately preceding statute sentence (for
+    bare 'رقم N لسنة YYYY'), or up to 3 preceding non-empty lines carry law /
+    article / Gazette context with no later case word before ``start``."""
+    raw_pre = norm[max(0, start - 240) : start]
+    segs = re.split(r"[.؛!?؟\n]", raw_pre)
+    sent = _fold_arabic(segs[-1])
+    last_law = max((m.end() for m in _LAW_CTX_RE.finditer(sent)), default=-1)
+    if last_law >= 0 and _CASE_CTX_RE.search(sent[last_law:]) is None:
+        return True
+    if len(segs) >= 2 and re.fullmatch(
+        rf"{_NUM_WORD}{_COPULA_OPT}", _strip_cue_tail(sent).strip()
+    ):
+        prev_seg = _fold_arabic(segs[-2])
+        if (
+            _PRECEDING_LAW_SENT_RE.search(prev_seg) is not None
+            and _CASE_CTX_RE.search(prev_seg) is None
+        ):
+            return True
+    last_nl = norm.rfind("\n", 0, start)
+    if last_nl != -1 and start - last_nl <= 160:
+        prev_lines = [ln.strip() for ln in norm[:last_nl].splitlines() if ln.strip()]
+        for ln in reversed(prev_lines[-3:]):
+            prev_f = _fold_arabic(ln)
+            if _CASE_CTX_RE.search(prev_f) is not None:
+                break
+            if _PRECEDING_STATUTE_LINE_RE.search(prev_f) is not None:
+                return True
+    return False
+
+
 def _is_case_number_context(
     norm: str,
     start: int,
@@ -1594,6 +1770,19 @@ def _is_case_number_context(
             or _COURT_SUFFIX_RE.match(after_window)
         ):
             if last_case < 0:
+                de_brack = (
+                    folded_span.replace("(", "")
+                    .replace(")", "")
+                    .replace("[", "")
+                    .replace("]", "")
+                )
+                if (
+                    not cue.strip()
+                    and not _has_preceding_law_context(norm, start)
+                    and _LSANA_4DIGIT_RE.search(de_brack)
+                    and not _DURATION_AFTER_RE.match(after_window)
+                ):
+                    return True
                 return False
             between = cue[last_case:].strip()
             if not between:
@@ -1642,6 +1831,21 @@ def _is_case_number_context(
         return True
     if last_case >= 0:
         return True
+    if not require_before_keyword and re.fullmatch(
+        rf"{_NUM_WORD}{_COPULA_OPT}", cue.strip()
+    ):
+        de_brack = (
+            folded_span.replace("(", "")
+            .replace(")", "")
+            .replace("[", "")
+            .replace("]", "")
+        )
+        if (
+            not _has_preceding_law_context(norm, start)
+            and _LSANA_4DIGIT_RE.search(de_brack)
+            and not _DURATION_AFTER_RE.match(after_window)
+        ):
+            return True
     return False
 
 
@@ -1737,6 +1941,16 @@ def is_stored_case_number_allowed(
             after_window
         ):
             return False
+        if _BARE_YEAR_WORD_RE.search(folded_span):
+            lead_m = re.match(r"^\d+", val_norm)
+            if lead_m is not None and int(lead_m.group(0)) <= 31:
+                if not (
+                    _CASE_CTX_RE.search(cue)
+                    or _DIRECT_CASE_OR_NUM_RE.search(cue)
+                    or _STORED_COURT_SUFFIX_RE.match(after_window)
+                    or _CASE_FOLLOWUP_TAIL_RE.match(after_window)
+                ):
+                    return False
     if _has_latin_law_without_case_override(folded_norm, start, end, is_slash=is_slash):
         return False
     if not any(ch.isalpha() for ch in fast_pre):
@@ -2035,6 +2249,40 @@ class RuleBasedDetector:
                 prev_year_end = m.end()
 
         case_year_index = _IntervalIndex(case_year_spans)
+        for m in _CASE_NUMBER_Q_SLASH_RE.finditer(norm):
+            start, end = m.start(), m.end()
+            if case_year_index.overlaps(start, end) or iban_index.overlaps(start, end):
+                continue
+            if _is_case_number_context(norm, start, end, require_before_keyword=True):
+                span = Span(
+                    entity_type=EntityType.CASE_NUMBER,
+                    start=start,
+                    end=end,
+                    text=text[start:end],
+                )
+                case_year_spans.append(span)
+                spans.append(span)
+                structured_spans.append(span)
+        for m in _CASE_NUMBER_OF_RE.finditer(norm):
+            start, end = m.start(), m.end()
+            if iban_index.overlaps(start, end):
+                continue
+            raw_pre_en = norm[max(0, start - 60) : start]
+            if (
+                _LATIN_CASE_OVERRIDE_RE.search(raw_pre_en) is not None
+                and _LATIN_LAW_TIGHT_RE.search(raw_pre_en) is None
+            ):
+                span = Span(
+                    entity_type=EntityType.CASE_NUMBER,
+                    start=start,
+                    end=end,
+                    text=text[start:end],
+                )
+                case_year_spans.append(span)
+                spans.append(span)
+                structured_spans.append(span)
+
+        case_year_index = _IntervalIndex(case_year_spans)
         case_slash_spans: list[Span] = []
         prev_slash_end = -1
         prev_slash_explicit = False
@@ -2046,9 +2294,19 @@ class RuleBasedDetector:
                 norm, start, end
             ):
                 continue
-            prev_end = case_slash_spans[-1].end if case_slash_spans else 0
+            prev_any_end = max(
+                (
+                    s.end
+                    for s in structured_spans
+                    if s.entity_type is EntityType.CASE_NUMBER and s.end <= start
+                ),
+                default=-1,
+            )
+            prev_end = max(0, prev_any_end)
             cand_start = _extend_coordinated_case_start(norm, start, prev_end)
-            inherited = _inherits_list_ctx(prev_slash_end, cand_start)
+            inherited = _inherits_list_ctx(prev_any_end, cand_start)
+            if inherited and prev_any_end != prev_slash_end:
+                prev_slash_explicit = True
             if inherited:
                 cue = _strip_cue_tail(_before_case_clause(norm, cand_start))
                 is_date_like = _is_date_or_year_range_slash(
@@ -2087,7 +2345,6 @@ class RuleBasedDetector:
 
         case_alt_block = _IntervalIndex(structured_spans)
         case_alt_spans: list[Span] = []
-        prev_alt_end = -1
         for m in _CASE_NUMBER_ALT_SEP_RE.finditer(norm):
             start, end = m.start(), m.end()
             if case_alt_block.overlaps(start, end):
@@ -2096,9 +2353,17 @@ class RuleBasedDetector:
                 norm, start, end
             ):
                 continue
-            prev_end = case_alt_spans[-1].end if case_alt_spans else 0
+            prev_any_end = max(
+                (
+                    s.end
+                    for s in structured_spans
+                    if s.entity_type is EntityType.CASE_NUMBER and s.end <= start
+                ),
+                default=-1,
+            )
+            prev_end = max(0, prev_any_end)
             cand_start = _extend_coordinated_case_start(norm, start, prev_end)
-            inherited = _inherits_list_ctx(prev_alt_end, cand_start)
+            inherited = _inherits_list_ctx(prev_any_end, cand_start)
             if inherited:
                 cue = _strip_cue_tail(_before_case_clause(norm, cand_start))
                 if _ARTICLE_CLAUSE_CUE_RE.search(cue) or _is_date_cue_blocked_slash(
@@ -2121,7 +2386,6 @@ class RuleBasedDetector:
                 case_alt_spans.append(span)
                 spans.append(span)
                 structured_spans.append(span)
-                prev_alt_end = end
 
         structured_index = _IntervalIndex(structured_spans)
 

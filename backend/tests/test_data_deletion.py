@@ -77,6 +77,8 @@ def test_linked_tables_are_the_expected_ones() -> None:
         "guest_sessions",
         "llm_usage",
         "redaction_placeholders",
+        "credit_accounts",
+        "credit_ledger",
     }
 
 

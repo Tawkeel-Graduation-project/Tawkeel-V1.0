@@ -148,9 +148,9 @@ Drop step 8, then the note in step 6. Don't drop step 4: approval before sharing
 | PR | What it adds | If merged before the demo |
 |---|---|---|
 | #571 `/v1` | Versioned API paths; the old ones still work | Mention only; keep `NEXT_PUBLIC_API_URL` without `/v1` |
-| #557 credits | Credit balance (backend only) | Check the demo client has enough credits; add its tables to the reset |
+| #557 credits | Credit balance (backend only) | Nothing: the reset gives the demo client its credits back |
 
-"Add its table" means `RESET_RULES` in `backend/scripts/reset_demo.py`: `test_every_user_linked_table_has_a_reset_rule` fails until each new table linked to a user has a rule. The credit ledger can't be deleted, so its rule must keep it and top the balance up. The notifications branch (SCRUM-570/571) changes that table's columns, but not how the reset clears it.
+Each new table linked to a user needs a rule in `RESET_RULES` (`backend/scripts/reset_demo.py`): `test_every_user_linked_table_has_a_reset_rule` fails until it has one. The credit ledger can't be deleted, so its rule keeps it and tops the balance up. The notifications branch (SCRUM-570/571) changes that table's columns, but not how the reset clears it.
 
 ## Commands
 

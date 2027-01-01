@@ -32,6 +32,10 @@ All routes need a signed-in user (any role) and the current terms and privacy co
 
 "Within seconds" means polling: call `unread-count` every **15 seconds** while the app is open, and load the list when the bell is opened. Limits per user, per minute: **20** `unread-count` calls; **60** calls to the list, `read` and `read-all` together. Over the limit: 429 with `Retry-After` and `{"detail": {"code": "rate_limited", "message_ar": "…", "retryable": true}}`. The limits are in memory, per server process.
 
+## The bell (SCRUM-572)
+
+`frontend/src/components/notifications/notification-bell.tsx`, in the top bar for clients and lawyers (no type is sent to admins). It polls `unread-count` every 15 seconds while the tab is visible and never more often, waits for `Retry-After` on a 429, and stops on a 401. Opening it loads the list, and new ones are added while it is open; clicking a notification marks it read and opens its `link` (if that page is already open, it reads its data again: `useOpenedHere`). A `link` that is not a path inside the app opens the role's home page instead.
+
 ## Types
 
 | Type | Sent to | Target | Shows the other party's name |

@@ -636,6 +636,36 @@ FRONTEND_CALLS: tuple[Call, ...] = (
         200,
         sends=("reason_code", "note"),
     ),
+    # --- notification bell (lib/notifications/api.ts, SCRUM-572) -------------
+    Call(
+        "notifications/api.ts",
+        "GET",
+        "/notifications",
+        200,
+        query=("before",),
+        reads=(
+            "items.id",
+            "items.message",
+            "items.link",
+            "items.is_read",
+            "items.created_at",
+            "next_before",
+        ),
+    ),
+    Call(
+        "notifications/api.ts",
+        "GET",
+        "/notifications/unread-count",
+        200,
+        reads=("unread",),
+    ),
+    Call(
+        "notifications/api.ts",
+        "POST",
+        "/notifications/{notification_id}/read",
+        200,
+    ),
+    Call("notifications/api.ts", "POST", "/notifications/read-all", 200),
     # --- audit trail (lib/audit/timeline.ts) ---------------------------------
     Call(
         "audit/timeline.ts",
@@ -783,7 +813,9 @@ def test_response_has_fields_frontend_reads(call: Call) -> None:
 # A string or template literal starting with an API path, optionally after
 # ${API_URL}; the path ends at the closing quote or the query string.
 _PATH_LITERAL = re.compile(
-    r"[`\"](?:\$\{API_URL\})?(/(?:auth|client|lawyer|audit|retrieval|legal|me|admin)/[^`\"?\s]*)"
+    r"[`\"](?:\$\{API_URL\})?"
+    r"(/(?:(?:auth|client|lawyer|audit|retrieval|legal|me|admin)/|notifications)"
+    r"[^`\"?\s]*)"
 )
 
 

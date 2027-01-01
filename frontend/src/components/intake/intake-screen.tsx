@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { getIntake, type Intake } from "@/lib/intake/api";
 import { intakeErrorMessage } from "@/lib/intake/copy";
 import { intakeStageDescription, intakeStageNote } from "@/lib/intake/stage";
+import { useOpenedHere } from "@/lib/notifications/opened";
 import { IntakeChat } from "./intake-chat";
 import { IntakeStageBadge } from "./intake-stage-badge";
 import { SummaryReview } from "./summary-review";
@@ -49,6 +50,15 @@ export function IntakeScreen({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load]);
+
+  // Quiet: a failed refresh keeps the page that is already shown.
+  const refresh = useCallback(() => {
+    getIntake(id, token).then(
+      (intake) => setState({ status: "success", intake }),
+      () => {},
+    );
+  }, [id, token]);
+  useOpenedHere(refresh);
 
   const backToChat = (
     <ButtonLink href="/client/assistant" variant="secondary" size="sm">

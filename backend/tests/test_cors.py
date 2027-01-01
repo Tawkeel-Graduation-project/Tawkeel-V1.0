@@ -57,3 +57,11 @@ def test_a_question_may_carry_its_idempotency_key() -> None:
         )
     assert resp.status_code == 200
     assert "idempotency-key" in resp.headers["access-control-allow-headers"].lower()
+
+
+def test_frontend_can_read_retry_after() -> None:
+    """SCRUM-572: without this the browser hides Retry-After, and the bell can't
+    wait as long as a 429 asks."""
+    with TestClient(app) as client:
+        resp = client.get("/health", headers={"Origin": "http://localhost:3000"})
+    assert resp.headers["access-control-expose-headers"] == "Retry-After"

@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { listClientRequests, type ClientRequest } from "@/lib/intake/api";
 import { intakeErrorMessage } from "@/lib/intake/copy";
 import { NICHE_LABELS } from "@/lib/intake/fields";
+import { useOpenedHere } from "@/lib/notifications/opened";
 import { canChooseAnotherLawyer, requestStatusLabel, requestStatusMessage } from "@/lib/requests/status";
 import {
   Button,
@@ -58,6 +59,9 @@ export function ClientRequestsList() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [load]);
+
+  const refresh = useCallback(() => void load(true), [load]);
+  useOpenedHere(refresh);
 
   const latest = state.status === "success" ? latestPerIntake(state.requests) : new Set<string>();
 

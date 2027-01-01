@@ -58,7 +58,6 @@ from services.workflows.intake import (
     find_active_intake,
     start_intake,
 )
-from services.workflows.service import WorkflowNotFoundError
 from services.workflows.states import WorkflowKind
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -868,10 +867,6 @@ def send_client_intake(
         )
     except StaleVersionError as exc:
         raise _stale(exc) from exc
-    except WorkflowNotFoundError as exc:  # its client just deleted their data
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Intake not found"
-        ) from exc
     except SendLimitError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

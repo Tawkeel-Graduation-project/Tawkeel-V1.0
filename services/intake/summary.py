@@ -169,7 +169,7 @@ def update_summary(
         SummaryConflictError: not in SUMMARY_REVIEW (still in intake, or approved).
         SummaryValidationError: unknown field or invalid value. Nothing is saved.
     """
-    run = get_run(db, run_id, lock=True)
+    run = get_run(db, run_id, lock=True, lock_actor_id=actor_id)
     if _phase(run) != IntakePhase.SUMMARY_REVIEW:
         raise SummaryConflictError("The summary can only be edited during review")
     values = {field: _normalize(field, raw) for field, raw in edits.items()}
@@ -248,7 +248,7 @@ def approve_summary(
             (including unknown keys or values that could never be stored).
         StaleVersionError: ``share_summary_version`` is not the current one.
     """
-    run = get_run(db, run_id, lock=True)
+    run = get_run(db, run_id, lock=True, lock_actor_id=actor_id)
     phase = _phase(run)
     if phase == IntakePhase.APPROVED:
         raise SummaryConflictError("The summary is already approved")

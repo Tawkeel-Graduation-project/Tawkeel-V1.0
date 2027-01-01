@@ -130,7 +130,9 @@ async function call(
     if (await noticeConsentRequired(res)) throw new LawyerApiError("consent_required");
     const codes: Record<number, LawyerApiError["code"]> = {
       401: "unauthorized",
-      403: "not_found",
+      // Reading: another lawyer's case looks like a missing one. A refused save
+      // doesn't mean the case is gone, so the lawyer keeps their text.
+      403: init.method ? "unknown" : "not_found",
       404: path === "/lawyer/cases" ? "no_profile" : "not_found",
     };
     throw new LawyerApiError(codes[res.status] ?? "unknown");

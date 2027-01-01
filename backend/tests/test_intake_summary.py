@@ -168,7 +168,7 @@ def test_edit_saves_changes_and_audits_field_names_only(db: Mock) -> None:
             actor_id=actor,
         )
 
-    get_run.assert_called_once_with(db, r.id, lock=True)
+    get_run.assert_called_once_with(db, r.id, lock=True, lock_actor_id=actor)
     fields = r.state["intake"]["fields"]
     assert fields["city"] == {"status": "provided", "value": "القاهرة"}
     assert fields["budget"] == {"status": "not_provided", "value": None}

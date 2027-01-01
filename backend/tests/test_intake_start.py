@@ -94,11 +94,10 @@ class TestStartIntakeService:
         db = Mock(spec=Session)
         client_id = uuid.uuid4()
         run = SimpleNamespace(id=uuid.uuid4())
-        running = SimpleNamespace(id=run.id, status="running")
 
         with (
             patch.object(intake_mod, "create_run", return_value=run) as create_run,
-            patch.object(intake_mod, "transition", return_value=running) as trans,
+            patch.object(intake_mod, "apply_transition") as trans,
             patch.object(intake_mod, "log_event") as log_event,
         ):
             result = start_intake(
@@ -106,7 +105,8 @@ class TestStartIntakeService:
             )
 
         assert result.created is True
-        assert result.workflow is running
+        assert result.workflow is run
+        db.commit.assert_called_once_with()  # all of it, or nothing
 
         # The browser chat is persisted as a qa conversation with its messages.
         added = [c.args[0] for c in db.add.call_args_list]
@@ -164,7 +164,7 @@ class TestStartIntakeService:
             patch.object(
                 intake_mod, "create_run", return_value=SimpleNamespace(id=uuid.uuid4())
             ) as create_run,
-            patch.object(intake_mod, "transition"),
+            patch.object(intake_mod, "apply_transition"),
             patch.object(intake_mod, "log_event"),
         ):
             start_intake(db, client_id=conv.user_id, conversation=conv)

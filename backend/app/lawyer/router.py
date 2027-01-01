@@ -33,6 +33,7 @@ from services.requests.service import (
     LawyerNotVerifiedError,
     accept_request,
     decline_request,
+    hold_case,
 )
 from services.requests.states import InvalidRequestTransitionError, RequestStatus
 from services.security.verification_storage import (
@@ -392,8 +393,13 @@ def update_case_notes(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_lawyer),
 ) -> LawyerCaseResponse:
-    """Update notes on an assigned case for the authenticated lawyer."""
-    case_obj = verify_case_ownership(db, case_id, current_user)
+    """Update notes on an assigned case for the authenticated lawyer. 404 if the
+    client deleted their data meanwhile."""
+    case_obj = hold_case(db, verify_case_ownership(db, case_id, current_user))
+    if case_obj is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Case not found"
+        )
     old_notes = case_obj.notes
     case_obj.notes = payload.notes
     log_event(
@@ -404,9 +410,11 @@ def update_case_notes(
         before={"notes": old_notes},
         after={"notes": payload.notes},
     )
-    db.commit()
     db.refresh(case_obj)
-    return _cases_with_clients(db, [case_obj])[0]
+    # Read before the commit: a waiting deletion removes the case right after it.
+    response = _cases_with_clients(db, [case_obj])[0]
+    db.commit()
+    return response
 
 
 @router.get("/conversations", response_model=list[LawyerConversationResponse])

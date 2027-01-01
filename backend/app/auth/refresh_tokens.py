@@ -13,9 +13,10 @@ for the response and never logged.
 - Each token expires after REFRESH_TOKEN_EXPIRE_DAYS, and never later than
   REFRESH_TOKEN_MAX_FAMILY_DAYS after the login.
 
-Lock order everywhere: the user row, then its refresh tokens (account deletion
-does the same). Without the user lock, a refresh or login running next to a
-password change or logout could add a token that the revocation never sees.
+Lock order everywhere: the user row (``lock_user``), then its refresh or emailed
+tokens (account deletion does the same). Without the user lock, a refresh or
+login running next to a password change or logout could add a token that the
+revocation never sees.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from app.auth.email_tokens import (
     MAX_TOKEN_LENGTH,
     generate_token,
     hash_token,
+    lock_user,
     utc_now,
 )
 from app.auth.security import password_stamp
@@ -79,19 +81,6 @@ def get_refresh_family_limiter() -> AIRateLimiter:
         max_requests=settings.refresh_rate_limit_per_family,
         window_seconds=settings.refresh_rate_limit_window_seconds,
     )
-
-
-def lock_user(db: Session, user_id: uuid.UUID) -> User | None:
-    """Lock and reload the user row; None if it can't hold a session."""
-    user = db.scalar(
-        select(User)
-        .where(User.id == user_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    if user is None or user.deleted_at is not None or user.role == "system":
-        return None
-    return user
 
 
 def _add_token(

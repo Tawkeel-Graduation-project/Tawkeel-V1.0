@@ -75,7 +75,7 @@ Settings are loaded from environment variables or the root `.env` file:
 | `RAG_CHAT_TOP_K` | `3` | Articles the chat reads per question |
 | `RAG_CHAT_MAX_CLAIMS` | `3` | Most sentences per chat answer |
 | `RAG_CHAT_SOURCE_CHARS` | `1000` | Characters of each article the model reads |
-| `RETRIEVAL_MIN_SCORE` | `0.40` | Minimum confidence to answer (calibrated, see above) |
+| `RETRIEVAL_MIN_SCORE` | `0.43` | Minimum confidence to answer (calibrated, see above) |
 | `RAG_REPAIR_ANSWERS` | `false` | Regenerate answers that cite unknown articles |
 | `RAG_ANSWER_CACHE` / `RAG_ANSWER_CACHE_PATH` | `true` / `.cache/rag_answers.json` | Saved answers for repeated questions |
 | `MODEL_WARMUP` | `true` | Load the models and read the chat prompt at startup |

@@ -6,28 +6,19 @@ Part of SCRUM-289. The fallback plan (SCRUM-444) and the dry run (SCRUM-445) are
 
 **Not blocked by #545 or #546 (SCRUM-583).** `main` alone can load, search and cite Law 14/2025. Those branches only add the evaluation questions and script. Checked on 25 Dec 2026 with `main`'s own code on an empty database: 311 articles stored (298 + 13 issuing), one per article, and an answer citing «المادة 156» of «قانون العمل رقم 14 لسنة 2025». That check used stand-in embeddings and a stand-in model, so it proves the plumbing, not the quality of the live answer.
 
-**Two things can still break the demo:**
+**One thing can still break the demo: a database that still has the repealed Law 12/2003.** The one set up in SCRUM-609 was loaded with the old default, so expect it there. With both laws loaded, the assistant can cite the repealed one. From `backend/`, run this once:
 
-1. **The loader's default is still the repealed Law 12/2003.** Always pass the file. From `backend/`, on a database with no articles yet:
+```sh
+uv run python -m scripts.load_corpus
+```
 
-   ```sh
-   uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl
-   ```
+It loads Law 14/2025, then removes 12/2003. See what is loaded:
 
-2. **Loading 14/2025 does not remove 12/2003.** With both loaded, the assistant can cite the repealed law. The database set up in SCRUM-609 was loaded with the default, so expect both there. See what is loaded:
+```sql
+SELECT source_name, count(*) FROM legal_chunks GROUP BY source_name;
+```
 
-   ```sql
-   SELECT source_name, count(*) FROM legal_chunks GROUP BY source_name;
-   ```
-
-   Only the two `14 لسنة 2025` rows (298 and 13) may be there. If 2003 is listed, load 14/2025 first, then remove the old law in one of two ways:
-   - merge `feat/scrum-508-retire-labour-2003`; its loader removes 2003 by itself; or
-   - run this once (it deletes 208 rows; `load_corpus` can load them again):
-
-   ```sql
-   DELETE FROM legal_chunks WHERE source_name IN
-     ('قانون العمل رقم 12 لسنة 2003', 'قانون العمل رقم 12 لسنة 2003 (مواد الإصدار)');
-   ```
+Only the two `14 لسنة 2025` rows (298 and 13) may be there.
 
 **Still to do before the demo:** ask the demo question once with the real models and read the answer. No lawyer has checked the question or the article.
 

@@ -5,7 +5,7 @@ What each feature does, how it is tested and its limits are in [ai-features.md](
 ## How the legal assistant answers
 
 1. The question is embedded and the 3 closest articles are found (`RAG_CHAT_TOP_K`).
-2. If the closest article's confidence (cosine similarity) is below `RETRIEVAL_MIN_SCORE` (0.40), it answers "no reliable source" without calling the model. The value was calibrated with `uv run python -m scripts.measure_retrieval` (answerable questions scored 0.43–0.63, unrelated ones 0.22–0.43); re-run it after changing the corpus or the embedder. You can pass your own questions: `uv run python -m scripts.measure_retrieval "سؤال"`.
+2. If the closest article's confidence (cosine similarity) is below `RETRIEVAL_MIN_SCORE` (0.43), it answers "no reliable source" without calling the model. The value was calibrated on Labour Law 14/2025 with `uv run python -m scripts.measure_retrieval` (answerable questions scored 0.45–0.67, unrelated ones 0.22–0.41); re-run it after changing the corpus or the embedder. You can pass your own questions: `uv run python -m scripts.measure_retrieval "سؤال"`.
 3. The model reads the parts of each article closest to the question (`RAG_CHAT_SOURCE_CHARS`) and writes at most 3 sentences (`RAG_CHAT_MAX_CLAIMS`). `POST /client/chat/stream` sends each sentence as soon as it is written and checked against the articles, then the final reply with citations.
 4. Sentences citing a wrong article are marked «غير موثّقة» instead of regenerating the whole answer (`RAG_REPAIR_ANSWERS=false`; the evaluated behaviour in [prompt-eval-report.md](prompt-eval-report.md) uses `true`).
 
@@ -40,7 +40,7 @@ Embeddings stay on Ollama unless `EMBEDDING_PROVIDER=openai`. The question then 
 uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl --replace
 ```
 
-It embeds everything first, then swaps the articles in one transaction: all law articles that are not in the given files are removed, and a failure keeps the old ones. Law 14/2025 is 311 articles, about 100,000 tokens. Then restart the backend, run `scripts.measure_retrieval` and set `RETRIEVAL_MIN_SCORE` from its result: 0.40 was measured with the Ollama model. Embedding calls are not counted by the spending guard; a question costs a tiny fraction of its answer.
+It embeds everything first, then swaps the articles in one transaction: all law articles that are not in the given files are removed, and a failure keeps the old ones. Law 14/2025 is 311 articles, about 100,000 tokens. Then restart the backend, run `scripts.measure_retrieval` and set `RETRIEVAL_MIN_SCORE` from its result: 0.43 was measured with the Ollama model. Embedding calls are not counted by the spending guard; a question costs a tiny fraction of its answer.
 
 ## Falling back to the local model (SCRUM-487)
 

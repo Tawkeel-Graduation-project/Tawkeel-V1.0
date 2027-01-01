@@ -103,7 +103,7 @@ if missed, breaks the demo without an obvious error:
 | `TRUSTED_PROXY_HOPS` | backend | `1` on Render, and on a VPS behind one nginx. If missed, every visitor counts as the proxy's IP and shares one login and guest limit. Check it after deploying ([how](configuration.md#client-ip-behind-a-proxy)). |
 | `LLM_PROVIDER=ollama`, `LLM_MODEL`, `LLM_API_BASE` | backend | The default provider is `mock`: the assistant and intake agent give canned answers. |
 | `EMBEDDING_MODEL`, `EMBEDDING_API_BASE` | backend | Needed for search; without it every question ends in "no reliable source". |
-| `RETRIEVAL_MIN_SCORE` | backend | Calibrated value (`.env.example` suggests `0.40`; use `scripts.measure_retrieval`). |
+| `RETRIEVAL_MIN_SCORE` | backend | Calibrated value (`.env.example` suggests `0.43`, measured on Law 14/2025; use `scripts.measure_retrieval`). On a database that still has Law 12/2003, keep `0.40` until step 3 below has run. |
 | `JWT_SECRET_KEY`, `DATABASE_URL` | backend | Required to start at all. |
 
 `docker-compose.yml` currently only passes the database, JWT and rate-limit
@@ -118,7 +118,7 @@ On a VPS, keep the backend's port on loopback (`127.0.0.1:8000:8000`, as in
 
 1. Nothing to run for the tables: the backend container applies migrations when it starts ([setup.md](setup.md)).
 2. `uv run python -m scripts.seed --demo`, with `DEMO_PASSWORD` set: creates the demo client and three **verified** lawyers, but no admin (see [demo-scenario.md](demo-scenario.md)). Never plain `scripts.seed`: its password is published in this repository, so it refuses a database that isn't local.
-3. `uv run python -m scripts.load_corpus data/laws/labor-14-2025.jsonl`: loads Labour Law 14/2025 with its embeddings. The default file is still the repealed Law 12/2003; if that is already loaded, remove it as [demo-scenario.md](demo-scenario.md) says.
+3. `uv run python -m scripts.load_corpus`: loads Labour Law 14/2025 with its embeddings, and removes the repealed Law 12/2003 if it is there. **On a database that has 12/2003, run it before the new backend goes live, or together with it:** the default `RETRIEVAL_MIN_SCORE` (0.43) was measured on 14/2025, and questions that 12/2003 answers scored from 0.43 up, so some could be refused. If it can't run in time, set `RETRIEVAL_MIN_SCORE=0.40` on the backend, and remove it after the load.
 4. Optional: `uv run python -m scripts.warm_answer_cache` pre-answers the suggested questions, so the demo doesn't wait 25–30 s on a CPU.
 
 ### Guest data cleanup (SCRUM-541)
@@ -202,7 +202,7 @@ Replace `/srv/tawkeel` with the checkout path. Check the log for the
 | G1 | Frontend falls back to mock mode when `NEXT_PUBLIC_API_URL` is unset, with no warning | The demo can *look* fine while using no backend at all | SCRUM-441: set it; consider a visible "practice mode" banner |
 | G2 | `docker-compose.yml` lacks the frontend, Ollama, and the LLM/embedding/CORS settings | Deploying with it as-is gives a mock assistant and CORS failures | SCRUM-441 |
 | G3 | Answers take 25–30 s on a CPU (README) | Slow live demo | Warm the answer cache; demo the suggested questions |
-| G4 | Corpus is Labour Law 12/2003, replaced by Law 14/2025 (README) | Content caveat during the demo | Load 14/2025 only: see [demo-scenario.md](demo-scenario.md) |
+| G4 | A database loaded before #567 still has the repealed Labour Law 12/2003 | The assistant can cite a repealed law | Run `load_corpus` once: see [demo-scenario.md](demo-scenario.md) |
 | G5 | The backend has `GET /client/cases`, but no client screen uses it | After accepting, the **client** sees the status "accepted" but no case page; the case is lawyer-side only | Team decision: is a lawyer-side case enough for January? |
 | G6 | Frontend still labels the legacy status `pending` | Harmless; the backend never sends it now | Can be removed later |
 | ✅ | Retrieval confidence used the farthest chunk (SCRUM-326) | Was inverted | **Fixed on `main`**: now `1 − nearest distance` |

@@ -30,7 +30,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 
-# (label, question): "in" = answered by Labour Law 12/2003, "out" = not.
+# (label, question): "in" = answered by the labour law (12/2003 and 14/2025),
+# "out" = not.
 QUESTIONS: list[tuple[str, str]] = [
     ("in", "ليا كام يوم إجازة في السنة؟"),
     ("in", "صاحب الشغل لازم يبلغني قبل ما يفصلني بقد إيه؟"),

@@ -22,7 +22,7 @@ It answers a labour-law question in Arabic using only the articles it finds, and
 flowchart TD
     Q[Question] --> E[Embed the question]
     E --> R[Find the 3 closest articles]
-    R --> C{Best score at least 0.40?}
+    R --> C{Best score at least 0.43?}
     C -- no --> N[No reliable source: the model is not called]
     C -- yes --> S{Saved answer for the same articles?}
     S -- yes --> A[Answer with citations]
@@ -67,8 +67,8 @@ Reports: [retrieval-baseline-report.md](retrieval-baseline-report.md), [prompt-e
 - **The live chat has never been measured end to end.** Each evaluation covers one part, and the settings differ from the chat's (see [retrieval-and-citations.md](retrieval-and-citations.md#known-limits)).
 - **The chat reads 3 articles, so Hit@3 is the number that matters,** not Hit@5.
 - **No lawyer has checked the evaluation questions** or their matching articles.
-- **The loader still defaults to the repealed Law 12/2003.** Law 14/2025 loads only when its file is named. Making it the default and retiring the old law is **pending merge** (#567).
-- **The model prefers answering to refusing.** The score threshold is the real protection against questions we can't answer, and it was calibrated on Law 12/2003 with the Ollama embedder.
+- **A database loaded before #567 still has the repealed Law 12/2003** until `load_corpus` is run on it. By default it now loads Law 14/2025 and removes 12/2003.
+- **The model prefers answering to refusing.** The score threshold is the real protection against questions we can't answer, and it was calibrated on Law 14/2025 alone with the Ollama embedder, with a small margin.
 - **The citation check looks at the source, not the meaning.** A sentence that reverses its article passes if it cites the right one.
 - **Follow-up questions are searched as written,** so «وفي الأسبوع؟» loses its topic. The rewrite step (SCRUM-573) is **pending merge** on its own branch. In a local test of that branch (#580, also **pending merge**), the chat found the right article for 19 of 22 follow-ups, up from 5 of 22.
 - **Embeddings depend on the provider.** Vectors from two models can't be compared: changing the embedding model means re-embedding the whole law and measuring the threshold again. In `main`, embeddings work only through an Ollama server. OpenAI embeddings and `load_corpus --replace` are **pending merge** (SCRUM-688, #588).

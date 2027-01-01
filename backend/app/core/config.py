@@ -218,11 +218,14 @@ class Settings(BaseSettings):
     # The default is calibrated below (it is a similarity: 1 - cosine distance).
     rag_top_k: int = Field(default=8, ge=1, le=50)
     rag_max_distance: float | None = Field(default=None, ge=0.0, le=2.0)
-    # Calibrated 1 Dec 2026 with scripts/measure_retrieval.py (snowflake-arctic-
-    # embed2, Labour Law 12/2003, top 3): questions the law answers scored
-    # 0.43-0.63, unrelated ones 0.22-0.43. 0.40 lets every answerable question
-    # through; a near miss above it is left to the prompt's no_source rule.
-    retrieval_min_score: float = Field(default=0.40, ge=0.0, le=1.0)
+    # Calibrated 26 Dec 2026 with scripts/measure_retrieval.py (snowflake-arctic-
+    # embed2, Labour Law 14/2025 only, top 3): questions the law answers scored
+    # 0.45-0.67, unrelated ones 0.22-0.41 (eviction 0.408, traffic fine 0.406,
+    # which 0.40 let through). The 35 Law 14/2025 retrieval questions score
+    # 0.47 or more. Re-measure when another law is loaded: with the consumer
+    # and personal data laws, 2 of their 23 questions score below 0.43.
+    # (Law 12/2003, 1 Dec: 0.43-0.63 answered, 0.22-0.43 unrelated, 0.40.)
+    retrieval_min_score: float = Field(default=0.43, ge=0.0, le=1.0)
 
     # Legal chat: re-ask the model once when an answer cites unknown sources
     # (as in the SCRUM-325 evaluation). Off by default: on a CPU it doubles the

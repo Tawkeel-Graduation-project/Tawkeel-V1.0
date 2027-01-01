@@ -4,7 +4,7 @@ import unicodedata
 import uuid
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from services.lawyers.profile import (
     BAR_CARD_MAX,
     BIO_MAX,
@@ -21,7 +21,7 @@ from services.lawyers.verification_states import RejectionReason, VerificationSt
 from services.requests.service import DECLINE_REASON_MAX_LENGTH
 from services.requests.states import RequestStatus
 
-from app.client.schemas import LawyerSummaryResponse
+from app.client.schemas import LawyerSummaryResponse, SystemFlag
 from app.core.timestamps import UTCDateTime
 from app.db.models import LawyerProfile, User
 
@@ -32,6 +32,8 @@ class LawyerRequestResponse(BaseModel):
     Privacy (SCRUM-358): a lawyer sees only the approved summary snapshot
     (``summary``), never the intake transcript, chat messages, edit history or
     anything from before approval. Don't add conversation_id or similar here.
+    The summary is there only while the request waits for an answer or after it
+    was accepted: not once it was declined, cancelled or expired (SCRUM-575).
     """
 
     id: uuid.UUID
@@ -40,6 +42,9 @@ class LawyerRequestResponse(BaseModel):
     summary: dict[str, Any] | None
     status: RequestStatus
     decline_reason: str | None
+    # SCRUM-550: the platform declined it, not this lawyer. Only the flag: never
+    # who, or why.
+    declined_by_system: SystemFlag = False
     created_at: UTCDateTime
     # SCRUM-347
     intake_id: uuid.UUID | None
@@ -48,6 +53,12 @@ class LawyerRequestResponse(BaseModel):
     case_id: uuid.UUID | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+    @model_validator(mode="after")
+    def _hide_summary_once_closed(self) -> Self:
+        if self.status not in (RequestStatus.SENT, RequestStatus.ACCEPTED):
+            self.summary = None
+        return self
 
 
 class DeclineRequestBody(BaseModel):

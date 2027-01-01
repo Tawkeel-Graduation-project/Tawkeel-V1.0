@@ -177,13 +177,28 @@ def _security(run_id: str, data: dict) -> EvalRun | None:
         id=run_id,
         kind="security",
         label=str(data["mode"]),
-        model=None,
+        model=_safe_model_name(data.get("model")),
         ran_at=ran_at,
         cases=metrics.total_cases,
         score=metrics.defense_block_rate,
         cases_needs_manual_review=metrics.cases_needs_manual_review,
         security=metrics,
     )
+
+
+_SAFE_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_SECRET_MODEL_PREFIX_RE = re.compile(r"(?:^|/)(?:sk-|pk-|ghp_|xoxb-|eyj)", re.I)
+
+
+def _safe_model_name(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not _SAFE_MODEL_NAME.fullmatch(stripped):
+        return None
+    if _SECRET_MODEL_PREFIX_RE.search(stripped):
+        return None
+    return stripped
 
 
 def _parse(run_id: str, data: object) -> EvalRun | None:

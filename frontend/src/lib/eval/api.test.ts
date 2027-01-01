@@ -162,11 +162,16 @@ describe("getEvalRun", () => {
 });
 
 describe("groupByKind", () => {
-  const run = (id: string, kind: EvalRunSummary["kind"], score: number): EvalRunSummary => ({
+  const run = (
+    id: string,
+    kind: EvalRunSummary["kind"],
+    score: number,
+    model: string | null = null,
+  ): EvalRunSummary => ({
     id,
     kind,
     label: id,
-    model: null,
+    model,
     ranAt: "2026-11-19T20:51:00Z",
     cases: 28,
     score,
@@ -191,6 +196,20 @@ describe("groupByKind", () => {
     ]);
   });
 
+  it("SCRUM-486: change skips runs of another model", async () => {
+    const { groupByKind } = await load(undefined);
+    const groups = groupByKind([
+      run("7b-new", "rag_prompt", 0.8, "qwen2.5:7b"),
+      run("14b", "rag_prompt", 0.89, "qwen2.5:14b"),
+      run("7b-old", "rag_prompt", 0.79, "qwen2.5:7b"),
+    ]);
+    expect(groups.rag_prompt.map((r) => [r.id, r.change])).toEqual([
+      ["7b-new", expect.closeTo(0.01)],
+      ["14b", null],
+      ["7b-old", null],
+    ]);
+  });
+
   it("run labels fall back to the raw label", async () => {
     const { runLabel } = await load(undefined);
     expect(runLabel("baseline")).toBe("الأساس");
@@ -212,5 +231,19 @@ describe("groupByKind", () => {
     const { getEvalRun } = await load("http://api.test");
     const run = await getEvalRun("security_openai_redacted", "tok");
     expect(run.security?.cases_needs_manual_review).toBe(2);
+  });
+
+  it("compares security runs only against the same model", async () => {
+    const { groupByKind } = await load(undefined);
+    const groups = groupByKind([
+      run("sec-gpt4o-new", "security", 0.96, "gpt-4o-mini"),
+      run("sec-gpt41", "security", 0.88, "gpt-4.1-mini"),
+      run("sec-gpt4o-old", "security", 0.91, "gpt-4o-mini"),
+    ]);
+    expect(groups.security.map((r) => [r.id, r.change])).toEqual([
+      ["sec-gpt4o-new", expect.closeTo(0.05)],
+      ["sec-gpt41", null],
+      ["sec-gpt4o-old", null],
+    ]);
   });
 });

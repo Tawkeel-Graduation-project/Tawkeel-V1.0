@@ -14,6 +14,8 @@ session past ``GUEST_SESSION_IDLE_MINUTES`` or ``expires_at``.
   NULL), like a deleted user's rows (SCRUM-560 policy: anonymize). They hold
   no text, only token counts and cost, and the monthly team budget is summed
   from them: deleting them would let a month's spend look lower than it was.
+- The ``credit_accounts`` row is kept but unlinked the same way (SCRUM-542):
+  its ``credit_ledger`` rows are append-only and hold no text.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import (
     Conversation,
+    CreditAccount,
     GuestSession,
     LlmUsage,
     Message,
@@ -34,8 +37,8 @@ from app.db.models import (
 
 def delete_guest_session_data(session_id: uuid.UUID, db: Session) -> dict[str, int]:
     """Delete the session, its chats and their redaction mappings, and unlink
-    its usage rows. Runs in the caller's transaction (the caller commits).
-    Returns how many rows each step touched."""
+    its usage rows and credit account. Runs in the caller's transaction (the
+    caller commits). Returns how many rows each step touched."""
     # The session row first, then its conversations: the same order as
     # ``services.guest.claim`` (SCRUM-544), so the two never deadlock. A chat
     # being moved to an account is either moved first and left alone here, or
@@ -63,6 +66,12 @@ def delete_guest_session_data(session_id: uuid.UUID, db: Session) -> dict[str, i
         "llm_usage_unlinked",
         update(LlmUsage)
         .where(LlmUsage.guest_session_id == str(session_id))
+        .values(guest_session_id=None),
+    )
+    run(
+        "credit_accounts_unlinked",
+        update(CreditAccount)
+        .where(CreditAccount.guest_session_id == str(session_id))
         .values(guest_session_id=None),
     )
     # Counted here because the CASCADE below deletes them (SCRUM-541 logs it).

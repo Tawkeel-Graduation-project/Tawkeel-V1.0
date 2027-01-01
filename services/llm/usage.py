@@ -11,7 +11,8 @@ Every provider call made through ``get_llm_provider`` goes through
 2. After the call: one ledger row per call, retries and repairs included (each
    is its own call), written by the ledger in its own transaction so it stays
    even if the request's transaction rolls back. A stream that stops before
-   the provider reports usage is recorded as an estimate (``estimated``).
+   the provider reports usage is recorded as an estimate (``estimated``);
+   a refused request (HTTP 4xx) or one that failed before any output costs 0.
 3. When a recorded call takes the month past 80% or 100% of the budget, one
    alert per threshold per month (``Meter._alerts``): a WARNING log and the
    optional webhook. Deliberately no audit event: clients read events they
@@ -34,7 +35,6 @@ from __future__ import annotations
 
 import logging
 import math
-import re
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
@@ -46,7 +46,11 @@ from zoneinfo import ZoneInfo
 
 from services.llm.exceptions import (
     BudgetExceededError,
+    InvalidPromptError,
     LLMConfigurationError,
+    ModelNotFoundError,
+    ProviderAuthError,
+    ProviderRateLimitedError,
     ProviderRefusalError,
     ProviderTimeoutError,
     ProviderUnavailableError,
@@ -59,11 +63,9 @@ from services.llm.models import (
     TokenUsage,
 )
 from services.llm.provider import BaseLLMProvider
+from services.llm.providers.local import _ZERO_WIDTH_RE
 
 logger = logging.getLogger(__name__)
-_ZERO_WIDTH_RE = re.compile(
-    r"[\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
-)
 
 CHAT = "chat"
 INTAKE = "intake"
@@ -137,6 +139,28 @@ def estimate_tokens(text: str) -> int:
 
 def _prompt_estimate(messages: list[LLMMessage]) -> int:
     return sum(estimate_tokens(m.content) for m in messages)
+
+
+# HTTP 4xx (401/403, 404, 400/422, 429): the provider refused the request, so
+# nothing was billed.
+_REJECTED = (
+    ProviderAuthError,
+    ModelNotFoundError,
+    InvalidPromptError,
+    ProviderRateLimitedError,
+)
+
+
+def _billed_estimate(exc: BaseException | None, received: int) -> bool:
+    """Whether a stream that ended this way may still have been billed: a
+    finished, cut or timed-out stream, or one that failed after it started
+    answering. Not a refused request (4xx) or one that failed before any
+    output (5xx, network)."""
+    if exc is None or isinstance(exc, ProviderTimeoutError):
+        return True
+    if isinstance(exc, _REJECTED):
+        return False
+    return received > 0
 
 
 def micros_to_usd(micros: int) -> str:
@@ -225,6 +249,7 @@ class Meter:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         post: Callable[[str, str], None] = _post_webhook,
         run_in_background: Callable[[Callable[[], None]], None] = _in_background,
+        free_fallback: bool = False,
     ) -> None:
         self.ledger = ledger
         self.prices = dict(prices or {})
@@ -232,6 +257,9 @@ class Meter:
         self.user_daily_token_limit = user_daily_token_limit
         self.webhook_url = webhook_url
         self.clock = clock
+        # A free local model answers when the online one can't (SCRUM-487):
+        # the month's cap then doesn't refuse a request up front.
+        self.free_fallback = free_fallback
         self._post = post
         self._run_in_background = run_in_background
         # (month, threshold) known to have fired, so most calls skip the claim.
@@ -260,11 +288,12 @@ class Meter:
 
     # --- before a call -----------------------------------------------------------
 
-    def check(self, context: UsageContext) -> None:
-        """BudgetExceededError if the month's cap or the user's day is used up."""
+    def check(self, context: UsageContext, *, monthly: bool = True) -> None:
+        """BudgetExceededError if the month's cap or the user's day is used up.
+        ``monthly=False``: only the user's day (a free model spends nothing)."""
         now = self.clock()
         try:
-            if self.monthly_budget_micros > 0:
+            if monthly and self.monthly_budget_micros > 0:
                 month = cairo_month(now)
                 spent = self.ledger.spent_micros(month.start, month.end)
                 if spent >= self.monthly_budget_micros:
@@ -421,11 +450,14 @@ def check_budget(
     guest_session_id: str | None = None,
     purpose: str = OTHER,
 ) -> None:
-    """Pre-flight check for routes: fail before changing anything."""
-    get_meter().check(
+    """Pre-flight check for routes: fail before changing anything. With a
+    free fallback (SCRUM-487) only the user's daily limit refuses here."""
+    meter = get_meter()
+    meter.check(
         UsageContext(
             user_id=user_id, guest_session_id=guest_session_id, purpose=purpose
-        )
+        ),
+        monthly=not meter.free_fallback,
     )
 
 
@@ -471,7 +503,8 @@ class MeteredProvider(BaseLLMProvider):
             )
             context = UsageContext()
         meter = get_meter()
-        meter.check(context)
+        # A free model spends nothing: only the user's day applies (SCRUM-487).
+        meter.check(context, monthly=self.name not in FREE_PROVIDERS)
         meter.price_for(self.name, self.model_name)  # no price: never send
         return meter, context
 
@@ -484,14 +517,15 @@ class MeteredProvider(BaseLLMProvider):
         *,
         completion_estimate: int,
         outcome: str,
+        billed: bool = True,
     ) -> None:
         meter.record(
             context,
             self.name,
             self.model_name,
             usage,
-            estimated_prompt=_prompt_estimate(messages),
-            estimated_completion=completion_estimate,
+            estimated_prompt=_prompt_estimate(messages) if billed else 0,
+            estimated_completion=completion_estimate if billed else 0,
             outcome=outcome,
         )
 
@@ -567,8 +601,7 @@ class MeteredProvider(BaseLLMProvider):
     ) -> Iterator[LLMStreamChunk]:
         meter, context = self._start()
         chunks = self.inner.stream(messages, parameters)
-        received, saw_content, final, failed = 0, False, None, False
-        error_exc: Exception | None = None
+        received, saw_content, final, failed, error = 0, False, None, False, None
         try:
             for chunk in chunks:
                 if chunk.is_complete:
@@ -579,8 +612,7 @@ class MeteredProvider(BaseLLMProvider):
                         saw_content = True
                 yield chunk
         except Exception as exc:
-            failed = True
-            error_exc = exc
+            failed, error = True, exc
             raise
         finally:
             close = getattr(chunks, "close", None)
@@ -589,14 +621,14 @@ class MeteredProvider(BaseLLMProvider):
             if (
                 failed
                 and final is None
-                and isinstance(error_exc, ProviderRefusalError)
-                and (not saw_content or error_exc.billable)
+                and isinstance(error, ProviderRefusalError)
+                and (not saw_content or error.billable)
             ):
                 self._record_failure(
                     meter,
                     context,
                     messages,
-                    error_exc,
+                    error,
                     estimated_completion=received,
                 )
             else:
@@ -607,6 +639,7 @@ class MeteredProvider(BaseLLMProvider):
                     final.usage if final else None,
                     completion_estimate=received,  # ~ one token per streamed chunk
                     outcome="ok" if final else ("error" if failed else "cut"),
+                    billed=_billed_estimate(error, received),
                 )
 
     async def astream(
@@ -614,8 +647,7 @@ class MeteredProvider(BaseLLMProvider):
     ) -> AsyncIterator[LLMStreamChunk]:
         meter, context = self._start()
         chunks = self.inner.astream(messages, parameters)
-        received, saw_content, final, failed = 0, False, None, False
-        error_exc: Exception | None = None
+        received, saw_content, final, failed, error = 0, False, None, False, None
         try:
             async for chunk in chunks:
                 if chunk.is_complete:
@@ -626,8 +658,7 @@ class MeteredProvider(BaseLLMProvider):
                         saw_content = True
                 yield chunk
         except Exception as exc:
-            failed = True
-            error_exc = exc
+            failed, error = True, exc
             raise
         finally:
             aclose = getattr(chunks, "aclose", None)
@@ -639,14 +670,14 @@ class MeteredProvider(BaseLLMProvider):
             if (
                 failed
                 and final is None
-                and isinstance(error_exc, ProviderRefusalError)
-                and (not saw_content or error_exc.billable)
+                and isinstance(error, ProviderRefusalError)
+                and (not saw_content or error.billable)
             ):
                 self._record_failure(
                     meter,
                     context,
                     messages,
-                    error_exc,
+                    error,
                     estimated_completion=received,
                 )
             else:
@@ -657,6 +688,7 @@ class MeteredProvider(BaseLLMProvider):
                     final.usage if final else None,
                     completion_estimate=received,
                     outcome="ok" if final else ("error" if failed else "cut"),
+                    billed=_billed_estimate(error, received),
                 )
 
     async def health_check(self) -> bool:
@@ -666,6 +698,8 @@ class MeteredProvider(BaseLLMProvider):
 def bind_usage(provider: BaseLLMProvider, **context: Any) -> BaseLLMProvider:
     """``provider`` bound to a user/guest and purpose. Providers that aren't
     metered (test fakes) are returned as they are."""
-    if isinstance(provider, MeteredProvider):
+    from services.llm.fallback import FallbackProvider
+
+    if isinstance(provider, (MeteredProvider, FallbackProvider)):
         return provider.bind(**context)
     return provider

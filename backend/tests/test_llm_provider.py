@@ -946,3 +946,51 @@ async def test_local_provider_health_needs_the_configured_model(
     )
     assert await provider.health_check() is healthy
     assert calls == [("http://h:11434/v1/models", 7)]  # the provider's own timeout
+
+
+def test_local_provider_zwc_only_content_with_refusal_raises(monkeypatch) -> None:
+    """PR #560 Goldfish Gate: zero-width-only content does not mask refusal."""
+    from services.llm.exceptions import ProviderRefusalError
+
+    provider = LocalLLMProvider(model_name="m", api_base="http://h:11434/v1")
+
+    class _Resp:
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __iter__(self):
+            return iter(self._body.splitlines(keepends=True))
+
+    gen_body = json.dumps(
+        {
+            "model": "m",
+            "choices": [
+                {
+                    "message": {"content": "\u200b", "refusal": "cannot comply"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+        }
+    ).encode("utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _Resp(gen_body))
+    with pytest.raises(ProviderRefusalError):
+        provider.generate([LLMMessage.user("hi")])
+
+    stream_body = (
+        b'data: {"choices":[{"delta":{"content":"\\u200b","refusal":"nope"}}]}\n\n'
+        b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: _Resp(stream_body))
+    with pytest.raises(ProviderRefusalError):
+        list(provider.stream([LLMMessage.user("hi")]))

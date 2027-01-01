@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { ChatScreen } from "@/components/chat/chat-screen";
+import { ClientChat } from "@/components/chat/client-chat";
 
 export const metadata: Metadata = {
   title: "المساعد القانوني",
@@ -7,5 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function AssistantPage() {
-  return <ChatScreen />;
+  return <ClientChat />;
 }

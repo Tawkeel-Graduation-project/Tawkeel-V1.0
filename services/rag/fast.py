@@ -354,9 +354,11 @@ async def stream_answer(
 
     Returns an ``AnswerOutcome`` like ``answer_from_sources(repair=False)``:
     one attempt; non-Arabic claims are dropped; unknown labels make a claim
-    unsupported. If the model stops or fails after some claims, those claims
-    are the answer. ``allow_clarification`` (see ``with_chat_rules``): when
-    False, a clarification request anyway becomes ``no_source``.
+    unsupported. If the model ends its answer with damaged JSON, the finished
+    claims are the answer. If the provider fails partway, the answer fails, even
+    after some claims: half of one is never shown as whole (SCRUM-487).
+    ``allow_clarification`` (see ``with_chat_rules``): when False, a
+    clarification request anyway becomes ``no_source``.
     """
     from services.rag.chain import AnswerFailure, AnswerOutcome, normalize_question
 
@@ -414,6 +416,7 @@ async def stream_answer(
         kind, _transient = _classify_provider_error(exc)
         logger.warning("RAG stream failed: %s (%s)", kind.value, type(exc).__name__)
         failure = AnswerFailure(kind.value)
+        claims.clear()  # half an answer is not an answer
     finally:
         aclose = getattr(stream, "aclose", None)
         if aclose is not None:

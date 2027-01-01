@@ -341,3 +341,32 @@ def test_eval_endpoints_need_sign_in(api, path) -> None:
     del app.dependency_overrides[get_current_user]
     del app.dependency_overrides[require_consent]
     assert api.client.get(path).status_code == 401
+
+
+def test_pr560_security_run_preserves_model_name(results: Path) -> None:
+    """PR #560 #80: _security() reads model from saved report instead of None."""
+    data = _security("openai_redacted", "2026-12-30T15:00:00+00:00")
+    data["model"] = "gpt-4o-mini"
+    _write(results, "security_openai_model.json", data)
+    run = get_run(results, "security_openai_model")
+    assert run is not None and run.model == "gpt-4o-mini"
+
+    blank = _security("openai_redacted", "2026-12-30T15:01:00+00:00")
+    blank["model"] = "   "
+    _write(results, "security_openai_blank.json", blank)
+    assert get_run(results, "security_openai_blank").model is None
+
+    for idx, bad_model in enumerate(
+        (
+            "m" * 129,
+            "gpt-4o\x00\x1b[31m\nINJECTED",
+            "sk-proj-1234567890abcdef1234567890",
+            123,
+            {"nested": "x"},
+        )
+    ):
+        bad = _security("openai_redacted", "2026-12-30T15:02:00+00:00")
+        bad["model"] = bad_model
+        name = f"security_openai_bad_model_{idx}"
+        _write(results, f"{name}.json", bad)
+        assert get_run(results, name).model is None, bad_model

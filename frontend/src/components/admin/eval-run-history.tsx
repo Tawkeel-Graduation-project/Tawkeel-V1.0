@@ -56,7 +56,7 @@ export function EvalRunHistory() {
     <>
       <PageHeader
         title="التقييم"
-        description="تشغيلات التقييم المحفوظة ونتيجة كل تشغيل، مع التغيّر عن التشغيل السابق من النوع نفسه."
+        description="تشغيلات التقييم المحفوظة ونتيجة كل تشغيل، مع التغيّر عن التشغيل السابق من النوع نفسه وبالنموذج نفسه."
       />
       {state.status === "loading" ? (
         <PageSkeleton rows={4} />

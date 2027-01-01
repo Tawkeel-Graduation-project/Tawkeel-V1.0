@@ -110,11 +110,11 @@ export function runLabel(label: string): string {
 }
 
 export type EvalRunRow = EvalRunSummary & {
-  /** Score change from the previous run of the same kind; null for the first. */
+  /** Score change from the previous run of the same kind and model; null for the first. */
   change: number | null;
 };
 
-/** Split newest-first runs by kind, each with its change from the run before. */
+/** Split newest-first runs by kind, each with its change from the same model's run before. */
 export function groupByKind(runs: EvalRunSummary[]): Record<EvalRunKind, EvalRunRow[]> {
   const groups: Record<EvalRunKind, EvalRunRow[]> = { rag_prompt: [], security: [] };
   for (const kind of Object.keys(groups) as EvalRunKind[]) {
@@ -123,10 +123,16 @@ export function groupByKind(runs: EvalRunSummary[]): Record<EvalRunKind, EvalRun
       if (run.cases <= 0 || run.casesNeedsManualReview > 0) {
         return { ...run, change: null };
       }
-      const prev = ofKind
+      // Another model's score is not a change in the assistant (SCRUM-486).
+      const previous = ofKind
         .slice(i + 1)
-        .find((r) => r.cases > 0 && r.casesNeedsManualReview === 0);
-      return { ...run, change: prev ? run.score - prev.score : null };
+        .find(
+          (r) =>
+            r.model === run.model &&
+            r.cases > 0 &&
+            r.casesNeedsManualReview === 0,
+        );
+      return { ...run, change: previous ? run.score - previous.score : null };
     });
   }
   return groups;

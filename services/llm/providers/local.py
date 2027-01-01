@@ -10,8 +10,10 @@ exponential backoff (or the server's ``Retry-After``) up to ``max_attempts``
 import asyncio
 import contextvars
 import email.utils
+import http.client
 import json
 import logging
+import re
 import threading
 import time
 import urllib.error
@@ -42,10 +44,16 @@ from services.llm.provider import BaseLLMProvider
 # A longer list is cut, so it no longer parses and the health check says no.
 MAX_MODELS_BYTES = 1_000_000
 
+# Server-sent event lines that carry no data (":" starts a comment).
+SSE_OTHER_FIELDS = (":", "event:", "id:", "retry:")
+
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
+_ZERO_WIDTH_RE = re.compile(
+    r"[\u200b-\u200f\u061c\ufeff\u202a-\u202e\u2060\u2066-\u2069]"
+)
 _POLICY_REFUSAL_CODES = frozenset(
     {"invalid_prompt", "content_filter", "content_policy_violation"}
 )
@@ -72,6 +80,15 @@ def _is_timeout(exc: BaseException) -> bool:
     return isinstance(exc, TimeoutError) or isinstance(
         getattr(exc, "reason", None), TimeoutError
     )
+
+
+def _http_errors_as_resets(call: Callable[[], T]) -> T:
+    """``http.client`` errors (IncompleteRead, BadStatusLine) aren't OSErrors:
+    a body cut short is retried and reported like a reset connection."""
+    try:
+        return call()
+    except http.client.HTTPException as exc:
+        raise ConnectionResetError(type(exc).__name__) from exc
 
 
 def _is_retryable(exc: OSError) -> bool:
@@ -229,7 +246,7 @@ class LocalLLMProvider(BaseLLMProvider):
         attempt = 1
         while True:
             try:
-                return call()
+                return _http_errors_as_resets(call)
             except OSError as exc:  # HTTPError, URLError, timeouts, resets
                 error = self._map_error(exc)
                 if attempt >= self.max_attempts or not _is_retryable(exc):
@@ -328,7 +345,7 @@ class LocalLLMProvider(BaseLLMProvider):
             completion_tokens=usage_dict.get("completion_tokens", 0),
             total_tokens=usage_dict.get("total_tokens", 0),
         )
-        if refusal and not (content and content.strip()):
+        if refusal and not (content and _ZERO_WIDTH_RE.sub("", content).strip()):
             raise ProviderRefusalError(
                 f"{self._label} refused the request",
                 usage=(
@@ -376,46 +393,58 @@ class LocalLLMProvider(BaseLLMProvider):
         usage: TokenUsage | None = None
         has_content = False
         refusal_parts: list[str] = []
+        answered = done = False
 
         with resp:
             for raw_line in self._lines(resp):
-                line = raw_line.decode("utf-8").strip()
-                if not line or line.startswith(":"):
-                    continue
-                if line.startswith("data: "):
-                    data_str = line[6:].strip()
-                else:
-                    data_str = line
-
-                if data_str == "[DONE]":
-                    break
-
                 try:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line or line.startswith(SSE_OTHER_FIELDS):
+                        continue
+                    data_str = line.removeprefix("data:").strip()
+                    if data_str == "[DONE]":
+                        done = True
+                        break
                     chunk_json = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
+                    error = chunk_json.get("error")
+                    choices = chunk_json.get("choices") or []
+                    choice = choices[0] if choices else {}
+                    delta = choice.get("delta") or {}
+                    content = delta.get("content")
+                    refusal = delta.get("refusal") or ""
+                    chunk = LLMStreamChunk(delta=content or "", is_complete=False)
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    usage_data = chunk_json.get("usage")
+                    if usage_data:
+                        usage = TokenUsage(
+                            prompt_tokens=usage_data.get("prompt_tokens", 0),
+                            completion_tokens=usage_data.get("completion_tokens", 0),
+                            total_tokens=usage_data.get("total_tokens", 0),
+                        )
+                except (ValueError, TypeError, AttributeError, LookupError) as exc:
+                    # Skipping it would lose text without anyone knowing.
+                    raise ProviderUnavailableError(
+                        f"{self._label} sent a malformed stream event"
+                    ) from exc
 
-                choices = chunk_json.get("choices", [])
-                if choices:
-                    delta = choices[0].get("delta") or {}
-                    delta_content = delta.get("content") or ""
-                    delta_refusal = delta.get("refusal") or ""
-                    if delta_content:
-                        if delta_content.strip():
-                            has_content = True
-                        yield LLMStreamChunk(delta=delta_content, is_complete=False)
-                    if delta_refusal:
-                        refusal_parts.append(delta_refusal)
-                    if choices[0].get("finish_reason"):
-                        finish_reason = choices[0].get("finish_reason")
-
-                usage_data = chunk_json.get("usage")
-                if usage_data:
-                    usage = TokenUsage(
-                        prompt_tokens=usage_data.get("prompt_tokens", 0),
-                        completion_tokens=usage_data.get("completion_tokens", 0),
-                        total_tokens=usage_data.get("total_tokens", 0),
+                if error is not None:  # Ollama still sends [DONE] after one
+                    raise ProviderUnavailableError(
+                        f"{self._label} reported an error in the stream"
                     )
+                answered = answered or bool(choices)
+                if refusal:
+                    refusal_parts.append(refusal)
+                if chunk.delta:
+                    if _ZERO_WIDTH_RE.sub("", chunk.delta).strip():
+                        has_content = True
+                    yield chunk
+
+        # A dropped connection can look like a normal end of the body, so only
+        # the server's own end marker makes the answer a complete one.
+        if not answered:
+            raise ProviderUnavailableError(f"No choices streamed from {self._label}")
+        if not done and finish_reason is None:
+            raise ProviderUnavailableError(f"{self._label} stream ended early")
 
         if refusal_parts and not has_content:
             reported_usage = (
@@ -444,6 +473,10 @@ class LocalLLMProvider(BaseLLMProvider):
             yield from resp
         except OSError as exc:
             raise self._map_error(exc) from exc
+        except http.client.HTTPException as exc:  # e.g. IncompleteRead
+            raise ProviderUnavailableError(
+                f"{self._label} stream was cut short ({type(exc).__name__})"
+            ) from exc
 
     async def astream(
         self,

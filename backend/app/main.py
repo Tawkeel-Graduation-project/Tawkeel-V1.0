@@ -9,6 +9,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from services.llm.exceptions import BudgetExceededError
+from services.llm.factory import get_llm_provider
+from services.llm.fallback import FallbackProvider, warn_if_unreachable
 from services.rag.answer_cache import purge_legacy_answer_cache
 
 from app.account.router import router as account_router
@@ -19,6 +21,11 @@ from app.auth.router import router as auth_router
 from app.client.router import router as client_router
 from app.core.client_ip import TrustedProxyMiddleware
 from app.core.config import get_settings
+from app.core.error_tracking import (
+    ErrorReportingMiddleware,
+    flush_errors,
+    init_error_tracking,
+)
 from app.core.logging import configure_logging
 from app.core.preflight import check_config, register_redaction
 from app.core.versioning import (
@@ -27,6 +34,7 @@ from app.core.versioning import (
     api_path,
 )
 from app.core.warmup import start_warmup
+from app.credits.router import router as credits_router
 from app.db.session import dispose_probe_engine
 from app.guest.router import router as guest_router
 from app.health import keep_readiness_fresh
@@ -35,17 +43,22 @@ from app.lawyer.router import router as lawyer_router
 from app.legal.dependencies import require_consent
 from app.legal.router import consents_router, legal_router
 from app.llm.router import router as llm_router
+from app.notifications.router import router as notifications_router
 from app.retrieval.router import router as retrieval_router
 from app.tools.router import router as tools_router
 
 settings = get_settings()
 configure_logging(settings.log_level)
+init_error_tracking(settings)
 register_redaction(settings)  # before the lifespan checks the LLM config
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     check_config(settings)
+    provider = get_llm_provider(settings)
+    if isinstance(provider, FallbackProvider):  # SCRUM-487: warn, never fail
+        warn_if_unreachable(provider.fallback)
     # SCRUM-691: clear pre-v2 answer cache files containing raw question text
     # at startup, even when RAG_ANSWER_CACHE is disabled.
     purge_legacy_answer_cache(settings.rag_answer_cache_path)
@@ -57,6 +70,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             yield
     finally:
         dispose_probe_engine()  # the check threads end by themselves
+        flush_errors()
 
 
 app = FastAPI(title="Tawkeel Backend", lifespan=lifespan)
@@ -73,7 +87,12 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Guest-Token"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Idempotency-Key",
+        "X-Guest-Token",
+    ],
 )
 
 
@@ -97,6 +116,8 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
+# Around everything above, so no error is missed.
+app.add_middleware(ErrorReportingMiddleware)
 # Added last, so it runs first: everything after it sees the real client.
 app.add_middleware(TrustedProxyMiddleware, hops=settings.trusted_proxy_hops)
 
@@ -138,6 +159,8 @@ async def sensitive_validation_exception_handler(
             "/admin/",
             "/me/",
             "/guest/",
+            "/notifications",
+            "/credits",
         )
     ):
         return await request_validation_exception_handler(request, exc)
@@ -150,7 +173,7 @@ async def sensitive_validation_exception_handler(
 
 
 # Everything except /auth, /guest, /legal, /me/consents, /me/delete-data,
-# GET /me/account, POST /me/password and /health needs the current terms and
+# GET /me/account, POST /me/password and /health* needs the current terms and
 # privacy consents (SCRUM-558).
 CONSENTED = [Depends(require_consent)]
 api = APIRouter()
@@ -170,6 +193,9 @@ for router, prefix in (
     (tools_router, "tools"),
     (llm_router, "llm"),
     (admin_router, "admin"),
+    # Not under /me: /me is exempt from the consent check (SCRUM-570).
+    (notifications_router, "notifications"),
+    (credits_router, "credits"),
 ):
     api.include_router(
         router, prefix=f"/{prefix}", tags=[prefix], dependencies=CONSENTED

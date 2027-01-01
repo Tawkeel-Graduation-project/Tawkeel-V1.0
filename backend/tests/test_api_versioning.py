@@ -42,11 +42,13 @@ AREAS = {
     "audit",
     "auth",
     "client",
+    "credits",
     "guest",
     "lawyer",
     "legal",
     "llm",
     "me",
+    "notifications",
     "retrieval",
     "tools",
 }

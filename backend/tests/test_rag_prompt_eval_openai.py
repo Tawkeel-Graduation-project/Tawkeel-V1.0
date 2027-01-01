@@ -78,11 +78,11 @@ def _args(**overrides) -> argparse.Namespace:
 
 @pytest.fixture
 def no_filter_after():
-    prior = get_outbound_filter()
+    before = get_outbound_filter()
     try:
         yield
     finally:
-        register_outbound_filter(prior)  # openai_provider registers one
+        register_outbound_filter(before)  # openai_provider registers one
 
 
 def test_openai_run_needs_a_key(no_filter_after) -> None:

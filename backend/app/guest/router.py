@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
 from datetime import datetime, timedelta
 
 from fastapi import (
@@ -34,7 +33,7 @@ from services.guest.sessions import (
     notice_accepted,
 )
 from services.legal.registry import CURRENT, GUEST_NOTICE, StaleVersionError
-from services.llm.exceptions import BudgetExceededError, LLMError
+from services.llm.exceptions import BudgetExceededError
 from services.llm.fallback import degraded_fields, track_degraded
 from services.llm.provider import BaseLLMProvider
 from services.llm.usage import CHAT, bind_usage, check_budget
@@ -60,14 +59,13 @@ from app.auth.guest_abuse import (
 from app.client.router import (
     _rag_settings,
     chat_stream_error,
-    chat_stream_response,
     get_answer_cache,
     get_chat_embedder,
     get_chat_provider,
+    start_chat_stream,
 )
 from app.client.schemas import ChatRequest, ChatResponse
 from app.core.config import Settings, get_settings
-from app.core.error_tracking import report_error
 from app.core.timestamps import UTCDateTime
 from app.credits.charging import QuestionCharge
 from app.db.models import Conversation, GuestSession, User
@@ -379,15 +377,6 @@ async def ask_legal_assistant_as_guest(
     )
 
 
-async def _with_first(first: dict, rest: AsyncGenerator[dict]) -> AsyncIterator[dict]:
-    try:
-        yield first
-        async for event in rest:
-            yield event
-    finally:  # the client left: stop the answer now, as the response expects
-        await rest.aclose()
-
-
 @router.post("/chat/stream")
 async def ask_legal_assistant_stream_as_guest(
     payload: ChatRequest,
@@ -420,23 +409,12 @@ async def ask_legal_assistant_stream_as_guest(
         cache=cache,
         on_left=credit.settle,
     )
-    # The question is saved before the first event. Wait for that here, while the
-    # response can still be a 401: once streaming starts the status is 200.
     try:
-        first = await anext(events)
-    except BaseException as exc:
-        credit.settle(None)  # no response yet, so nothing else gives it back
-        if isinstance(exc, GuestSessionEndedError):  # claimed since get_guest_session
-            raise guest_session_invalid() from exc
-        if isinstance(exc, GuestSessionBusyError):
-            raise guest_session_busy() from exc
-        if not isinstance(exc, Exception):  # cancelled
-            raise
-        logger.exception("Guest chat stream failed (%s)", type(exc).__name__)
-        if not isinstance(exc, LLMError):  # as in chat_stream_response
-            report_error(exc)
-        return chat_stream_error(exc)
-    return chat_stream_response(_with_first(first, events), bound, credit, remaining)
+        return await start_chat_stream(events, bound, credit, remaining)
+    except GuestSessionEndedError as exc:  # claimed since get_guest_session
+        raise guest_session_invalid() from exc
+    except GuestSessionBusyError as exc:
+        raise guest_session_busy() from exc
 
 
 @router.get("/conversations", response_model=list[GuestConversationResponse])

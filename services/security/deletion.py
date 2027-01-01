@@ -230,7 +230,9 @@ def delete_user_personal_data(
     profile = db.scalar(
         select(LawyerProfile).where(LawyerProfile.user_id == user_id).with_for_update()
     )
-    user = db.get(User, user_id, with_for_update=True)
+    # Read again under the lock: an empty name in the copy the request signed in
+    # with would hide one saved since, and leave it behind (SCRUM-560).
+    user = db.get(User, user_id, with_for_update=True, populate_existing=True)
     if user is None:
         raise LookupError("No such user")
     if user.role == "admin":

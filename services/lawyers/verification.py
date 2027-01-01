@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import LawyerProfile, User
+from services.accounts.live import lock_live_user
 from services.audit.actions import AuditAction
 from services.audit.service import log_event
 from services.lawyers.profile import (
@@ -70,10 +71,15 @@ def documents_expire_at(profile: LawyerProfile, retention_days: int) -> datetime
 
 
 def own_profile_for_update(db: Session, user_id: uuid.UUID) -> LawyerProfile | None:
-    """The lawyer's profile, locked so an admin decision can't interleave."""
-    return db.scalar(
+    """The lawyer's profile, locked for whatever they save about themselves, so
+    neither an admin decision nor a deletion of their data can interleave.
+    AccountDeletedError if they deleted it meanwhile."""
+    # The profile first: the lock order in services.requests.service.
+    profile = db.scalar(
         select(LawyerProfile).where(LawyerProfile.user_id == user_id).with_for_update()
     )
+    lock_live_user(db, user_id)
+    return profile
 
 
 def _for_review(

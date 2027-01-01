@@ -9,19 +9,39 @@ import os
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 from fastapi import Depends, Header
 from fastapi import Request as HttpRequest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, select, text
+from services.credits.service import (
+    Subject,
+    consume_credit,
+    keep_charge,
+    refund_credit,
+)
+from services.rag.chat import _start as start_chat
+from services.security.deletion import PROFILE_CLEARED
+from services.security.verification_storage import EncryptedVerificationStore
+from sqlalchemy import create_engine, delete, event, func, select, text
 from sqlalchemy.orm import Session
 
+from app.account.router import get_verification_store
 from app.auth.dependencies import get_current_user
 from app.auth.security import hash_password
 from app.core.config import get_settings
-from app.db.models import LawyerProfile, Notification, Request, User
+from app.db.models import (
+    AvailabilityBlock,
+    AvailabilitySlot,
+    CreditAccount,
+    CreditLedger,
+    LawyerProfile,
+    Notification,
+    Request,
+    User,
+)
 from app.db.session import get_db
 from app.main import app
 
@@ -495,3 +515,390 @@ def test_scrum_575_unverify_during_a_deletion(calls, first, deletes) -> None:
         first, *both, at=LOCKS_REQUEST if first == "unverify" else LOCKS_USER
     )
     assert [a.status_code for a in answers] == [200, 200]
+
+
+# --- What others write about a client who is deleting their data (SCRUM-560) ----------
+
+SECRET = "نص خاص بالعميل"  # in every row these tests write
+CLEARS_NOTES = ("UPDATE credit_ledger",)
+UNLINKS_ACCOUNT = ("UPDATE credit_accounts", "user_id")
+
+
+def _grant(calls, note=SECRET, amount=5):
+    return calls.post(
+        calls.admin,
+        "/admin/credits/grant",
+        {"user_id": str(calls.client), "amount": amount, "note": note},
+    )
+
+
+def _chat(calls):
+    return calls.post(calls.client, "/client/chat", {"question": SECRET})
+
+
+def _start_intake(calls):
+    messages = [
+        {"role": "user", "content": SECRET},
+        {"role": "assistant", "content": "إجابة"},
+    ]
+    return calls.post(calls.client, "/client/intakes", {"messages": messages})
+
+
+def _rename(calls):
+    return calls.http.patch(
+        "/me/account", json={"full_name": SECRET}, headers={"who": str(calls.client)}
+    )
+
+
+def _left_behind(calls) -> list[str]:
+    """Where the client's text can still be read. Notes are found by their text:
+    the deletion takes the client's id off the credit account."""
+    with calls.engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT 'note' FROM credit_ledger WHERE note = :t "
+                "UNION ALL SELECT 'message' FROM messages WHERE content = :t "
+                "UNION ALL SELECT 'intake' FROM workflows "
+                "WHERE state::text LIKE '%' || :t || '%' "
+                "UNION ALL SELECT 'name' FROM users WHERE full_name = :t"
+            ),
+            {"t": SECRET},
+        )
+        return list(rows.scalars())
+
+
+def _ledger(calls, account_id) -> tuple[int, list[tuple[str, int]]]:
+    """(balance, sorted [(reason, delta)]) once the ledger adds up."""
+    with Session(calls.engine) as db:
+        account = db.get(CreditAccount, account_id)
+        assert account.user_id is None
+        rows = db.execute(
+            select(CreditLedger.reason, CreditLedger.delta).where(
+                CreditLedger.account_id == account_id
+            )
+        ).all()
+    assert sum(delta for _, delta in rows) == account.balance
+    return account.balance, sorted(tuple(r) for r in rows)
+
+
+@pytest.fixture
+def credits(calls):
+    """The client's credit account; its rows are removed afterwards."""
+    with Session(calls.engine) as db:
+        before = set(db.scalars(select(CreditAccount.id)))
+    assert _grant(calls, note=None, amount=1).status_code == 200
+    with Session(calls.engine) as db:
+        yield db.scalar(
+            select(CreditAccount.id).where(CreditAccount.user_id == calls.client)
+        )
+        db.rollback()
+        # The ledger is append-only: only a superuser's test can empty it.
+        db.execute(text("ALTER TABLE credit_ledger DISABLE TRIGGER USER"))
+        new = CreditAccount.id.not_in(before)
+        accounts = select(CreditAccount.id).where(new)
+        db.execute(delete(CreditLedger).where(CreditLedger.account_id.in_(accounts)))
+        db.execute(delete(CreditAccount).where(new))
+        db.execute(text("ALTER TABLE credit_ledger ENABLE TRIGGER USER"))
+        db.commit()
+
+
+@pytest.mark.parametrize("hold", [0, 1.3])
+def test_scrum_560_a_note_written_just_before_the_deletion(
+    calls, credits, hold
+) -> None:
+    """The grant is not committed yet when the deletion starts."""
+    granted, deletion = calls.meet(
+        "grant",
+        lambda: _grant(calls),
+        lambda: calls.delete(calls.client),
+        at=("INSERT INTO credit_ledger",),
+        hold=hold,
+    )
+
+    assert (granted.status_code, deletion.status_code) == (200, 200)
+    assert _left_behind(calls) == []
+    # The grant itself stays in the books, without its note.
+    allowance = get_settings().credits_account_monthly
+    assert _ledger(calls, credits) == (
+        allowance + 6,
+        [("admin_grant", 1), ("admin_grant", 5), ("monthly_grant", allowance)],
+    )
+    assert deletion.json()["counts"]["credit_notes_cleared"] == 1
+
+
+@pytest.mark.parametrize("hold", [0, 1.3])
+@pytest.mark.parametrize("at", [LOCKS_USER, CLEARS_NOTES, UNLINKS_ACCOUNT])
+def test_scrum_560_a_note_written_during_the_deletion(calls, credits, at, hold) -> None:
+    deletion, granted = calls.meet(
+        "delete-data",
+        lambda: calls.delete(calls.client),
+        lambda: _grant(calls),
+        at=at,
+        hold=hold,
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert _left_behind(calls) == []
+    assert granted.status_code == 404, granted.text
+    allowance = get_settings().credits_account_monthly
+    assert _ledger(calls, credits)[0] == allowance + 1  # nothing was granted
+    with Session(calls.engine) as db:  # and no new account for a deleted client
+        assert not db.scalar(
+            select(CreditAccount.id).where(CreditAccount.user_id == calls.client)
+        )
+
+
+@pytest.mark.parametrize("write", [_chat, _start_intake, _rename])
+def test_scrum_560_a_client_writes_during_their_deletion(calls, credits, write) -> None:
+    """Another tab: the request signed in just before the deletion."""
+    deletion, written = calls.meet(
+        "delete-data",
+        lambda: calls.delete(calls.client),
+        lambda: write(calls),
+        at=LOCKS_USER,
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert _left_behind(calls) == []
+    assert written.status_code == 401, written.text
+
+
+@pytest.mark.parametrize("path", ["/client/chat", "/client/chat/stream"])
+def test_scrum_560_a_deletion_between_the_charge_and_the_question(
+    calls, credits, path
+) -> None:
+    deletions = []
+
+    def deleted_first(*args):
+        deletions.append(calls.delete(calls.client).status_code)
+        return start_chat(*args)
+
+    with (
+        patch("services.rag.chat._start", deleted_first),
+        patch("app.client.router.report_error") as reported,
+    ):
+        asked = calls.post(calls.client, path, {"question": SECRET})
+
+    assert deletions == [200]
+    assert asked.status_code == 401, asked.text
+    assert asked.json() == {"detail": "Could not validate credentials"}
+    reported.assert_not_called()
+    assert _left_behind(calls) == []
+
+
+@pytest.mark.parametrize(
+    "path, write, at",
+    [
+        ("intakes", _start_intake, ("INSERT INTO messages",)),
+        ("account", _rename, ("UPDATE users", "full_name")),
+    ],
+)
+def test_scrum_560_a_deletion_while_the_client_writes(
+    calls, credits, path, write, at
+) -> None:
+    """The deletion waits, then deletes what was just written. (The write itself
+    may answer 500: what it goes on with after its commit is gone.)"""
+    _, deletion = calls.meet(
+        path, lambda: write(calls), lambda: calls.delete(calls.client), at=at
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert _left_behind(calls) == []
+
+
+# The chat route charges and gives back on the event loop, where a pause would
+# stop the deletion too: these are its steps, each in its own transaction.
+CHAT_STEPS = {
+    "charge": (
+        lambda db, who: consume_credit(db, who, "second"),
+        ("UPDATE credit_accounts",),
+        -1,
+    ),
+    "save the question": (
+        lambda db, who: start_chat(db, who.user_id, None, SECRET),
+        ("INSERT INTO messages",),
+        0,
+    ),
+    "keep the charge": (
+        lambda db, who: keep_charge(db, who, "first", attempt="question:first"),
+        ("UPDATE credit_accounts",),
+        0,
+    ),
+    "give it back": (
+        lambda db, who: refund_credit(db, who, "first"),
+        ("UPDATE credit_accounts",),
+        1,
+    ),
+}
+
+
+@pytest.mark.parametrize("hold", [0, 1.3])
+@pytest.mark.parametrize("step", CHAT_STEPS)
+def test_scrum_560_a_deletion_while_the_client_asks(calls, credits, step, hold) -> None:
+    run, at, change = CHAT_STEPS[step]
+    who = Subject.user(calls.client)
+    with Session(calls.engine) as db:
+        before = consume_credit(db, who, "first").balance
+        db.commit()
+
+    def ask() -> None:
+        with calls.engine.connect() as conn, Session(conn) as db:
+            conn.info["call"] = "chat"
+            run(db, who)
+            db.commit()
+            conn.info.pop("call")
+
+    _, deletion = calls.meet(
+        "chat", ask, lambda: calls.delete(calls.client), at=at, hold=hold
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert _left_behind(calls) == []
+    assert _ledger(calls, credits)[0] == before + change
+
+
+# --- What a lawyer saves about themselves while deleting their data (SCRUM-560) -------
+
+
+@pytest.fixture
+def lawyer(calls, tmp_path):
+    """An empty profile that may still be edited, and a store for the documents."""
+    store = EncryptedVerificationStore(tmp_path, secret="x" * 32)
+    app.dependency_overrides[get_verification_store] = lambda: store
+    calls.store = store
+    with Session(calls.engine) as db:
+        profile = db.get(LawyerProfile, calls.profile)
+        profile.verified = False
+        profile.verification_status = "not_submitted"
+        for name in PROFILE_CLEARED:
+            setattr(profile, name, None)
+        user = db.get(User, calls.lawyer)
+        user.full_name = user.phone = None
+        starts = db.scalar(select(func.now())).replace(tzinfo=None)
+        block = AvailabilityBlock(
+            lawyer_id=profile.id, starts_at=starts, ends_at=starts + timedelta(days=1)
+        )
+        db.add(block)
+        db.commit()
+        calls.block = block.id
+    return calls.lawyer
+
+
+JPEG = b"\xff\xd8\xff\xe0an ID card"
+
+
+def _time_off() -> dict:
+    now = datetime.now(UTC)
+    return {
+        "start_at": now.isoformat(),
+        "end_at": (now + timedelta(hours=1)).isoformat(),
+        "reason": SECRET,
+    }
+
+
+# name -> (method, path, body, the statement after which it holds its locks)
+LAWYER_WRITES = {
+    "profile": (
+        "PATCH",
+        "/lawyer/profile",
+        lambda: {
+            "json": {
+                "full_name": SECRET,
+                "bio": SECRET,
+                "city": "طنطا",
+                "bar_card_number": "12345",
+            }
+        },
+        ("UPDATE lawyer_profiles",),
+    ),
+    "account": (
+        "PATCH",
+        "/me/account",
+        lambda: {"json": {"full_name": SECRET, "phone": "01012345678"}},
+        ("UPDATE users", "phone"),
+    ),
+    "time off": (
+        "POST",
+        "/lawyer/availability/blocks",
+        lambda: {"json": _time_off()},
+        ("INSERT INTO availability_blocks",),
+    ),
+    "end time off": (
+        "DELETE",
+        "/lawyer/availability/blocks/{block}",
+        dict,
+        ("DELETE FROM availability_blocks",),
+    ),
+    "weekly hours": (
+        "PUT",
+        "/lawyer/availability/slots",
+        lambda: {"json": {"slots": [{"weekday": 0, "start": "09:00", "end": "10:00"}]}},
+        ("INSERT INTO availability_slots",),
+    ),
+    "ID document": (
+        "PUT",
+        "/lawyer/verification/documents/id_front",
+        lambda: {"content": JPEG, "headers": {"Content-Type": "image/jpeg"}},
+        ("FROM lawyer_profiles", "FOR UPDATE"),
+    ),
+}
+
+
+def _lawyer_write(calls, name):
+    """(the last part of its path, the call, the statement to stop it at)"""
+    method, path, body, at = LAWYER_WRITES[name]
+    path = path.format(block=calls.block)
+
+    def write():
+        kwargs = body()
+        headers = {"who": str(calls.lawyer), **kwargs.pop("headers", {})}
+        return calls.http.request(method, path, headers=headers, **kwargs)
+
+    return path.rsplit("/", 1)[1], write, at
+
+
+def _lawyer_left_behind(calls) -> list[str]:
+    with Session(calls.engine) as db:
+        user = db.get(User, calls.lawyer)
+        profile = db.get(LawyerProfile, calls.profile)
+        assert user.deleted_at is not None
+        left = [n for n in ("full_name", "phone") if getattr(user, n) is not None]
+        left += [n for n in PROFILE_CLEARED if getattr(profile, n) is not None]
+        for model in (AvailabilityBlock, AvailabilitySlot):
+            if db.scalar(select(model.id).where(model.lawyer_id == profile.id)):
+                left.append(model.__tablename__)
+    return left + [
+        k for k, there in calls.store.present(calls.profile).items() if there
+    ]
+
+
+@pytest.mark.parametrize("hold", [0, 1.3])
+@pytest.mark.parametrize("name", LAWYER_WRITES)
+def test_scrum_560_a_lawyer_writes_just_before_their_deletion(
+    calls, lawyer, name, hold
+) -> None:
+    path, write, at = _lawyer_write(calls, name)
+
+    _, deletion = calls.meet(
+        path, write, lambda: calls.delete(lawyer), at=at, hold=hold
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert _lawyer_left_behind(calls) == []
+
+
+@pytest.mark.parametrize("hold", [0, 1.3])
+@pytest.mark.parametrize("at", [LOCKS_USER, ("DELETE FROM availability_blocks",)])
+@pytest.mark.parametrize("name", LAWYER_WRITES)
+def test_scrum_560_a_lawyer_writes_during_their_deletion(
+    calls, lawyer, name, at, hold
+) -> None:
+    _, write, _ = _lawyer_write(calls, name)
+
+    deletion, written = calls.meet(
+        "delete-data", lambda: calls.delete(lawyer), write, at=at, hold=hold
+    )
+
+    assert deletion.status_code == 200, deletion.text
+    assert _lawyer_left_behind(calls) == []
+    assert written.status_code == 401, written.text

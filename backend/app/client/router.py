@@ -3,14 +3,16 @@
 import json
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
+from services.accounts.live import AccountDeletedError
 from services.availability.service import weekly_slots_by_lawyer
 from services.availability.slots import WeeklySlot
+from services.guest.sessions import GuestSessionBusyError, GuestSessionEndedError
 from services.intake.service import IntakeTurnError, close_if_abandoned, take_turn
 from services.intake.summary import (
     SummaryConflictError,
@@ -480,7 +482,42 @@ async def ask_legal_assistant_stream(
         cache=cache,
         on_left=credit.settle,
     )
-    return chat_stream_response(events, bound, credit, remaining)
+    return await start_chat_stream(events, bound, credit, remaining)
+
+
+# The asker is gone: refused with a status by the caller or ``app.main``.
+_ASKER_GONE = (AccountDeletedError, GuestSessionEndedError, GuestSessionBusyError)
+
+
+async def start_chat_stream(
+    events: AsyncGenerator[dict],
+    provider: BaseLLMProvider,
+    credit: QuestionCharge,
+    remaining: int | None,
+) -> StreamingResponse:
+    """``chat_stream_response`` once the question is saved, which is before the
+    first event: until then the answer can still be a 401, but once streaming
+    starts the status is 200. Shared with the guest chat."""
+    try:
+        first = await anext(events)
+    except BaseException as exc:
+        credit.settle(None)  # no response yet, so nothing else gives it back
+        if isinstance(exc, _ASKER_GONE) or not isinstance(exc, Exception):
+            raise  # the second: cancelled
+        logger.exception("Chat stream failed (%s)", type(exc).__name__)
+        if not isinstance(exc, LLMError):  # as in chat_stream_response
+            report_error(exc)
+        return chat_stream_error(exc)
+    return chat_stream_response(_with_first(first, events), provider, credit, remaining)
+
+
+async def _with_first(first: dict, rest: AsyncGenerator[dict]) -> AsyncIterator[dict]:
+    try:
+        yield first
+        async for event in rest:
+            yield event
+    finally:  # the client left: stop the answer now, as the response expects
+        await rest.aclose()
 
 
 def chat_stream_response(

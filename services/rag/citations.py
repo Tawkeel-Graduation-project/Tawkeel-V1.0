@@ -13,6 +13,9 @@ article ("مادة 69", "المادة ١١١", "للمادة (47)") whose number
 ``article_number`` of any source it cites. Only the singular forms مادة/ماده are
 recognised; dual and plural forms (المادتين، المواد) are not checked.
 
+One stored notice can cover a block of repealed articles («وكل المواد من 54 إلى 80
+… ملغاة»). A claim that says one of them is repealed may cite that notice.
+
 The validator also rejects claim text and ``clarification_question`` that are
 not Arabic (see ``language_problem``), since that text is shown to the user.
 """
@@ -45,6 +48,12 @@ _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890
 _DIACRITICS_RE = re.compile(r"[ً-ْٰـ]")
 _ARTICLE_RE = re.compile(r"ماد[ةه]\s*(?:رقم\s*)?[(\[]?\s*(\d+)")
 _LEADING_NUMBER_RE = re.compile(r"\d+")
+# The block a repeal notice covers, in the law files' own wording.
+_REPEALED_BLOCK_RE = re.compile(
+    r"المواد\s+من\s+(\d+)\s+إلى\s+(\d+)[^.\n]{0,80}?\s+ملغاة\b"
+)
+# «ملغاة», «ألغيت», «إلغاء», «الغاء» (not «الغاية» or «الغائب»): about a repeal.
+_REPEAL_WORD_RE = re.compile(r"ملغ[اىي]|[أإت]لغ[يىا]|الغ(?:اء|اؤ|يت|[يى]\b)")
 
 # Of all letters in a text, at least this share must be Arabic. Latin letters
 # are allowed only for short tokens such as source labels ("S1") or law names;
@@ -103,6 +112,32 @@ def _source_article(chunk: SourceChunk) -> str | None:
         return None
     match = _LEADING_NUMBER_RE.search(normalize_digits(chunk.article_number))
     return _article_key(match.group(0)) if match else None
+
+
+def _in_repealed_block(article: str, chunk: SourceChunk) -> bool:
+    """Whether the chunk is a repeal notice for a block that has this article."""
+    text = normalize_digits(_DIACRITICS_RE.sub("", chunk.text))
+    return any(
+        int(m.group(1)) <= int(article) <= int(m.group(2))
+        for m in _REPEALED_BLOCK_RE.finditer(text)
+    )
+
+
+def _names_wrong_article(text: str, chunks: list[SourceChunk]) -> bool:
+    """Whether a claim names an article that its cited sources don't back.
+
+    An article inside a repealed block counts only in a claim about the repeal:
+    the notice doesn't say what the article used to provide.
+    """
+    others = mentioned_articles(text) - {_source_article(chunk) for chunk in chunks}
+    if not others:
+        return False
+    if not _REPEAL_WORD_RE.search(_DIACRITICS_RE.sub("", text)):
+        return True
+    return any(
+        not any(_in_repealed_block(article, chunk) for chunk in chunks)
+        for article in others
+    )
 
 
 def make_source_validator(
@@ -186,8 +221,7 @@ def _ground_claim(
             supported=False,
             unsupported_reason=UnsupportedReason.NO_SOURCE_CITED,
         )
-    cited_articles = {_source_article(context.get(sid)) for sid in known}
-    if not mentioned_articles(text) <= cited_articles:
+    if _names_wrong_article(text, [context.get(sid) for sid in known]):
         return GroundedClaim(
             text=text,
             source_ids=known,

@@ -1,0 +1,40 @@
+name: Feature
+description: A result a client, lawyer, admin or the team can use.
+type: Story
+projects: ["Tawkeel-Graduation-project/1"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Title:** module code, then the result in plain words. "BOK2: Either side can cancel a meeting", not "Cancel endpoints".
+        Two people on one feature: same number and title, plus the side, "BOK1-BE: …" and "BOK1-FE: …". Agree on the API in the BE ticket first.
+        The code is the module and the number is its order in the module. The list of codes is in `.claude/skills/work-ticket/SKILL.md`.
+        One owner, 1 to 3 days, one PR. If the title needs "and", it is probably two tickets.
+        Set the owner and the area label on the right.
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: One line. What goes wrong without it?
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: 2 to 4 things someone else can check.
+      value: |
+        - [ ] 
+        - [ ] 
+    validations:
+      required: true
+  - type: textarea
+    id: not-included
+    attributes:
+      label: Not included
+      description: Only if someone could expect it to be here.
+  - type: input
+    id: blocked-by
+    attributes:
+      label: Blocked by
+      placeholder: "#123"
